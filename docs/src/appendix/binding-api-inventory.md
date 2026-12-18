@@ -35,7 +35,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | Language | Ecosystem | Package | Version | Coverage | Summary |
 | --- | --- | --- | --- | --- | --- |
 | .NET | NuGet | `StateSet.Embedded` | `2.6.0` | `detailed` | 245 API methods |
-| Go | Go modules | `github.com/stateset/stateset-icommerce/bindings/go/stateset` | — | `detailed` | 1247 API methods |
+| Go | Go modules | `github.com/stateset/stateset-icommerce/bindings/go/stateset` | — | `detailed` | 1249 API methods |
 | Java | Maven | `com.stateset:embedded` | `2.6.0` | `package-manifest` | manifest coverage |
 | Kotlin | Maven | `com.stateset:embedded-kotlin` | `2.6.0` | `package-manifest` | manifest coverage |
 | Node.js | npm | `@stateset/embedded` | `2.6.0` | `detailed` | 12 export entrypoints |
@@ -69,7 +69,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | Exported types | 727 |
 | API types | 70 |
 | Root accessors | 84 |
-| API methods | 1247 |
+| API methods | 1249 |
 
 ## Go Exported Types
 
@@ -1403,6 +1403,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `InvoicesAPI` | `UpdateItem` |
 | `InvoicesAPI` | `Void` |
 | `InvoicesAPI` | `WriteOff` |
+| `KernelAuditAPI` | `AnchorPqFinalityCheckpoint` |
 | `KernelAuditAPI` | `Checkpoint` |
 | `KernelAuditAPI` | `ExportBundle` |
 | `KernelAuditAPI` | `ExportSignedStateProof` |
@@ -1410,6 +1411,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `KernelAuditAPI` | `ExportSignedStateProofMlDsa87` |
 | `KernelAuditAPI` | `ExportSignedStateProofMlDsa87Sha384` |
 | `KernelAuditAPI` | `ExportStateProof` |
+| `KernelAuditAPI` | `ListPqFinalityCheckpoints` |
 | `KernelAuditAPI` | `SignedCheckpoint` |
 | `KernelAuditAPI` | `SignedCheckpointHybridSha384` |
 | `KernelAuditAPI` | `SignedCheckpointMlDsa87Sha384` |

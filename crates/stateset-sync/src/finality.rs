@@ -384,4 +384,199 @@ mod tests {
         assert!(verified.verified_families.contains(&PqWitnessFamily::HashBased));
         assert!(engine.is_sequence_pq_finalized(100));
     }
+
+    #[tokio::test]
+    async fn refresh_remote_head_and_pull_auto_ingest_pq_finality_and_rollback_on_tamper() {
+        use std::sync::Mutex;
+
+        use crate::transport::{PullResult, PushResult, RemoteHead, Transport};
+        use crate::{SyncError, SyncEvent};
+
+        #[derive(Debug)]
+        struct FinalityMockTransport {
+            head: Mutex<RemoteHead>,
+            pulled_events: Mutex<Vec<SyncEvent>>,
+            checkpoints: Mutex<Vec<PqFinalityCheckpoint>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Transport for FinalityMockTransport {
+            async fn push_events(&self, events: &[SyncEvent]) -> Result<PushResult, SyncError> {
+                Ok(PushResult::accepted_only(events.len(), 0))
+            }
+
+            async fn pull_events(
+                &self,
+                since: u64,
+                _limit: usize,
+            ) -> Result<PullResult, SyncError> {
+                let events: Vec<SyncEvent> = self
+                    .pulled_events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e.sequence > since)
+                    .cloned()
+                    .collect();
+                let remote_head = events.iter().map(|e| e.sequence).max().unwrap_or(since);
+                Ok(PullResult { events, remote_head, has_more: false })
+            }
+
+            async fn fetch_head(&self) -> Result<RemoteHead, SyncError> {
+                Ok(self.head.lock().unwrap().clone())
+            }
+
+            async fn fetch_pq_finality_checkpoints(
+                &self,
+                after_epoch: u64,
+                limit: usize,
+            ) -> Result<Vec<PqFinalityCheckpoint>, SyncError> {
+                Ok(self
+                    .checkpoints
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|cp| cp.epoch > after_epoch)
+                    .take(limit)
+                    .cloned()
+                    .collect())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("autopull-state.json");
+
+        let lattice_w1 = generate_agile_signing_keypair(SignatureAlgorithm::MlDsa87).unwrap();
+        let mut lms_kp = generate_lms_keypair(LmsAlgorithm::LmsSha256M32H5);
+
+        let mut witnesses = BTreeMap::new();
+        witnesses.insert(
+            "witness:lattice-a".to_owned(),
+            PqWitnessPublicKey::MlDsa87 { public_key: lattice_w1.public.pq_public_key.clone() },
+        );
+        witnesses.insert(
+            "witness:hash-lms".to_owned(),
+            PqWitnessPublicKey::LmsSha256(lms_kp.public.clone()),
+        );
+        let policy = PqFinalityPolicy { quorum_threshold: 2, require_dual_family: true, witnesses };
+
+        let mut epoch1 = PqFinalityCheckpoint {
+            tenant_id: "tenant-1".to_owned(),
+            store_id: "store-1".to_owned(),
+            epoch: 1,
+            start_sequence: 1,
+            end_sequence: 50,
+            merkle_root_sha384: vec![0x31_u8; 48],
+            previous_checkpoint_sha384: None,
+            attestations: vec![],
+        };
+        epoch1.attestations = vec![
+            attest_pq_finality_agile(&epoch1, "witness:lattice-a", &lattice_w1.private).unwrap(),
+            attest_pq_finality_lms(&epoch1, "witness:hash-lms", &mut lms_kp.private).unwrap(),
+        ];
+        let epoch1_digest = compute_pq_finality_digest_sha384(&epoch1).unwrap();
+
+        let mut epoch2 = PqFinalityCheckpoint {
+            tenant_id: "tenant-1".to_owned(),
+            store_id: "store-1".to_owned(),
+            epoch: 2,
+            start_sequence: 51,
+            end_sequence: 100,
+            merkle_root_sha384: vec![0x32_u8; 48],
+            previous_checkpoint_sha384: Some(epoch1_digest.to_vec()),
+            attestations: vec![],
+        };
+        epoch2.attestations = vec![
+            attest_pq_finality_agile(&epoch2, "witness:lattice-a", &lattice_w1.private).unwrap(),
+            attest_pq_finality_lms(&epoch2, "witness:hash-lms", &mut lms_kp.private).unwrap(),
+        ];
+
+        let transport = FinalityMockTransport {
+            head: Mutex::new(RemoteHead::new(50).with_pq_finality_checkpoint(epoch1.clone())),
+            pulled_events: Mutex::new(vec![
+                SyncEvent::new(
+                    "order.created",
+                    "order",
+                    "ord-100",
+                    serde_json::json!({ "total": "42.00" }),
+                )
+                .with_remote_sequence(100),
+            ]),
+            checkpoints: Mutex::new(vec![epoch1.clone(), epoch2.clone()]),
+        };
+
+        let make_config = || {
+            SyncConfig::new("agent-autopull", "tenant-1", "store-1")
+                .with_state_path(state_path.to_string_lossy().to_string())
+                .with_pq_finality_policy(policy.clone())
+        };
+        let mut engine = SyncEngine::new(make_config()).unwrap();
+
+        // 1. refresh_remote_head auto-anchors epoch 1
+        engine.refresh_remote_head(&transport).await.unwrap();
+        assert_eq!(engine.status().finalized_epoch, Some(1));
+        assert_eq!(engine.status().finalized_sequence, 50);
+
+        // 2. Repeating refresh_remote_head with the identical checkpoint is idempotent
+        engine.refresh_remote_head(&transport).await.unwrap();
+        assert_eq!(engine.pq_finality_checkpoints().len(), 1);
+
+        // 3. Equivocating epoch 1 with a different merkle root fails closed
+        let mut equiv = epoch1.clone();
+        equiv.merkle_root_sha384 = vec![0x99_u8; 48];
+        equiv.attestations = vec![
+            attest_pq_finality_agile(&equiv, "witness:lattice-a", &lattice_w1.private).unwrap(),
+            attest_pq_finality_lms(&equiv, "witness:hash-lms", &mut lms_kp.private).unwrap(),
+        ];
+        *transport.head.lock().unwrap() = RemoteHead::new(50).with_pq_finality_checkpoint(equiv);
+        let err = engine.refresh_remote_head(&transport).await.unwrap_err();
+        assert!(matches!(err, SyncError::Trust(_)), "expected Trust error, got {err:?}");
+        assert_eq!(engine.pq_finality_checkpoints().len(), 1);
+
+        // 4. pull() auto-fetches & anchors epoch 2 atomically with pulled events
+        let pulled = engine.pull(&transport).await.unwrap();
+        assert_eq!(pulled.events.len(), 1);
+        assert_eq!(engine.status().finalized_epoch, Some(2));
+        assert_eq!(engine.status().finalized_sequence, 100);
+        assert!(engine.is_sequence_pq_finalized(100));
+
+        // 5. Tampered epoch 3 during pull rolls back BOTH buffer and finality state
+        let mut bad_epoch3 = PqFinalityCheckpoint {
+            tenant_id: "tenant-1".to_owned(),
+            store_id: "store-1".to_owned(),
+            epoch: 3,
+            start_sequence: 101,
+            end_sequence: 120,
+            merkle_root_sha384: vec![0x33_u8; 48],
+            previous_checkpoint_sha384: Some(vec![0xaa_u8; 48]), // broken chain
+            attestations: vec![],
+        };
+        bad_epoch3.attestations = vec![
+            attest_pq_finality_agile(&bad_epoch3, "witness:lattice-a", &lattice_w1.private)
+                .unwrap(),
+            attest_pq_finality_lms(&bad_epoch3, "witness:hash-lms", &mut lms_kp.private).unwrap(),
+        ];
+        transport.pulled_events.lock().unwrap().push(
+            SyncEvent::new(
+                "order.created",
+                "order",
+                "ord-120",
+                serde_json::json!({ "total": "99.00" }),
+            )
+            .with_remote_sequence(120),
+        );
+        transport.checkpoints.lock().unwrap().push(bad_epoch3);
+
+        let pull_err = engine.pull(&transport).await.unwrap_err();
+        assert!(matches!(pull_err, SyncError::Trust(_)), "expected Trust error, got {pull_err:?}");
+        assert_eq!(engine.status().finalized_epoch, Some(2));
+        assert_eq!(engine.status().finalized_sequence, 100);
+        assert_eq!(engine.buffered_events().len(), 1, "buffer must roll back on finality error");
+
+        // 6. Restart verifies epoch 2 persisted cleanly
+        let restored = SyncEngine::new(make_config()).unwrap();
+        assert_eq!(restored.status().finalized_epoch, Some(2));
+        assert_eq!(restored.status().finalized_sequence, 100);
+        assert_eq!(restored.pq_finality_checkpoints().len(), 2);
+    }
 }

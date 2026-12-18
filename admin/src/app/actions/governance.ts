@@ -24,11 +24,14 @@ import {
   verifyStateProofOfflineAdmin,
 } from '@/lib/governance-pqc';
 import type {
+  AnchorPqFinalityInput,
+  AnchorPqFinalityOutput,
   GovernanceBudgetCommitment,
   GovernanceBudgetSummary,
   GovernanceOverview,
   GovernancePqcPosture,
   OfflineBundleVerificationResult,
+  PqFinalityTimelineSummary,
   PqFinalityVerificationOutput,
   ProvisionBudgetInput,
   ProvisionBudgetResult,
@@ -155,6 +158,60 @@ export async function verifyGovernancePqFinality(
     policyJson: input.policyJson?.trim() || undefined,
     enforceStrictDualFamily: input.enforceStrictDualFamily,
   });
+}
+
+export async function listGovernancePqFinalityCheckpoints(
+  limit = 100,
+): Promise<PqFinalityTimelineSummary> {
+  await requireAdminSession();
+  const bounded = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 500) : 100;
+  return governanceApi.listPqFinalityCheckpoints(bounded);
+}
+
+/**
+ * Verify and optionally durably anchor a dual-family PQ hard-finality checkpoint
+ * (`VES_PQ_FINALITY_SHA384_V1`).
+ *
+ * Preview-by-default unless `input.apply === true`. Applying requires an
+ * administrator/finance actor identity resolved server-side.
+ */
+export async function anchorGovernancePqFinalityCheckpoint(
+  input: AnchorPqFinalityInput,
+): Promise<AnchorPqFinalityOutput> {
+  await requireAdminSession();
+  const checkpointJson = requireNonEmpty(input.checkpointJson, 'checkpointJson');
+  const policyJson = input.policyJson?.trim() || undefined;
+  const posture = getGovernancePqcPosture();
+  const enforceStrictDualFamily = input.enforceStrictDualFamily ?? posture.strictMode;
+
+  if (input.apply !== true) {
+    const verification = await verifyPqFinalityOfflineAdmin({
+      checkpointJson,
+      policyJson,
+      enforceStrictDualFamily,
+    });
+    return {
+      mode: 'preview',
+      anchored: false,
+      idempotentReplay: false,
+      verification,
+      record: null,
+    };
+  }
+
+  await requireFinanceActor();
+  const result = await governanceApi.anchorPqFinalityCheckpoint({
+    checkpointJson,
+    policyJson,
+    enforceStrictDualFamily,
+  });
+  return {
+    mode: 'applied',
+    anchored: result.anchored,
+    idempotentReplay: result.idempotentReplay,
+    verification: result.verification,
+    record: result.record,
+  };
 }
 
 export async function getGovernanceBudgetCommitments(

@@ -373,4 +373,80 @@ describe('Dual-family PQ hard finality (VES_PQ_FINALITY_SHA384_V1)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('automatically verifies and anchors PQ finality checkpoints during SyncEngine.pull() and fails closed on tamper', async () => {
+    const { SyncEngine } = await import('../../src/sync/engine.js');
+    const vector = JSON.parse(fs.readFileSync(GOLDEN_VECTOR_PATH, 'utf8'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-pq-autopull-'));
+
+    try {
+      const db = new Database(path.join(tmpDir, 'store.db'));
+      try {
+        const engine = new SyncEngine({
+          db,
+          config: {
+            sequencerUrl: 'https://sequencer.stateset.example',
+            tenantId: vector.checkpoint.tenant_id,
+            storeId: vector.checkpoint.store_id,
+            agentId: 'agent:autopull-test',
+            pqFinalityPolicy: vector.policy,
+          },
+        });
+
+        // 1. Mock transport returning the golden dual-family checkpoint via getPqFinalityCheckpoints
+        engine.client = {
+          pull: async () => ({
+            events: [],
+            nextSequence: 0,
+            hasMore: false,
+            headSequence: 100,
+          }),
+          getPqFinalityCheckpoints: async ({ fromEpoch }) =>
+            fromEpoch < vector.checkpoint.epoch ? [vector.checkpoint] : [],
+        };
+
+        const pull1 = await engine.pull();
+        assert.strictEqual(pull1.success, true);
+        assert.strictEqual(pull1.pqFinalityAnchored.length, 1);
+        assert.strictEqual(pull1.pqFinalityAnchored[0].epoch, 1);
+        assert.strictEqual(
+          pull1.pqFinalityAnchored[0].checkpointSha384,
+          vector.expected_checkpoint_sha384,
+        );
+        assert.strictEqual(engine.isSequencePqFinalized(100), true);
+        assert.strictEqual(engine.getLatestPqFinalityCheckpoint().epoch, 1);
+
+        // 2. Inline tampered checkpoint on a subsequent pull MUST fail closed
+        const tampered = structuredClone(vector.checkpoint);
+        tampered.epoch = 2;
+        tampered.start_sequence = 101;
+        tampered.end_sequence = 200;
+        tampered.previous_checkpoint_sha384 = vector.expected_checkpoint_sha384;
+        tampered.attestations = [tampered.attestations[0]]; // lattice-only, fails dual-family
+
+        engine.client = {
+          pull: async () => ({
+            events: [],
+            nextSequence: 0,
+            hasMore: false,
+            headSequence: 200,
+            pqFinalityCheckpoints: [tampered],
+          }),
+        };
+
+        const pullErrors = [];
+        engine.on('error', (err) => pullErrors.push(err));
+        const pull2 = await engine.pull();
+        assert.strictEqual(pull2.success, false);
+        assert.match(pull2.error, /PQ hard finality verification failed/);
+        assert.strictEqual(pullErrors.length, 1);
+        assert.strictEqual(engine.getPqFinalityCheckpoints().length, 1);
+        assert.strictEqual(engine.isSequencePqFinalized(200), false);
+      } finally {
+        db.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

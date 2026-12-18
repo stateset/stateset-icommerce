@@ -8,7 +8,7 @@
   },
   "engine": {
     "domainCount": 70,
-    "methodCount": 1273,
+    "methodCount": 1277,
     "accessorAliases": [
       {
         "accessor": "custom_states",
@@ -794,8 +794,12 @@
         "type": "KernelAudit",
         "features": [],
         "methods": [
+          "anchor_pq_finality_checkpoint_json",
+          "anchor_pq_finality_checkpoint_record",
           "checkpoint",
           "export_bundle",
+          "list_pq_finality_checkpoints",
+          "list_pq_finality_checkpoints_json",
           "signed_checkpoint",
           "signed_checkpoint_ed25519_hex",
           "signed_checkpoint_hybrid_sha384",
@@ -1866,9 +1870,9 @@
       "evidence": "traced: #[napi] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1250,
-      "applicableCount": 1265,
-      "coverage": 98.8,
+      "exposedCount": 1252,
+      "applicableCount": 1269,
+      "coverage": 98.7,
       "notes": null,
       "domains": {
         "commerce": {
@@ -2565,10 +2569,12 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 70,
+          "coverage": 64.3,
           "exposed": [
+            "anchor_pq_finality_checkpoint_json",
             "checkpoint",
             "export_bundle",
+            "list_pq_finality_checkpoints_json",
             "signed_checkpoint",
             "signed_checkpoint_hybrid_sha384_hex",
             "signed_checkpoint_mldsa87_sha384_hex",
@@ -2576,6 +2582,8 @@
             "verify_checkpoint"
           ],
           "missing": [
+            "anchor_pq_finality_checkpoint_record",
+            "list_pq_finality_checkpoints",
             "signed_checkpoint_ed25519_hex",
             "signed_checkpoint_hybrid_sha384",
             "signed_checkpoint_mldsa87_sha384"
@@ -3569,9 +3577,9 @@
       "evidence": "traced: #[pymethods] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1253,
-      "applicableCount": 1265,
-      "coverage": 99.1,
+      "exposedCount": 1255,
+      "applicableCount": 1269,
+      "coverage": 98.9,
       "notes": null,
       "domains": {
         "commerce": {
@@ -4268,10 +4276,12 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 70,
+          "coverage": 64.3,
           "exposed": [
+            "anchor_pq_finality_checkpoint_json",
             "checkpoint",
             "export_bundle",
+            "list_pq_finality_checkpoints_json",
             "signed_checkpoint",
             "signed_checkpoint_hybrid_sha384_hex",
             "signed_checkpoint_mldsa87_sha384_hex",
@@ -4279,6 +4289,8 @@
             "verify_checkpoint"
           ],
           "missing": [
+            "anchor_pq_finality_checkpoint_record",
+            "list_pq_finality_checkpoints",
             "signed_checkpoint_ed25519_hex",
             "signed_checkpoint_hybrid_sha384",
             "signed_checkpoint_mldsa87_sha384"
@@ -5272,9 +5284,9 @@
       "evidence": "traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1253,
-      "applicableCount": 1265,
-      "coverage": 99.1,
+      "exposedCount": 1255,
+      "applicableCount": 1269,
+      "coverage": 98.9,
       "notes": null,
       "domains": {
         "commerce": {
@@ -5971,10 +5983,12 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 70,
+          "coverage": 64.3,
           "exposed": [
+            "anchor_pq_finality_checkpoint_json",
             "checkpoint",
             "export_bundle",
+            "list_pq_finality_checkpoints_json",
             "signed_checkpoint",
             "signed_checkpoint_hybrid_sha384_hex",
             "signed_checkpoint_mldsa87_sha384_hex",
@@ -5982,6 +5996,8 @@
             "verify_checkpoint"
           ],
           "missing": [
+            "anchor_pq_finality_checkpoint_record",
+            "list_pq_finality_checkpoints",
             "signed_checkpoint_ed25519_hex",
             "signed_checkpoint_hybrid_sha384",
             "signed_checkpoint_mldsa87_sha384"
@@ -6976,7 +6992,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 57,
-      "applicableCount": 1265,
+      "applicableCount": 1269,
       "coverage": 4.5,
       "notes": "host (C#) layer is not traced; known in-memory fake at the host level",
       "domains": {
@@ -7146,7 +7162,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 86,
-      "applicableCount": 1265,
+      "applicableCount": 1269,
       "coverage": 6.8,
       "notes": "host (Java/JNI) layer is not traced",
       "domains": {
@@ -7350,7 +7366,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 70,
-      "applicableCount": 1265,
+      "applicableCount": 1269,
       "coverage": 5.5,
       "notes": "host (Kotlin/JNI) layer is not traced",
       "domains": {
@@ -7533,8 +7549,8 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 187,
-      "applicableCount": 1265,
-      "coverage": 14.8,
+      "applicableCount": 1269,
+      "coverage": 14.7,
       "notes": "engine linkage is behind an optional cargo feature",
       "domains": {
         "commerce": {
@@ -7888,7 +7904,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1265,
+      "applicableCount": 1269,
       "coverage": 0,
       "notes": "does not depend on stateset-embedded",
       "domains": {}
@@ -7900,7 +7916,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 60,
-      "applicableCount": 1265,
+      "applicableCount": 1269,
       "coverage": 4.7,
       "notes": "host (Swift) layer is not traced; known in-memory fake at the host level",
       "domains": {
@@ -8073,7 +8089,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1265,
+      "applicableCount": 1269,
       "coverage": 0,
       "notes": "in-memory reimplementation; does not link stateset-embedded",
       "domains": {}
@@ -8081,8 +8097,8 @@
   ],
   "parityVsReference": {
     "python": {
-      "shared": 1250,
-      "referenceExposed": 1250,
+      "shared": 1252,
+      "referenceExposed": 1252,
       "parity": 100,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8091,8 +8107,8 @@
       ]
     },
     "go": {
-      "shared": 1250,
-      "referenceExposed": 1250,
+      "shared": 1252,
+      "referenceExposed": 1252,
       "parity": 100,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8102,7 +8118,7 @@
     },
     "dotnet": {
       "shared": 54,
-      "referenceExposed": 1250,
+      "referenceExposed": 1252,
       "parity": 4.3,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8112,7 +8128,7 @@
     },
     "java": {
       "shared": 83,
-      "referenceExposed": 1250,
+      "referenceExposed": 1252,
       "parity": 6.6,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8122,7 +8138,7 @@
     },
     "kotlin": {
       "shared": 67,
-      "referenceExposed": 1250,
+      "referenceExposed": 1252,
       "parity": 5.4,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8132,7 +8148,7 @@
     },
     "php": {
       "shared": 184,
-      "referenceExposed": 1250,
+      "referenceExposed": 1252,
       "parity": 14.7,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8142,13 +8158,13 @@
     },
     "ruby": {
       "shared": 0,
-      "referenceExposed": 1250,
+      "referenceExposed": 1252,
       "parity": 0,
       "beyondReference": []
     },
     "swift": {
       "shared": 57,
-      "referenceExposed": 1250,
+      "referenceExposed": 1252,
       "parity": 4.6,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8158,7 +8174,7 @@
     },
     "wasm": {
       "shared": 0,
-      "referenceExposed": 1250,
+      "referenceExposed": 1252,
       "parity": 0,
       "beyondReference": []
     }
@@ -8171,8 +8187,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 220,
-      "applicableCount": 1265,
-      "coverage": 17.4,
+      "applicableCount": 1269,
+      "coverage": 17.3,
       "notes": null,
       "hostMethodCount": 245,
       "mappedTypes": {
@@ -8590,7 +8606,7 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 71,
-      "applicableCount": 1265,
+      "applicableCount": 1269,
       "coverage": 5.6,
       "notes": null,
       "hostMethodCount": 71,
@@ -8782,7 +8798,7 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 134,
-      "applicableCount": 1265,
+      "applicableCount": 1269,
       "coverage": 10.6,
       "notes": null,
       "hostMethodCount": 148,
@@ -9198,7 +9214,7 @@
       {
         "className": "KernelAudit",
         "domain": "kernel_audit",
-        "methodCount": 22
+        "methodCount": 24
       },
       {
         "className": "Lots",
@@ -9765,7 +9781,7 @@
       {
         "className": "KernelAudit",
         "domain": "kernel_audit",
-        "methodCount": 22
+        "methodCount": 27
       },
       {
         "className": "LotsApi",
@@ -10362,7 +10378,7 @@
       {
         "className": "KernelAuditAPI",
         "domain": "kernel_audit",
-        "methodCount": 12
+        "methodCount": 14
       },
       {
         "className": "LotsAPI",
@@ -10674,6 +10690,15 @@
     },
     {
       "binding": "go",
+      "hostMethod": "KernelAuditAPI.AnchorPqFinalityCheckpoint",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.anchor_pq_finality_checkpoint_json"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
       "hostMethod": "KernelAuditAPI.ExportSignedStateProof",
       "domain": "kernel_audit",
       "engineMethods": [
@@ -10714,6 +10739,15 @@
       "domain": "kernel_audit",
       "engineMethods": [
         "commerce.export_verifiable_state_proof"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "go",
+      "hostMethod": "KernelAuditAPI.ListPqFinalityCheckpoints",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.list_pq_finality_checkpoints_json"
       ],
       "documented": false
     },
@@ -11021,6 +11055,15 @@
     },
     {
       "binding": "node",
+      "hostMethod": "KernelAudit.anchorPqFinalityCheckpoint",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.anchor_pq_finality_checkpoint_json"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
       "hostMethod": "KernelAudit.exportSignedStateProof",
       "domain": "kernel_audit",
       "engineMethods": [
@@ -11061,6 +11104,15 @@
       "domain": "kernel_audit",
       "engineMethods": [
         "commerce.export_verifiable_state_proof"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "node",
+      "hostMethod": "KernelAudit.listPqFinalityCheckpoints",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.list_pq_finality_checkpoints_json"
       ],
       "documented": false
     },
@@ -11348,6 +11400,15 @@
     },
     {
       "binding": "python",
+      "hostMethod": "KernelAudit.anchor_pq_finality_checkpoint",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.anchor_pq_finality_checkpoint_json"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
       "hostMethod": "KernelAudit.export_signed_state_proof",
       "domain": "kernel_audit",
       "engineMethods": [
@@ -11388,6 +11449,15 @@
       "domain": "kernel_audit",
       "engineMethods": [
         "commerce.export_verifiable_state_proof"
+      ],
+      "documented": false
+    },
+    {
+      "binding": "python",
+      "hostMethod": "KernelAudit.list_pq_finality_checkpoints",
+      "domain": "kernel_audit",
+      "engineMethods": [
+        "kernel_audit.list_pq_finality_checkpoints_json"
       ],
       "documented": false
     },

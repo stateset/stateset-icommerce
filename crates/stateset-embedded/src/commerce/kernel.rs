@@ -10,9 +10,10 @@ use stateset_core::{
 };
 use stateset_db::kernel::KernelAuditChain;
 use stateset_db::kernel_outbox::{
-    KernelAuditBundle, KernelAuditCheckpoint, KernelAuditVerification, PqcCheckpointKey,
-    SignedKernelAuditCheckpoint, sign_checkpoint, sign_checkpoint_hybrid_sha384,
-    sign_checkpoint_mldsa87_sha384, verify_audit_bundle, verify_signed_checkpoint_pqc,
+    AnchoredPqFinalityCheckpoint, KernelAuditBundle, KernelAuditCheckpoint,
+    KernelAuditVerification, PqFinalityAnchorResult, PqcCheckpointKey, SignedKernelAuditCheckpoint,
+    sign_checkpoint, sign_checkpoint_hybrid_sha384, sign_checkpoint_mldsa87_sha384,
+    verify_audit_bundle, verify_signed_checkpoint_pqc,
 };
 use stateset_db::sqlite::SqliteKernelExecutor;
 
@@ -184,6 +185,159 @@ impl KernelAudit {
     /// Export the full chain as a portable bundle for offline verification.
     pub fn export_bundle(&self) -> Result<KernelAuditBundle, CommerceError> {
         self.chain.export_bundle()
+    }
+
+    /// Durably anchor a pre-verified dual-family PQ hard-finality checkpoint record
+    /// into `kernel_pq_finality_checkpoints`, enforcing epoch monotonicity, SHA-384
+    /// chain continuity, idempotent replay, and equivocation rejection.
+    pub fn anchor_pq_finality_checkpoint_record(
+        &self,
+        record: &AnchoredPqFinalityCheckpoint,
+    ) -> Result<PqFinalityAnchorResult, CommerceError> {
+        self.chain.anchor_pq_finality_checkpoint(record)
+    }
+
+    /// List durably anchored dual-family PQ hard-finality checkpoints ordered by
+    /// ascending epoch.
+    pub fn list_pq_finality_checkpoints(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<Vec<AnchoredPqFinalityCheckpoint>, CommerceError> {
+        self.chain.list_pq_finality_checkpoints(limit)
+    }
+
+    /// Verify a dual-family PQ hard-finality checkpoint from JSON and durably anchor
+    /// it into `kernel_pq_finality_checkpoints`, returning a structured JSON envelope
+    /// containing `{ anchored, idempotent_replay, verification, record }`.
+    pub fn anchor_pq_finality_checkpoint_json(
+        &self,
+        checkpoint_json: &str,
+        policy_json: &str,
+        expected_checkpoint_sha384: Option<&str>,
+        strict_cnsa2: bool,
+    ) -> Result<Value, CommerceError> {
+        use std::fmt::Write as _;
+
+        let checkpoint_raw: Value = serde_json::from_str(checkpoint_json).map_err(|err| {
+            CommerceError::ValidationError(format!("invalid PQ finality checkpoint JSON: {err}"))
+        })?;
+        let checkpoint: stateset_crypto::pq_finality::PqFinalityCheckpoint =
+            serde_json::from_value(checkpoint_raw.clone()).map_err(|err| {
+                CommerceError::ValidationError(format!(
+                    "invalid PQ finality checkpoint JSON: {err}"
+                ))
+            })?;
+        let policy: stateset_crypto::pq_finality::PqFinalityPolicy =
+            serde_json::from_str(policy_json).map_err(|err| {
+                CommerceError::ValidationError(format!("invalid PQ finality policy JSON: {err}"))
+            })?;
+
+        let mut verification =
+            Self::verify_pq_finality_checkpoint_json(checkpoint_json, policy_json)?;
+        let mut finalized = verification["finalized"].as_bool().unwrap_or(false);
+        let checkpoint_sha384 =
+            verification["checkpoint_sha384"].as_str().unwrap_or_default().to_owned();
+
+        if strict_cnsa2 && !policy.require_dual_family {
+            finalized = false;
+            if let Some(errs) = verification["errors"].as_array_mut() {
+                errs.push(Value::String(
+                    "CNSA 2.0 strict mode requires policy.require_dual_family = true".to_string(),
+                ));
+            }
+        }
+        if let Some(expected) = expected_checkpoint_sha384.filter(|s| !s.trim().is_empty()) {
+            if !expected.trim().eq_ignore_ascii_case(&checkpoint_sha384) {
+                finalized = false;
+                if let Some(errs) = verification["errors"].as_array_mut() {
+                    errs.push(Value::String(format!(
+                        "expected_checkpoint_sha384 mismatch: expected {}, got {}",
+                        expected.trim(),
+                        checkpoint_sha384
+                    )));
+                }
+            }
+        }
+        verification["finalized"] = Value::Bool(finalized);
+
+        if !finalized {
+            return Ok(serde_json::json!({
+                "anchored": false,
+                "idempotent_replay": false,
+                "verification": verification,
+                "record": Value::Null,
+            }));
+        }
+
+        let mut merkle_root_sha384 = String::with_capacity(checkpoint.merkle_root_sha384.len() * 2);
+        for byte in &checkpoint.merkle_root_sha384 {
+            let _ = write!(&mut merkle_root_sha384, "{byte:02x}");
+        }
+        let previous_checkpoint_sha384 =
+            checkpoint.previous_checkpoint_sha384.as_deref().map(|bytes| {
+                let mut out = String::with_capacity(bytes.len() * 2);
+                for byte in bytes {
+                    let _ = write!(&mut out, "{byte:02x}");
+                }
+                out
+            });
+        let verified_witnesses: Vec<String> = verification["verified_witnesses"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+            .unwrap_or_default();
+        let verified_families: Vec<String> = verification["verified_families"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+            .unwrap_or_default();
+        let quorum_threshold = u32::try_from(policy.quorum_threshold).map_err(|_| {
+            CommerceError::ValidationError("quorum_threshold exceeds u32 range".into())
+        })?;
+
+        let candidate = AnchoredPqFinalityCheckpoint {
+            epoch: checkpoint.epoch,
+            tenant_id: checkpoint.tenant_id,
+            store_id: checkpoint.store_id,
+            start_sequence: checkpoint.start_sequence,
+            end_sequence: checkpoint.end_sequence,
+            merkle_root_sha384,
+            previous_checkpoint_sha384,
+            checkpoint_sha384,
+            quorum_threshold,
+            require_dual_family: policy.require_dual_family,
+            verified_witnesses,
+            verified_families,
+            checkpoint_json: checkpoint_raw,
+            anchored_at: chrono::Utc::now(),
+        };
+
+        let outcome = self.anchor_pq_finality_checkpoint_record(&candidate)?;
+        Ok(serde_json::json!({
+            "anchored": true,
+            "idempotent_replay": outcome.idempotent_replay,
+            "verification": verification,
+            "record": outcome.record,
+        }))
+    }
+
+    /// List durably anchored dual-family PQ hard-finality checkpoints as structured JSON
+    /// (`{ finalized_epoch, finalized_sequence, latest_checkpoint_sha384, total, checkpoints }`).
+    pub fn list_pq_finality_checkpoints_json(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<Value, CommerceError> {
+        let records = self.list_pq_finality_checkpoints(limit)?;
+        let latest = records.last();
+        let finalized_epoch = latest.map(|r| r.epoch);
+        let finalized_sequence = latest.map_or(0, |r| r.end_sequence);
+        let latest_checkpoint_sha384 = latest.map(|r| r.checkpoint_sha384.clone());
+        let total = records.len();
+        Ok(serde_json::json!({
+            "finalized_epoch": finalized_epoch,
+            "finalized_sequence": finalized_sequence,
+            "latest_checkpoint_sha384": latest_checkpoint_sha384,
+            "total": total,
+            "checkpoints": records,
+        }))
     }
 
     /// Verify an exported bundle without consulting this database again.
@@ -488,6 +642,192 @@ impl KernelAudit {
             "errors": errors,
         }))
     }
+
+    /// Generate a CNSA 2.0 Level 5 FIPS 203 `ML-KEM-1024` recipient keypair as JSON:
+    /// `{ kid, algorithm: "mlkem1024", pq_public_key_hex, pq_seed_hex }`.
+    pub fn generate_mlkem1024_keypair_json(kid: u32) -> Result<Value, CommerceError> {
+        let kp = stateset_crypto::pqc::generate_agile_recipient_keypair(
+            kid,
+            stateset_crypto::pqc::KemAlgorithm::MlKem1024,
+        )
+        .map_err(|e| CommerceError::ValidationError(e.to_string()))?;
+        Ok(serde_json::json!({
+            "kid": kp.public.kid,
+            "algorithm": "mlkem1024",
+            "pq_public_key_hex": encode_hex_lower(&kp.public.pq_public_key),
+            "pq_seed_hex": encode_hex_lower(&kp.private.pq_seed),
+        }))
+    }
+
+    /// Encrypt a JSON payload for CNSA 2.0 Level 5 (`ML-KEM-1024` + `HKDF-SHA384` + `AES-256-GCM`).
+    ///
+    /// Rejects non-CNSA 2.0 recipient algorithms (such as `mlkem768` or `x25519+mlkem1024`)
+    /// fail-closed. Returns `{ algorithm, profile, payload_encrypted, payload_plain_hash_hex,
+    /// payload_cipher_hash_hex, payload_aad_hex }`.
+    pub fn encrypt_payload_cnsa2_json(
+        payload_json: &str,
+        aad_params_json: &str,
+        recipients_json: &str,
+    ) -> Result<Value, CommerceError> {
+        #[derive(serde::Deserialize)]
+        struct AadInput {
+            ves_version: u32,
+            tenant_id: String,
+            store_id: String,
+            event_id: String,
+            source_agent_id: String,
+            agent_key_id: u32,
+            entity_type: String,
+            entity_id: String,
+            event_type: String,
+            created_at: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct RecipientInput {
+            kid: u32,
+            algorithm: String,
+            pq_public_key_hex: String,
+            #[serde(default)]
+            x25519_public_key_hex: Option<String>,
+        }
+
+        let payload: Value = serde_json::from_str(payload_json)
+            .map_err(|e| CommerceError::ValidationError(format!("invalid payload JSON: {e}")))?;
+        let aad_in: AadInput = serde_json::from_str(aad_params_json)
+            .map_err(|e| CommerceError::ValidationError(format!("invalid aad_params JSON: {e}")))?;
+        let recipients_in: Vec<RecipientInput> = serde_json::from_str(recipients_json)
+            .map_err(|e| CommerceError::ValidationError(format!("invalid recipients JSON: {e}")))?;
+
+        let mut recipients = Vec::with_capacity(recipients_in.len());
+        for r in recipients_in {
+            let algorithm: stateset_crypto::pqc::KemAlgorithm =
+                r.algorithm.parse().map_err(|e| {
+                    CommerceError::ValidationError(format!("invalid KEM algorithm: {e}"))
+                })?;
+            let pq_public_key = decode_hex_bytes(&r.pq_public_key_hex, "pq_public_key_hex")?;
+            let x25519_public_key = match r.x25519_public_key_hex {
+                Some(ref h) if !h.trim().is_empty() => {
+                    let bytes = decode_hex_bytes(h, "x25519_public_key_hex")?;
+                    let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+                        CommerceError::ValidationError(
+                            "x25519_public_key_hex must be 32 bytes".into(),
+                        )
+                    })?;
+                    Some(arr)
+                }
+                _ => None,
+            };
+            recipients.push(stateset_crypto::pqc::AgileRecipientPublicKey {
+                kid: r.kid,
+                algorithm,
+                x25519_public_key,
+                pq_public_key,
+            });
+        }
+
+        let zero_hash = [0u8; 32];
+        let aad_params = stateset_crypto::hash::PayloadAadParams {
+            ves_version: aad_in.ves_version,
+            tenant_id: &aad_in.tenant_id,
+            store_id: &aad_in.store_id,
+            event_id: &aad_in.event_id,
+            source_agent_id: &aad_in.source_agent_id,
+            agent_key_id: aad_in.agent_key_id,
+            entity_type: &aad_in.entity_type,
+            entity_id: &aad_in.entity_id,
+            event_type: &aad_in.event_type,
+            created_at: &aad_in.created_at,
+            payload_plain_hash: &zero_hash,
+        };
+        let encrypted =
+            stateset_crypto::pqc::encrypt_payload_cnsa2(&payload, &aad_params, &recipients)
+                .map_err(|e| CommerceError::ValidationError(e.to_string()))?;
+
+        let actual_aad =
+            stateset_crypto::hash::compute_payload_aad(&stateset_crypto::hash::PayloadAadParams {
+                payload_plain_hash: &encrypted.payload_plain_hash,
+                ..aad_params
+            })
+            .map_err(|e| CommerceError::ValidationError(e.to_string()))?;
+
+        Ok(serde_json::json!({
+            "algorithm": encrypted.algorithm.as_str(),
+            "profile": "cnsa-2.0",
+            "payload_encrypted": encrypted.payload_encrypted,
+            "payload_plain_hash_hex": encode_hex_lower(&encrypted.payload_plain_hash),
+            "payload_cipher_hash_hex": encode_hex_lower(&encrypted.payload_cipher_hash),
+            "payload_aad_hex": encode_hex_lower(&actual_aad),
+        }))
+    }
+
+    /// Decrypt a CNSA 2.0 (`ML-KEM-1024` + `HKDF-SHA384` + `AES-256-GCM`) encrypted payload JSON.
+    ///
+    /// Refuses envelopes below CNSA 2.0 (`HKDF-SHA256`, hybrid classical share, or Level 3 KEM)
+    /// fail-closed. Returns the decrypted JSON payload value.
+    pub fn decrypt_payload_cnsa2_json(
+        payload_encrypted_json: &str,
+        aad_hex: &str,
+        recipient_kid: u32,
+        pq_seed_hex: &str,
+        expected_plain_hash_hex: &str,
+    ) -> Result<Value, CommerceError> {
+        let payload_encrypted: Value =
+            serde_json::from_str(payload_encrypted_json).map_err(|e| {
+                CommerceError::ValidationError(format!("invalid payload_encrypted JSON: {e}"))
+            })?;
+        let aad_bytes = decode_hex_bytes(aad_hex, "aad_hex")?;
+        let aad: [u8; 32] = aad_bytes
+            .try_into()
+            .map_err(|_| CommerceError::ValidationError("aad_hex must be 32 bytes".into()))?;
+        let plain_hash_bytes =
+            decode_hex_bytes(expected_plain_hash_hex, "expected_plain_hash_hex")?;
+        let plain_hash: [u8; 32] = plain_hash_bytes.try_into().map_err(|_| {
+            CommerceError::ValidationError("expected_plain_hash_hex must be 32 bytes".into())
+        })?;
+        let pq_seed = decode_hex_bytes(pq_seed_hex, "pq_seed_hex")?;
+        if pq_seed.len() != 64 {
+            return Err(CommerceError::ValidationError(
+                "ML-KEM-1024 pq_seed_hex must be 64 bytes (128 hex chars)".into(),
+            ));
+        }
+
+        let private_key = stateset_crypto::pqc::AgileRecipientPrivateKey {
+            algorithm: stateset_crypto::pqc::KemAlgorithm::MlKem1024,
+            x25519_private_key: None,
+            pq_seed,
+        };
+        stateset_crypto::pqc::decrypt_payload_cnsa2(
+            &payload_encrypted,
+            &aad,
+            recipient_kid,
+            &private_key,
+            &plain_hash,
+        )
+        .map_err(|e| CommerceError::ValidationError(e.to_string()))
+    }
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn decode_hex_bytes(raw: &str, field: &str) -> Result<Vec<u8>, CommerceError> {
+    let s = raw.trim().strip_prefix("0x").unwrap_or_else(|| raw.trim());
+    if s.len() % 2 != 0 {
+        return Err(CommerceError::ValidationError(format!("{field} must have even hex length")));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for i in (0..s.len()).step_by(2) {
+        let byte = u8::from_str_radix(&s[i..i + 2], 16)
+            .map_err(|_| CommerceError::ValidationError(format!("{field} contains invalid hex")))?;
+        out.push(byte);
+    }
+    Ok(out)
 }
 
 fn encode_receipt<T: Serialize>(receipt: T) -> Result<Value, CommerceError> {

@@ -1,8 +1,9 @@
 use crate::kernel::SealedAuditEntry;
 use crate::kernel_outbox::{
-    KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint, KernelAuditVerification,
-    KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord, audit_checkpoint_hash_is_valid,
-    build_audit_bundle, build_audit_checkpoint, receipt_audit_hash,
+    AnchoredPqFinalityCheckpoint, KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint,
+    KernelAuditVerification, KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord,
+    PqFinalityAnchorResult, audit_checkpoint_hash_is_valid, build_audit_bundle,
+    build_audit_checkpoint, receipt_audit_hash, validate_pq_finality_anchor,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -765,5 +766,182 @@ impl crate::kernel::KernelAuditChain for PgKernelOutboxRepository {
     fn export_bundle(&self) -> Result<crate::kernel_outbox::KernelAuditBundle> {
         let repository = self.clone();
         drive_audit(async move { repository.export_audit_bundle_async().await })
+    }
+
+    fn anchor_pq_finality_checkpoint(
+        &self,
+        record: &AnchoredPqFinalityCheckpoint,
+    ) -> Result<PqFinalityAnchorResult> {
+        let repository = self.clone();
+        let record = record.clone();
+        drive_audit(async move { repository.anchor_pq_finality_checkpoint_async(&record).await })
+    }
+
+    fn list_pq_finality_checkpoints(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<Vec<AnchoredPqFinalityCheckpoint>> {
+        let repository = self.clone();
+        drive_audit(async move { repository.list_pq_finality_checkpoints_async(limit).await })
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct PgPqFinalityCheckpointRow {
+    epoch: i64,
+    tenant_id: String,
+    store_id: String,
+    start_sequence: i64,
+    end_sequence: i64,
+    merkle_root_sha384: String,
+    previous_checkpoint_sha384: Option<String>,
+    checkpoint_sha384: String,
+    quorum_threshold: i32,
+    require_dual_family: bool,
+    verified_witnesses_json: Value,
+    verified_families_json: Value,
+    checkpoint_json: Value,
+    anchored_at: DateTime<Utc>,
+}
+
+impl PgPqFinalityCheckpointRow {
+    fn into_model(self) -> Result<AnchoredPqFinalityCheckpoint> {
+        let verified_witnesses: Vec<String> = serde_json::from_value(self.verified_witnesses_json)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let verified_families: Vec<String> = serde_json::from_value(self.verified_families_json)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        Ok(AnchoredPqFinalityCheckpoint {
+            epoch: u64::try_from(self.epoch).unwrap_or(0),
+            tenant_id: self.tenant_id,
+            store_id: self.store_id,
+            start_sequence: u64::try_from(self.start_sequence).unwrap_or(0),
+            end_sequence: u64::try_from(self.end_sequence).unwrap_or(0),
+            merkle_root_sha384: self.merkle_root_sha384,
+            previous_checkpoint_sha384: self.previous_checkpoint_sha384,
+            checkpoint_sha384: self.checkpoint_sha384,
+            quorum_threshold: u32::try_from(self.quorum_threshold).unwrap_or(0),
+            require_dual_family: self.require_dual_family,
+            verified_witnesses,
+            verified_families,
+            checkpoint_json: self.checkpoint_json,
+            anchored_at: self.anchored_at,
+        })
+    }
+}
+
+impl PgKernelOutboxRepository {
+    /// Transactionally persist a verified dual-family PQ hard-finality checkpoint in PostgreSQL.
+    pub async fn anchor_pq_finality_checkpoint_async(
+        &self,
+        record: &AnchoredPqFinalityCheckpoint,
+    ) -> Result<PqFinalityAnchorResult> {
+        let epoch_i64 = i64::try_from(record.epoch).map_err(|_| {
+            CommerceError::ValidationError("PQ finality epoch exceeds i64 range".into())
+        })?;
+        let start_i64 = i64::try_from(record.start_sequence).map_err(|_| {
+            CommerceError::ValidationError("PQ finality start_sequence exceeds i64 range".into())
+        })?;
+        let end_i64 = i64::try_from(record.end_sequence).map_err(|_| {
+            CommerceError::ValidationError("PQ finality end_sequence exceeds i64 range".into())
+        })?;
+        let threshold_i32 = i32::try_from(record.quorum_threshold).map_err(|_| {
+            CommerceError::ValidationError("PQ finality quorum_threshold exceeds i32 range".into())
+        })?;
+        let witnesses_json = serde_json::to_value(&record.verified_witnesses)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let families_json = serde_json::to_value(&record.verified_families)
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let mut tx =
+            self.pool.begin().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        // Serialize concurrent writers with a transaction-scoped advisory lock.
+        sqlx::query("SELECT pg_advisory_xact_lock(728391045123456789)")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let existing_same = sqlx::query_as::<_, PgPqFinalityCheckpointRow>(
+            "SELECT epoch, tenant_id, store_id, start_sequence, end_sequence,
+                    merkle_root_sha384, previous_checkpoint_sha384, checkpoint_sha384,
+                    quorum_threshold, require_dual_family, verified_witnesses_json,
+                    verified_families_json, checkpoint_json, anchored_at
+             FROM kernel_pq_finality_checkpoints WHERE epoch = $1",
+        )
+        .bind(epoch_i64)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?
+        .map(PgPqFinalityCheckpointRow::into_model)
+        .transpose()?;
+
+        let latest = sqlx::query_as::<_, PgPqFinalityCheckpointRow>(
+            "SELECT epoch, tenant_id, store_id, start_sequence, end_sequence,
+                    merkle_root_sha384, previous_checkpoint_sha384, checkpoint_sha384,
+                    quorum_threshold, require_dual_family, verified_witnesses_json,
+                    verified_families_json, checkpoint_json, anchored_at
+             FROM kernel_pq_finality_checkpoints ORDER BY epoch DESC LIMIT 1",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?
+        .map(PgPqFinalityCheckpointRow::into_model)
+        .transpose()?;
+
+        if let Some(replayed) = validate_pq_finality_anchor(record, existing_same, latest.as_ref())?
+        {
+            tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+            return Ok(PqFinalityAnchorResult { record: replayed, idempotent_replay: true });
+        }
+
+        sqlx::query(
+            "INSERT INTO kernel_pq_finality_checkpoints (
+                epoch, tenant_id, store_id, start_sequence, end_sequence,
+                merkle_root_sha384, previous_checkpoint_sha384, checkpoint_sha384,
+                quorum_threshold, require_dual_family, verified_witnesses_json,
+                verified_families_json, checkpoint_json, anchored_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        )
+        .bind(epoch_i64)
+        .bind(&record.tenant_id)
+        .bind(&record.store_id)
+        .bind(start_i64)
+        .bind(end_i64)
+        .bind(&record.merkle_root_sha384)
+        .bind(&record.previous_checkpoint_sha384)
+        .bind(&record.checkpoint_sha384)
+        .bind(threshold_i32)
+        .bind(record.require_dual_family)
+        .bind(witnesses_json)
+        .bind(families_json)
+        .bind(&record.checkpoint_json)
+        .bind(record.anchored_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        Ok(PqFinalityAnchorResult { record: record.clone(), idempotent_replay: false })
+    }
+
+    /// List durably anchored dual-family PQ hard-finality checkpoints ordered by epoch ascending.
+    pub async fn list_pq_finality_checkpoints_async(
+        &self,
+        limit: Option<u32>,
+    ) -> Result<Vec<AnchoredPqFinalityCheckpoint>> {
+        let capped = i64::from(limit.unwrap_or(200).clamp(1, 1000));
+        let rows = sqlx::query_as::<_, PgPqFinalityCheckpointRow>(
+            "SELECT epoch, tenant_id, store_id, start_sequence, end_sequence,
+                    merkle_root_sha384, previous_checkpoint_sha384, checkpoint_sha384,
+                    quorum_threshold, require_dual_family, verified_witnesses_json,
+                    verified_families_json, checkpoint_json, anchored_at
+             FROM kernel_pq_finality_checkpoints
+             ORDER BY epoch ASC LIMIT $1",
+        )
+        .bind(capped)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        rows.into_iter().map(PgPqFinalityCheckpointRow::into_model).collect()
     }
 }

@@ -15,7 +15,7 @@ inventory this builds on is [Binding API Inventory](binding-api-inventory.md).
 - **Domains** are the `Commerce` accessors that return a handle (`commerce.orders()`,
   `commerce.promotions()`, ...) plus the root `commerce` methods. Each domain's engine methods are
   the `pub fn` methods with a `self` receiver on the returned type. The engine exposes
-  70 domains and 1273 methods.
+  70 domains and 1277 methods.
 - **Traced bindings** (Node, Python, Go): an engine method is *exposed* only when an exported
   binding method (or a helper it calls) actually calls it — `commerce.promotions().get_by_code(`.
   Names do not matter, so renames (`GetLevel` → `get_stock`) are credited correctly. A class
@@ -41,16 +41,16 @@ described as supported for production. A binding moves up a tier by being added 
 
 | Binding | Tier | Evidence | Gated | Exposed | Coverage | Parity vs Node |
 | --- | --- | --- | --- | --- | --- | --- |
-| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1250/1265 | 98.8% | reference |
-| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1253/1265 | 99.1% | 100% |
-| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1253/1265 | 99.1% | 100% |
-| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 57/1265 | 4.5% | 4.3% |
-| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 86/1265 | 6.8% | 6.6% |
-| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 70/1265 | 5.5% | 5.4% |
-| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1265 | 14.8% | 14.7% |
-| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1265 | 0% | 0% |
-| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 60/1265 | 4.7% | 4.6% |
-| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1265 | 0% | 0% |
+| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1252/1269 | 98.7% | reference |
+| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1255/1269 | 98.9% | 100% |
+| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1255/1269 | 98.9% | 100% |
+| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 57/1269 | 4.5% | 4.3% |
+| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 86/1269 | 6.8% | 6.6% |
+| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 70/1269 | 5.5% | 5.4% |
+| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1269 | 14.7% | 14.7% |
+| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1269 | 0% | 0% |
+| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 60/1269 | 4.7% | 4.6% |
+| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1269 | 0% | 0% |
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
 methods the binding also exposes.
@@ -59,9 +59,9 @@ methods the binding also exposes.
 
 | Binding | Host methods | Name-matched | Coverage | Unmatched host methods |
 | --- | --- | --- | --- | --- |
-| .NET | 245 | 220/1265 | 17.4% | 7 |
-| Swift | 71 | 71/1265 | 5.6% | 0 |
-| WASM | 148 | 134/1265 | 10.6% | 14 |
+| .NET | 245 | 220/1269 | 17.3% | 7 |
+| Swift | 71 | 71/1269 | 5.6% | 0 |
+| WASM | 148 | 134/1269 | 10.6% | 14 |
 
 ## Per-domain matrix
 
@@ -97,7 +97,7 @@ Cells are exposed / applicable engine methods.
 | `integration_mappings` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `inventory` | 17 | 0 | 17/17 | 17/17 | 17/17 | 3/17 | 8/17 | 3/17 | 8/17 | 0/17 | 3/17 | 0/17 |
 | `invoices` | 21 | 0 | 21/21 | 21/21 | 21/21 | 0/21 | 0/21 | 0/21 | 10/21 | 0/21 | 0/21 | 0/21 |
-| `kernel_audit` | 10 | 0 | 7/10 | 7/10 | 7/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
+| `kernel_audit` | 14 | 0 | 9/14 | 9/14 | 9/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 |
 | `lots` | 35 | 0 | 35/35 | 35/35 | 35/35 | 2/35 | 4/35 | 2/35 | 5/35 | 0/35 | 2/35 | 0/35 |
 | `loyalty` | 14 | 0 | 14/14 | 14/14 | 14/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 |
 | `maintenance` | 10 | 0 | 10/10 | 10/10 | 10/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
@@ -231,11 +231,13 @@ name-matched surfaces.
 | go | `CurrencyAPI.SetRateExact` | `currency.set_rate` | no |
 | go | `EventsAPI.Subscribe` | `commerce.subscribe_events` | no |
 | go | `InventoryAPI.GetLevel` | `inventory.get_stock` | yes |
+| go | `KernelAuditAPI.AnchorPqFinalityCheckpoint` | `kernel_audit.anchor_pq_finality_checkpoint_json` | no |
 | go | `KernelAuditAPI.ExportSignedStateProof` | `commerce.export_signed_state_proof_ed25519_hex` | no |
 | go | `KernelAuditAPI.ExportSignedStateProofHybridSha384` | `commerce.export_signed_state_proof_hybrid_sha384_hex` | no |
 | go | `KernelAuditAPI.ExportSignedStateProofMlDsa87` | `commerce.export_signed_state_proof_mldsa87_hex` | no |
 | go | `KernelAuditAPI.ExportSignedStateProofMlDsa87Sha384` | `commerce.export_signed_state_proof_mldsa87_sha384_hex` | no |
 | go | `KernelAuditAPI.ExportStateProof` | `commerce.export_verifiable_state_proof` | no |
+| go | `KernelAuditAPI.ListPqFinalityCheckpoints` | `kernel_audit.list_pq_finality_checkpoints_json` | no |
 | go | `KernelAuditAPI.SignedCheckpointHybridSha384` | `kernel_audit.signed_checkpoint_hybrid_sha384_hex` | no |
 | go | `KernelAuditAPI.SignedCheckpointMlDsa87Sha384` | `kernel_audit.signed_checkpoint_mldsa87_sha384_hex` | no |
 | go | `OrdersAPI.ShipWithTracking` | `orders.ship` | no |
@@ -269,11 +271,13 @@ name-matched surfaces.
 | node | `CycleCounts.start` | `warehouse.start_cycle_count` | no |
 | node | `Events.subscribe` | `commerce.subscribe_events` | no |
 | node | `Events.subscribeFiltered` | `commerce.subscribe_events` | no |
+| node | `KernelAudit.anchorPqFinalityCheckpoint` | `kernel_audit.anchor_pq_finality_checkpoint_json` | no |
 | node | `KernelAudit.exportSignedStateProof` | `commerce.export_signed_state_proof_ed25519_hex` | no |
 | node | `KernelAudit.exportSignedStateProofHybridSha384` | `commerce.export_signed_state_proof_hybrid_sha384_hex` | no |
 | node | `KernelAudit.exportSignedStateProofMldsa87` | `commerce.export_signed_state_proof_mldsa87_hex` | no |
 | node | `KernelAudit.exportSignedStateProofMldsa87Sha384` | `commerce.export_signed_state_proof_mldsa87_sha384_hex` | no |
 | node | `KernelAudit.exportStateProof` | `commerce.export_verifiable_state_proof` | no |
+| node | `KernelAudit.listPqFinalityCheckpoints` | `kernel_audit.list_pq_finality_checkpoints_json` | no |
 | node | `KernelAudit.signedCheckpointHybridSha384` | `kernel_audit.signed_checkpoint_hybrid_sha384_hex` | no |
 | node | `KernelAudit.signedCheckpointMldsa87Sha384` | `kernel_audit.signed_checkpoint_mldsa87_sha384_hex` | no |
 | node | `Maintenance.backup` | `maintenance.backup_to` | yes |
@@ -304,11 +308,13 @@ name-matched surfaces.
 | python | `CycleCounts.list` | `warehouse.list_cycle_counts` | no |
 | python | `CycleCounts.record_counts` | `warehouse.record_cycle_counts` | no |
 | python | `CycleCounts.start` | `warehouse.start_cycle_count` | no |
+| python | `KernelAudit.anchor_pq_finality_checkpoint` | `kernel_audit.anchor_pq_finality_checkpoint_json` | no |
 | python | `KernelAudit.export_signed_state_proof` | `commerce.export_signed_state_proof_ed25519_hex` | no |
 | python | `KernelAudit.export_signed_state_proof_hybrid_sha384` | `commerce.export_signed_state_proof_hybrid_sha384_hex` | no |
 | python | `KernelAudit.export_signed_state_proof_mldsa87` | `commerce.export_signed_state_proof_mldsa87_hex` | no |
 | python | `KernelAudit.export_signed_state_proof_mldsa87_sha384` | `commerce.export_signed_state_proof_mldsa87_sha384_hex` | no |
 | python | `KernelAudit.export_state_proof` | `commerce.export_verifiable_state_proof` | no |
+| python | `KernelAudit.list_pq_finality_checkpoints` | `kernel_audit.list_pq_finality_checkpoints_json` | no |
 | python | `KernelAudit.signed_checkpoint_hybrid_sha384` | `kernel_audit.signed_checkpoint_hybrid_sha384_hex` | no |
 | python | `KernelAudit.signed_checkpoint_mldsa87_sha384` | `kernel_audit.signed_checkpoint_mldsa87_sha384_hex` | no |
 | python | `LotsApi.create_lot` | `lots.create` | yes |
@@ -1040,8 +1046,12 @@ None found.
 
 | Engine method | Node.js | Python | Go |
 | --- | --- | --- | --- |
+| `anchor_pq_finality_checkpoint_json` | yes | yes | yes |
+| `anchor_pq_finality_checkpoint_record` | — | — | — |
 | `checkpoint` | yes | yes | yes |
 | `export_bundle` | yes | yes | yes |
+| `list_pq_finality_checkpoints` | — | — | — |
+| `list_pq_finality_checkpoints_json` | yes | yes | yes |
 | `signed_checkpoint` | yes | yes | yes |
 | `signed_checkpoint_ed25519_hex` | — | — | — |
 | `signed_checkpoint_hybrid_sha384` | — | — | — |

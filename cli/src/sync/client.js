@@ -795,6 +795,11 @@ export class SequencerClient {
       headSequence:
         response.head_sequence ?? (events.length ? maxSeq : Math.max(0, fromSequence - 1)),
     };
+    if (Array.isArray(response.pq_finality_checkpoints)) {
+      page.pqFinalityCheckpoints = response.pq_finality_checkpoints;
+    } else if (response.pq_finality_checkpoint) {
+      page.pqFinalityCheckpoints = [response.pq_finality_checkpoint];
+    }
     validatePullPage(page, fromSequence, limit);
     return page;
   }
@@ -844,7 +849,41 @@ export class SequencerClient {
       headSequence: response.head_sequence,
       stateRoot: response.state_root,
       lastCommitmentId: response.latest_commitment?.batch_id,
+      pqFinalityCheckpoint: response.pq_finality_checkpoint || null,
     };
+  }
+
+  /**
+   * Fetch dual-family post-quantum hard-finality checkpoints (`VES_PQ_FINALITY_SHA384_V1`)
+   * published by the sequencer after `fromEpoch`.
+   *
+   * Returns an empty array if the remote sequencer does not expose the endpoint (404/405/501).
+   *
+   * @param {{ fromEpoch?: number, limit?: number }} [options]
+   * @returns {Promise<Array<Object>>}
+   */
+  async getPqFinalityCheckpoints(options = {}) {
+    const fromEpoch =
+      Number.isInteger(options.fromEpoch) && options.fromEpoch >= 0 ? options.fromEpoch : 0;
+    const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 100;
+    const params = new URLSearchParams({
+      tenant_id: this.config.tenantId,
+      store_id: this.config.storeId,
+      after_epoch: fromEpoch.toString(),
+      limit: limit.toString(),
+    });
+    try {
+      const response = await this._request('GET', `/api/v1/ves/pq-finality/checkpoints?${params}`);
+      if (Array.isArray(response)) return response;
+      if (Array.isArray(response?.checkpoints)) return response.checkpoints;
+      return [];
+    } catch (error) {
+      const msg = String(error?.message || '');
+      if (msg.includes('404') || msg.includes('405') || msg.includes('501')) {
+        return [];
+      }
+      throw error;
+    }
   }
 
   /**

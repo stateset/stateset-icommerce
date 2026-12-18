@@ -543,6 +543,10 @@ fn get_migrations() -> Vec<(&'static str, &'static str)> {
             "125_kernel_receipt_key_history",
             include_str!("../migrations/125_kernel_receipt_key_history.sql"),
         ),
+        (
+            "126_kernel_pq_finality_checkpoints",
+            include_str!("../migrations/126_kernel_pq_finality_checkpoints.sql"),
+        ),
     ]
 }
 

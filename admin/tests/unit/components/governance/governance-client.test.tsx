@@ -24,6 +24,8 @@ const exportGovernanceStateProof = vi.fn();
 const verifyGovernanceStateProof = vi.fn();
 const verifyGovernanceSignedCheckpoint = vi.fn();
 const verifyGovernancePqFinality = vi.fn();
+const listGovernancePqFinalityCheckpoints = vi.fn();
+const anchorGovernancePqFinalityCheckpoint = vi.fn();
 
 vi.mock('@/app/actions/governance', () => ({
   getGovernanceOverview: vi.fn(),
@@ -37,6 +39,10 @@ vi.mock('@/app/actions/governance', () => ({
   verifyGovernanceSignedCheckpoint: (...args: unknown[]) =>
     verifyGovernanceSignedCheckpoint(...args),
   verifyGovernancePqFinality: (...args: unknown[]) => verifyGovernancePqFinality(...args),
+  listGovernancePqFinalityCheckpoints: (...args: unknown[]) =>
+    listGovernancePqFinalityCheckpoints(...args),
+  anchorGovernancePqFinalityCheckpoint: (...args: unknown[]) =>
+    anchorGovernancePqFinalityCheckpoint(...args),
 }));
 
 import GovernanceClient from '@/components/governance/governance-client';
@@ -102,6 +108,13 @@ function mockOverview(refetch = vi.fn()) {
     hashAlgorithm: 'sha384-jcs-v1',
     signatureSuites: ['mldsa87-sha384', 'ed25519+mldsa87-sha384'],
     kemSuite: 'ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM',
+  });
+  listGovernancePqFinalityCheckpoints.mockResolvedValue({
+    finalizedEpoch: null,
+    finalizedSequence: 0,
+    latestCheckpointSha384: null,
+    total: 0,
+    checkpoints: [],
   });
   useEmbeddedDataMock.mockReturnValue({
     data: sampleOverview,
@@ -330,11 +343,42 @@ describe('GovernanceClient', () => {
     });
   });
 
-  it('switches to Dual-Family PQ Hard Finality tab and displays verified witness families', async () => {
+  it('switches to Dual-Family PQ Hard Finality tab, verifies, anchors, and updates timeline', async () => {
     mockOverview();
-    verifyGovernancePqFinality.mockResolvedValue({
+    listGovernancePqFinalityCheckpoints
+      .mockResolvedValueOnce({
+        finalizedEpoch: null,
+        finalizedSequence: 0,
+        latestCheckpointSha384: null,
+        total: 0,
+        checkpoints: [],
+      })
+      .mockResolvedValueOnce({
+        finalizedEpoch: 1,
+        finalizedSequence: 100,
+        latestCheckpointSha384: 'c'.repeat(96),
+        total: 1,
+        checkpoints: [
+          {
+            epoch: 1,
+            tenantId: 'tenant:prod',
+            storeId: 'store:main',
+            startSequence: 1,
+            endSequence: 100,
+            merkleRootSha384: 'a'.repeat(96),
+            previousCheckpointSha384: null,
+            checkpointSha384: 'c'.repeat(96),
+            quorumThreshold: 2,
+            requireDualFamily: true,
+            verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+            verifiedFamilies: ['hash-based', 'module-lattice'],
+            anchoredAt: '2026-12-17T00:00:00Z',
+          },
+        ],
+      });
+    const finalityVerification = {
       finalized: true,
-      verifierEngine: 'native',
+      verifierEngine: 'native' as const,
       checkpointSha384: 'c'.repeat(96),
       epoch: 1,
       startSequence: 1,
@@ -342,9 +386,31 @@ describe('GovernanceClient', () => {
       quorumThreshold: 2,
       requireDualFamily: true,
       verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
-      verifiedFamilies: ['hash-based', 'module-lattice'],
+      verifiedFamilies: ['hash-based', 'module-lattice'] as Array<'module-lattice' | 'hash-based'>,
       rejectedAttestations: [],
       errors: [],
+    };
+    verifyGovernancePqFinality.mockResolvedValue(finalityVerification);
+    anchorGovernancePqFinalityCheckpoint.mockResolvedValue({
+      mode: 'applied',
+      anchored: true,
+      idempotentReplay: false,
+      verification: finalityVerification,
+      record: {
+        epoch: 1,
+        tenantId: 'tenant:prod',
+        storeId: 'store:main',
+        startSequence: 1,
+        endSequence: 100,
+        merkleRootSha384: 'a'.repeat(96),
+        previousCheckpointSha384: null,
+        checkpointSha384: 'c'.repeat(96),
+        quorumThreshold: 2,
+        requireDualFamily: true,
+        verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+        verifiedFamilies: ['hash-based', 'module-lattice'],
+        anchoredAt: '2026-12-17T00:00:00Z',
+      },
     });
 
     render(<GovernanceClient />);
@@ -373,6 +439,18 @@ describe('GovernanceClient', () => {
           /Verified witnesses \(2\/2\): witness:hash-slh-dsa, witness:lattice-primary/i,
         ),
       ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Anchor verified checkpoint/i }));
+
+    await waitFor(() => {
+      expect(anchorGovernancePqFinalityCheckpoint).toHaveBeenCalledWith(
+        expect.objectContaining({
+          apply: true,
+          enforceStrictDualFamily: true,
+        }),
+      );
+      expect(screen.getByText(/Finalized Epoch #1 \(seq ≤ 100\)/i)).toBeInTheDocument();
     });
   });
 });

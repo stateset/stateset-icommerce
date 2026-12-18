@@ -363,6 +363,18 @@ export class UnifiedSequencerClient extends EventEmitter {
   }
 
   /**
+   * Fetch dual-family PQ hard-finality checkpoints (`VES_PQ_FINALITY_SHA384_V1`) after `fromEpoch`.
+   * @param {{ fromEpoch?: number, limit?: number }} [options]
+   * @returns {Promise<Array<Object>>}
+   */
+  async getPqFinalityCheckpoints(options = {}) {
+    if (typeof this._client?.getPqFinalityCheckpoints === 'function') {
+      return this._client.getPqFinalityCheckpoints(options);
+    }
+    return [];
+  }
+
+  /**
    * Get entity event history
    * @param {string} entityType
    * @param {string} entityId

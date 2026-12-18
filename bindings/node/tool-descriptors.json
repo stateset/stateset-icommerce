@@ -289,8 +289,8 @@
         "className": "X402"
       }
     ],
-    "toolCount": 1249,
-    "readOnlyCount": 585,
+    "toolCount": 1251,
+    "readOnlyCount": 586,
     "readOnlyPrefixes": [
       "calculate",
       "check",
@@ -29722,6 +29722,51 @@
       }
     },
     {
+      "name": "kernelAudit.anchorPqFinalityCheckpoint",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "anchorPqFinalityCheckpoint",
+      "description": "Verify a dual-family PQ hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`) and durably anchor it into the store database, enforcing epoch monotonicity, SHA-384 chain continuity, idempotent replay, and equivocation rejection.",
+      "signature": "anchorPqFinalityCheckpoint(checkpointJson: string, policyJson: string, expectedCheckpointSha384?: string | undefined | null, strictCnsa2?: boolean | undefined | null): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": false,
+      "permission": "write",
+      "positional": [
+        "checkpointJson",
+        "policyJson",
+        "expectedCheckpointSha384",
+        "strictCnsa2"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "checkpointJson": {
+            "type": "string"
+          },
+          "policyJson": {
+            "type": "string"
+          },
+          "expectedCheckpointSha384": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "strictCnsa2": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "checkpointJson",
+          "policyJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "kernelAudit.exportSignedStateProof",
       "module": "kernelAudit",
       "className": "KernelAudit",
@@ -29897,6 +29942,32 @@
           "storeId": {
             "type": [
               "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "kernelAudit.listPqFinalityCheckpoints",
+      "module": "kernelAudit",
+      "className": "KernelAudit",
+      "method": "listPqFinalityCheckpoints",
+      "description": "List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.",
+      "signature": "listPqFinalityCheckpoints(limit?: number | undefined | null): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": true,
+      "permission": "read",
+      "positional": [
+        "limit"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": [
+              "number",
               "null"
             ]
           }

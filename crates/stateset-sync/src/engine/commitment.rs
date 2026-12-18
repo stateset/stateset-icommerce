@@ -233,6 +233,66 @@ impl SyncEngine {
         sequence > 0 && sequence <= self.state.finalized_sequence
     }
 
+    /// Verify and stage a PQ finality checkpoint in memory (without persisting the
+    /// snapshot yet), optionally treating an exact duplicate of an already-anchored
+    /// epoch as an idempotent no-op.
+    pub(super) fn stage_pq_finality_checkpoint(
+        &mut self,
+        checkpoint: &PqFinalityCheckpoint,
+        allow_idempotent_replay: bool,
+    ) -> Result<Option<VerifiedPqFinalityCheckpoint>, PqFinalityError> {
+        let policy = self
+            .config
+            .commitment_trust
+            .pq_finality
+            .as_ref()
+            .ok_or(PqFinalityError::PolicyNotConfigured)?;
+
+        if allow_idempotent_replay {
+            if let Some(existing) =
+                self.pq_finality_checkpoints.iter().find(|cp| cp.epoch == checkpoint.epoch)
+            {
+                let digest_hex = hex::encode(
+                    crate::finality::compute_pq_finality_digest_sha384(checkpoint)
+                        .map_err(|err| PqFinalityError::Crypto(err.to_string()))?,
+                );
+                if existing.checkpoint_sha384 == digest_hex
+                    && existing.tenant_id == checkpoint.tenant_id
+                    && existing.store_id == checkpoint.store_id
+                    && existing.start_sequence == checkpoint.start_sequence
+                    && existing.end_sequence == checkpoint.end_sequence
+                {
+                    let verdict =
+                        crate::finality::verify_pq_finality_checkpoint(checkpoint, policy)
+                            .map_err(|err| PqFinalityError::Crypto(err.to_string()))?;
+                    if verdict.finalized {
+                        return Ok(None);
+                    }
+                }
+                // Different payload/digest or failed verification for an already-anchored epoch:
+                // fall through so `verify_chained_pq_finality_checkpoint` rejects it cleanly.
+            }
+        }
+
+        let record = verify_chained_pq_finality_checkpoint(
+            checkpoint,
+            policy,
+            &self.config.tenant_id,
+            &self.config.store_id,
+            self.pq_finality_checkpoints.last(),
+        )?;
+
+        self.pq_finality_checkpoints.push(record.clone());
+        let capacity = self.config.resolved_confirmation_capacity();
+        if self.pq_finality_checkpoints.len() > capacity {
+            let overflow = self.pq_finality_checkpoints.len() - capacity;
+            self.pq_finality_checkpoints.drain(0..overflow);
+        }
+        self.state.finalized_epoch = Some(record.epoch);
+        self.state.finalized_sequence = self.state.finalized_sequence.max(record.end_sequence);
+        Ok(Some(record))
+    }
+
     /// Verify and durably anchor a dual-family post-quantum hard finality checkpoint
     /// (`VES_PQ_FINALITY_SHA384_V1`) against the configured [`crate::PqFinalityPolicy`].
     ///
@@ -251,32 +311,20 @@ impl SyncEngine {
         &mut self,
         checkpoint: PqFinalityCheckpoint,
     ) -> Result<VerifiedPqFinalityCheckpoint, PqFinalityError> {
-        let policy = self
-            .config
-            .commitment_trust
-            .pq_finality
-            .as_ref()
-            .ok_or(PqFinalityError::PolicyNotConfigured)?;
-        let record = verify_chained_pq_finality_checkpoint(
-            &checkpoint,
-            policy,
-            &self.config.tenant_id,
-            &self.config.store_id,
-            self.pq_finality_checkpoints.last(),
-        )?;
-
         let previous_checkpoints = self.pq_finality_checkpoints.clone();
         let previous_epoch = self.state.finalized_epoch;
         let previous_sequence = self.state.finalized_sequence;
 
-        self.pq_finality_checkpoints.push(record.clone());
-        let capacity = self.config.resolved_confirmation_capacity();
-        if self.pq_finality_checkpoints.len() > capacity {
-            let overflow = self.pq_finality_checkpoints.len() - capacity;
-            self.pq_finality_checkpoints.drain(0..overflow);
-        }
-        self.state.finalized_epoch = Some(record.epoch);
-        self.state.finalized_sequence = self.state.finalized_sequence.max(record.end_sequence);
+        let record = match self.stage_pq_finality_checkpoint(&checkpoint, false) {
+            Ok(Some(record)) => record,
+            Ok(None) => unreachable!("allow_idempotent_replay=false never returns None"),
+            Err(error) => {
+                self.pq_finality_checkpoints = previous_checkpoints;
+                self.state.finalized_epoch = previous_epoch;
+                self.state.finalized_sequence = previous_sequence;
+                return Err(error);
+            }
+        };
 
         if let Err(error) = self.persist_runtime_state() {
             self.pq_finality_checkpoints = previous_checkpoints;
@@ -289,6 +337,61 @@ impl SyncEngine {
         }
 
         Ok(record)
+    }
+
+    /// Fetch and durably anchor any new dual-family post-quantum hard finality checkpoints
+    /// published by `transport` beyond the locally finalized epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::Trust`] if no PQ finality policy is configured or any fetched
+    /// checkpoint fails verification, chaining, or equivocation checks, [`SyncError::Transport`]
+    /// on transport failure, or [`SyncError::Storage`] on persistence failure.
+    pub async fn sync_pq_finality_checkpoints(
+        &mut self,
+        transport: &dyn Transport,
+        limit: usize,
+    ) -> Result<Vec<VerifiedPqFinalityCheckpoint>, SyncError> {
+        if self.config.commitment_trust.pq_finality.is_none() {
+            return Err(SyncError::Trust(PqFinalityError::PolicyNotConfigured.to_string()));
+        }
+        let after_epoch = self.state.finalized_epoch.unwrap_or(0);
+        let fetched = transport.fetch_pq_finality_checkpoints(after_epoch, limit).await?;
+        if fetched.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let previous_checkpoints = self.pq_finality_checkpoints.clone();
+        let previous_epoch = self.state.finalized_epoch;
+        let previous_sequence = self.state.finalized_sequence;
+
+        let mut anchored = Vec::new();
+        for cp in &fetched {
+            match self.stage_pq_finality_checkpoint(cp, true) {
+                Ok(Some(record)) => anchored.push(record),
+                Ok(None) => {}
+                Err(error) => {
+                    self.pq_finality_checkpoints = previous_checkpoints;
+                    self.state.finalized_epoch = previous_epoch;
+                    self.state.finalized_sequence = previous_sequence;
+                    return Err(SyncError::Trust(error.to_string()));
+                }
+            }
+        }
+
+        if !anchored.is_empty() {
+            if let Err(error) = self.persist_runtime_state() {
+                self.pq_finality_checkpoints = previous_checkpoints;
+                self.state.finalized_epoch = previous_epoch;
+                self.state.finalized_sequence = previous_sequence;
+                return Err(error);
+            }
+            if let Some(path) = &self.state_path {
+                crate::snapshot::sync_parent(path)?;
+            }
+        }
+
+        Ok(anchored)
     }
 
     /// Return all verified command attestations retained by the engine.

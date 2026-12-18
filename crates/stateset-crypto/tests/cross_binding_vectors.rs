@@ -189,3 +189,96 @@ fn merkle_root_vectors_match_ground_truth() {
     }
     assert_eq!(mismatches, 0, "{mismatches} merkle_root vector(s) mismatched");
 }
+
+#[test]
+fn cnsa2_mlkem1024_payload_vector_matches_ground_truth() {
+    use base64::Engine as _;
+    use stateset_crypto::hash::{
+        PayloadAadParams, PayloadCipherParams, compute_payload_aad, compute_payload_cipher_hash,
+        compute_recipients_hash,
+    };
+    use stateset_crypto::pqc::{
+        AgileRecipientPrivateKey, KemAlgorithm, decrypt_payload_cnsa2,
+        test_vector_ml_kem_1024_public_key,
+    };
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("bindings")
+        .join("test-vectors")
+        .join("cnsa2-mlkem1024-payload-v1.json");
+    let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let vec: Value = serde_json::from_str(&raw).expect("parse cnsa2-mlkem1024-payload-v1.json");
+
+    assert_eq!(vec["schema_version"], "stateset.cnsa2_mlkem1024_payload_vector.v1");
+    assert_eq!(vec["profile"], "cnsa-2.0");
+
+    let seed_bytes = parse_hex(vec["recipient"]["pq_seed_hex"].as_str().unwrap());
+    let seed: [u8; 64] = seed_bytes.try_into().expect("64-byte ML-KEM-1024 seed");
+    let derived_pk = test_vector_ml_kem_1024_public_key(&seed);
+    assert_eq!(derived_pk.len(), 1568);
+    assert_eq!(hex::encode(&derived_pk), vec["recipient"]["pq_public_key_hex"].as_str().unwrap());
+
+    let plain_hash = parse_hex_32(vec["expected_payload_plain_hash_hex"].as_str().unwrap());
+    let aad_params_json = &vec["aad_params"];
+    let aad_params = PayloadAadParams {
+        ves_version: u32::try_from(aad_params_json["ves_version"].as_u64().unwrap()).unwrap(),
+        tenant_id: aad_params_json["tenant_id"].as_str().unwrap(),
+        store_id: aad_params_json["store_id"].as_str().unwrap(),
+        event_id: aad_params_json["event_id"].as_str().unwrap(),
+        source_agent_id: aad_params_json["source_agent_id"].as_str().unwrap(),
+        agent_key_id: u32::try_from(aad_params_json["agent_key_id"].as_u64().unwrap()).unwrap(),
+        entity_type: aad_params_json["entity_type"].as_str().unwrap(),
+        entity_id: aad_params_json["entity_id"].as_str().unwrap(),
+        event_type: aad_params_json["event_type"].as_str().unwrap(),
+        created_at: aad_params_json["created_at"].as_str().unwrap(),
+        payload_plain_hash: &plain_hash,
+    };
+    let actual_aad = compute_payload_aad(&aad_params).expect("compute payload AAD");
+    assert_eq!(hex::encode(actual_aad), vec["expected_payload_aad_hex"].as_str().unwrap());
+
+    let payload_encrypted = &vec["payload_encrypted"];
+    assert_eq!(payload_encrypted["profile"], "cnsa-2.0");
+    assert_eq!(payload_encrypted["hpke"]["kem"], "mlkem1024");
+    assert_eq!(payload_encrypted["hpke"]["kdf"], "HKDF-SHA384");
+    assert_eq!(payload_encrypted["hpke"]["aead"], "AES-256-GCM");
+
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let nonce_vec = b64.decode(payload_encrypted["nonce_b64u"].as_str().unwrap()).unwrap();
+    let nonce: [u8; 12] = nonce_vec.try_into().expect("12-byte GCM nonce");
+    let ciphertext = b64.decode(payload_encrypted["ciphertext_b64u"].as_str().unwrap()).unwrap();
+    let tag_vec = b64.decode(payload_encrypted["tag_b64u"].as_str().unwrap()).unwrap();
+    let tag: [u8; 16] = tag_vec.try_into().expect("16-byte GCM tag");
+    let recipients_hash =
+        compute_recipients_hash(payload_encrypted["recipients"].as_array().unwrap()).unwrap();
+    let actual_cipher_hash = compute_payload_cipher_hash(Some(&PayloadCipherParams {
+        nonce: &nonce,
+        payload_aad: &actual_aad,
+        ciphertext: &ciphertext,
+        tag: &tag,
+        recipients_hash: &recipients_hash,
+    }));
+    assert_eq!(
+        hex::encode(actual_cipher_hash),
+        vec["expected_payload_cipher_hash_hex"].as_str().unwrap()
+    );
+
+    let kid = u32::try_from(vec["recipient"]["kid"].as_u64().unwrap()).unwrap();
+    let priv_key = AgileRecipientPrivateKey {
+        algorithm: KemAlgorithm::MlKem1024,
+        x25519_private_key: None,
+        pq_seed: seed.to_vec(),
+    };
+    let decrypted =
+        decrypt_payload_cnsa2(payload_encrypted, &actual_aad, kid, &priv_key, &plain_hash)
+            .expect("decrypt CNSA 2.0 ML-KEM-1024 golden vector");
+    assert_eq!(decrypted, vec["plaintext_payload"]);
+
+    // Tampered AAD MUST fail closed
+    let mut bad_aad = actual_aad;
+    bad_aad[0] ^= 0xff;
+    assert!(
+        decrypt_payload_cnsa2(payload_encrypted, &bad_aad, kid, &priv_key, &plain_hash).is_err()
+    );
+}

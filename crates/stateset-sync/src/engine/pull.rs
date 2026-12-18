@@ -88,9 +88,26 @@ impl SyncEngine {
             }
         }
 
+        let fetched_pq_checkpoints = if self.config.commitment_trust.pq_finality.is_some() {
+            let after_epoch = self.state.finalized_epoch.unwrap_or(0);
+            transport.fetch_pq_finality_checkpoints(after_epoch, limit).await?
+        } else {
+            Vec::new()
+        };
+
         let previous_buffer = self.buffer.clone();
         let previous_state = self.state.clone();
         let previous_cursor = self.next_pull_cursor;
+        let previous_pq_finality = self.pq_finality_checkpoints.clone();
+
+        for cp in &fetched_pq_checkpoints {
+            if let Err(error) = self.stage_pq_finality_checkpoint(cp, true) {
+                self.pq_finality_checkpoints = previous_pq_finality;
+                self.state = previous_state;
+                return Err(SyncError::Trust(error.to_string()));
+            }
+        }
+
         for event in events_to_buffer {
             self.buffer.push(event);
         }
@@ -104,12 +121,14 @@ impl SyncEngine {
         self.next_pull_cursor = next_cursor;
         self.pending_outbox_removals = drop_local_ids.into_iter().collect();
         self.pending_outbox_removals.sort_unstable();
-        // One snapshot commits the resolved inbox, pagination cursor, and
-        // cleanup intent. Never drop a conflicting local event before this.
+        // One snapshot commits the resolved inbox, pagination cursor, verified
+        // PQ finality checkpoints, and cleanup intent. Never drop a conflicting
+        // local event before this.
         if let Err(error) = self.persist_runtime_state() {
             self.buffer = previous_buffer;
             self.state = previous_state;
             self.next_pull_cursor = previous_cursor;
+            self.pq_finality_checkpoints = previous_pq_finality;
             self.pending_outbox_removals.clear();
             return Err(error);
         }

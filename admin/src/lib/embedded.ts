@@ -18,12 +18,15 @@ import {
 import type {
   AuditCheckpointResult,
   AuditVerificationResult,
+  AnchoredPqFinalityCheckpoint,
   EngineTelemetrySnapshot,
   GovernanceBudgetCommitment,
   GovernanceBudgetSummary,
   GovernanceOverview,
   OfflineBundleVerificationResult,
+  PqFinalityTimelineSummary,
 } from '@/lib/governance-types';
+import { verifyPqFinalityOfflineAdmin } from '@/lib/governance-pqc';
 
 // Commerce engine interface matching the API surface
 export interface CommerceEngine {
@@ -5091,6 +5094,13 @@ interface NativeKernelAuditHandle {
   checkpoint: () => Promise<string>;
   exportBundle: () => Promise<string>;
   exportStateProof?: (storeId?: string | null) => Promise<string>;
+  anchorPqFinalityCheckpoint?: (
+    checkpointJson: string,
+    policyJson: string,
+    expectedCheckpointSha384?: string | null,
+    strictCnsa2?: boolean | null,
+  ) => Promise<string>;
+  listPqFinalityCheckpoints?: (limit?: number | null) => Promise<string>;
 }
 
 interface NativeGovernanceSurface {
@@ -5197,6 +5207,44 @@ function mapAuditCheckpoint(raw: unknown): AuditCheckpointResult {
 
 const mockGovernanceBudgets = new Map<string, GovernanceBudgetSummary>();
 const mockGovernanceCommitments = new Map<string, GovernanceBudgetCommitment[]>();
+const mockAnchoredPqFinality: AnchoredPqFinalityCheckpoint[] = [];
+
+function normalizePqFamilies(raw: unknown): Array<'module-lattice' | 'hash-based'> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<'module-lattice' | 'hash-based'> = [];
+  for (const item of raw) {
+    if (item === 'module-lattice' || item === 'hash-based') {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function mapAnchoredPqFinality(raw: unknown): AnchoredPqFinalityCheckpoint {
+  const row = asRecord(raw);
+  return {
+    epoch: asNumber(row.epoch, 0),
+    tenantId: asString(row.tenant_id ?? row.tenantId),
+    storeId: asString(row.store_id ?? row.storeId),
+    startSequence: asNumber(row.start_sequence ?? row.startSequence, 0),
+    endSequence: asNumber(row.end_sequence ?? row.endSequence, 0),
+    merkleRootSha384: asString(row.merkle_root_sha384 ?? row.merkleRootSha384),
+    previousCheckpointSha384: asNullableString(
+      row.previous_checkpoint_sha384 ?? row.previousCheckpointSha384,
+    ),
+    checkpointSha384: asString(row.checkpoint_sha384 ?? row.checkpointSha384),
+    quorumThreshold: asNumber(row.quorum_threshold ?? row.quorumThreshold, 0),
+    requireDualFamily:
+      row.require_dual_family === true || row.requireDualFamily === true,
+    verifiedWitnesses: Array.isArray(row.verified_witnesses ?? row.verifiedWitnesses)
+      ? ((row.verified_witnesses ?? row.verifiedWitnesses) as unknown[]).filter(
+          (v): v is string => typeof v === 'string',
+        )
+      : [],
+    verifiedFamilies: normalizePqFamilies(row.verified_families ?? row.verifiedFamilies),
+    anchoredAt: asString(row.anchored_at ?? row.anchoredAt),
+  };
+}
 
 function defaultMockTelemetry(): EngineTelemetrySnapshot {
   return {
@@ -5485,5 +5533,179 @@ export const governanceApi = {
 
     const raw = await commerce.provisionEconomicBudget(wirePayload);
     return mapBudgetStatus(parseWireJson(raw));
+  },
+
+  async listPqFinalityCheckpoints(limit = 100): Promise<PqFinalityTimelineSummary> {
+    const commerce = (await getCommerceEngine()) as unknown as NativeGovernanceSurface;
+    const handle = resolveKernelAuditHandle(commerce);
+    if (handle && typeof handle.listPqFinalityCheckpoints === 'function') {
+      const raw = await handle.listPqFinalityCheckpoints(limit);
+      const parsed = asRecord(parseWireJson(raw));
+      const list = Array.isArray(parsed.checkpoints)
+        ? parsed.checkpoints.map(mapAnchoredPqFinality)
+        : [];
+      const latest = list.length > 0 ? list[list.length - 1] : null;
+      return {
+        finalizedEpoch:
+          typeof parsed.finalized_epoch === 'number'
+            ? parsed.finalized_epoch
+            : (latest?.epoch ?? null),
+        finalizedSequence: asNumber(parsed.finalized_sequence, latest?.endSequence ?? 0),
+        latestCheckpointSha384: asNullableString(parsed.latest_checkpoint_sha384) ?? latest?.checkpointSha384 ?? null,
+        total: list.length,
+        checkpoints: list,
+      };
+    }
+
+    const sliced = mockAnchoredPqFinality.slice(0, limit);
+    const latest = sliced.length > 0 ? sliced[sliced.length - 1] : null;
+    return {
+      finalizedEpoch: latest?.epoch ?? null,
+      finalizedSequence: latest?.endSequence ?? 0,
+      latestCheckpointSha384: latest?.checkpointSha384 ?? null,
+      total: sliced.length,
+      checkpoints: [...sliced],
+    };
+  },
+
+  async anchorPqFinalityCheckpoint(input: {
+    checkpointJson: string;
+    policyJson?: string;
+    enforceStrictDualFamily?: boolean;
+  }): Promise<{
+    anchored: boolean;
+    idempotentReplay: boolean;
+    record: AnchoredPqFinalityCheckpoint | null;
+    verification: Awaited<ReturnType<typeof verifyPqFinalityOfflineAdmin>>;
+  }> {
+    const verification = await verifyPqFinalityOfflineAdmin({
+      checkpointJson: input.checkpointJson,
+      policyJson: input.policyJson,
+      enforceStrictDualFamily: input.enforceStrictDualFamily,
+    });
+    if (!verification.finalized) {
+      return { anchored: false, idempotentReplay: false, record: null, verification };
+    }
+
+    const parsedDoc = asRecord(JSON.parse(input.checkpointJson));
+    const checkpointObj =
+      parsedDoc.checkpoint && typeof parsedDoc.checkpoint === 'object'
+        ? asRecord(parsedDoc.checkpoint)
+        : parsedDoc;
+    const policyObj = input.policyJson?.trim()
+      ? asRecord(JSON.parse(input.policyJson))
+      : parsedDoc.policy && typeof parsedDoc.policy === 'object'
+        ? asRecord(parsedDoc.policy)
+        : null;
+    const expectedDigest = asNullableString(parsedDoc.expected_checkpoint_sha384);
+
+    if (!policyObj) {
+      throw new Error('PQ finality witness policy JSON is required to anchor a checkpoint');
+    }
+
+    const commerce = (await getCommerceEngine()) as unknown as NativeGovernanceSurface;
+    const handle = resolveKernelAuditHandle(commerce);
+    if (handle && typeof handle.anchorPqFinalityCheckpoint === 'function') {
+      const raw = await handle.anchorPqFinalityCheckpoint(
+        JSON.stringify(checkpointObj),
+        JSON.stringify(policyObj),
+        expectedDigest,
+        input.enforceStrictDualFamily ?? false,
+      );
+      const parsed = asRecord(parseWireJson(raw));
+      return {
+        anchored: parsed.anchored === true,
+        idempotentReplay: parsed.idempotent_replay === true,
+        record:
+          parsed.record && typeof parsed.record === 'object'
+            ? mapAnchoredPqFinality(parsed.record)
+            : null,
+        verification,
+      };
+    }
+
+    // Mock fallback when native engine is absent: enforce identical continuity & equivocation rules.
+    const epoch = asNumber(checkpointObj.epoch, verification.epoch ?? 0);
+    const tenantId = asString(checkpointObj.tenant_id ?? checkpointObj.tenantId);
+    const storeId = asString(checkpointObj.store_id ?? checkpointObj.storeId);
+    const startSequence = asNumber(
+      checkpointObj.start_sequence ?? checkpointObj.startSequence,
+      verification.startSequence ?? 0,
+    );
+    const endSequence = asNumber(
+      checkpointObj.end_sequence ?? checkpointObj.endSequence,
+      verification.endSequence ?? 0,
+    );
+    const prevRaw = checkpointObj.previous_checkpoint_sha384;
+    const previousCheckpointSha384 = Array.isArray(prevRaw)
+      ? Buffer.from(prevRaw as number[]).toString('hex')
+      : asNullableString(prevRaw);
+    const rootRaw = checkpointObj.merkle_root_sha384;
+    const merkleRootSha384 = Array.isArray(rootRaw)
+      ? Buffer.from(rootRaw as number[]).toString('hex')
+      : asString(rootRaw);
+
+    const existingSame = mockAnchoredPqFinality.find((c) => c.epoch === epoch);
+    if (existingSame) {
+      if (
+        existingSame.checkpointSha384.toLowerCase() ===
+          verification.checkpointSha384.toLowerCase() &&
+        existingSame.tenantId === tenantId &&
+        existingSame.storeId === storeId
+      ) {
+        return { anchored: true, idempotentReplay: true, record: existingSame, verification };
+      }
+      throw new Error(
+        `PQ finality equivocation detected at epoch ${epoch}: anchored digest ${existingSame.checkpointSha384} conflicts with ${verification.checkpointSha384}`,
+      );
+    }
+
+    const latest =
+      mockAnchoredPqFinality.length > 0
+        ? mockAnchoredPqFinality[mockAnchoredPqFinality.length - 1]
+        : null;
+    if (latest) {
+      if (tenantId !== latest.tenantId || storeId !== latest.storeId) {
+        throw new Error(
+          `PQ finality scope mismatch: anchored (${latest.tenantId}, ${latest.storeId}), got (${tenantId}, ${storeId})`,
+        );
+      }
+      if (epoch <= latest.epoch) {
+        throw new Error(
+          `PQ finality epoch regression: latest anchored epoch is ${latest.epoch}, got ${epoch}`,
+        );
+      }
+      if (startSequence <= latest.endSequence) {
+        throw new Error(
+          `PQ finality sequence regression: latest anchored end_sequence is ${latest.endSequence}, got ${startSequence}`,
+        );
+      }
+      if (
+        !previousCheckpointSha384 ||
+        previousCheckpointSha384.toLowerCase() !== latest.checkpointSha384.toLowerCase()
+      ) {
+        throw new Error(
+          `PQ finality chain mismatch at epoch ${epoch}: expected previous_checkpoint_sha384 ${latest.checkpointSha384}`,
+        );
+      }
+    }
+
+    const record: AnchoredPqFinalityCheckpoint = {
+      epoch,
+      tenantId,
+      storeId,
+      startSequence,
+      endSequence,
+      merkleRootSha384,
+      previousCheckpointSha384,
+      checkpointSha384: verification.checkpointSha384,
+      quorumThreshold: verification.quorumThreshold,
+      requireDualFamily: verification.requireDualFamily,
+      verifiedWitnesses: verification.verifiedWitnesses,
+      verifiedFamilies: verification.verifiedFamilies,
+      anchoredAt: new Date().toISOString(),
+    };
+    mockAnchoredPqFinality.push(record);
+    return { anchored: true, idempotentReplay: false, record, verification };
   },
 };

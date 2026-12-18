@@ -33,6 +33,13 @@ diverge bindings from each other. With it, any divergence is a CI failure.
 - `quorum-state-proof-mldsa87-cnsa2-v1.json` — pure CNSA 2.0 Level 5 FIPS 204
   `ML-DSA-87` over full 48-byte `SHA-384` (`mldsa87-sha384`) 2-of-3 quorum state
   proof vector verified under `cnsa2_strict`.
+- `pq-finality-dual-family-v1.json` — dual-family post-quantum hard finality
+  checkpoint (`VES_PQ_FINALITY_SHA384_V1`: `ML-DSA-87` module-lattice +
+  `SLH-DSA-SHA2-128s` / `LMS-SHA256` hash-based witness quorum) verified across
+  Rust, Node, Python, WASM, Go, Java, Kotlin, .NET, Swift, Ruby, PHP, and CLI.
+- `cnsa2-mlkem1024-payload-v1.json` — NSA CNSA 2.0 Level 5 FIPS 203
+  `ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM` confidential payload encryption
+  vector verified across Rust, Node, Python, WASM, and Go.
 
 ## Format
 

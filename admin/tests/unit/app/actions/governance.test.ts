@@ -62,6 +62,62 @@ vi.mock('@/lib/embedded', () => ({
       algorithm: 'sha256-jcs-v1',
     }),
     listBudgetCommitments: vi.fn().mockResolvedValue([]),
+    listPqFinalityCheckpoints: vi.fn().mockResolvedValue({
+      finalizedEpoch: 1,
+      finalizedSequence: 100,
+      latestCheckpointSha384: 'c'.repeat(96),
+      total: 1,
+      checkpoints: [
+        {
+          epoch: 1,
+          tenantId: 'tenant:prod',
+          storeId: 'store:main',
+          startSequence: 1,
+          endSequence: 100,
+          merkleRootSha384: 'a'.repeat(96),
+          previousCheckpointSha384: null,
+          checkpointSha384: 'c'.repeat(96),
+          quorumThreshold: 2,
+          requireDualFamily: true,
+          verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+          verifiedFamilies: ['hash-based', 'module-lattice'],
+          anchoredAt: '2026-12-17T00:00:00Z',
+        },
+      ],
+    }),
+    anchorPqFinalityCheckpoint: vi.fn().mockResolvedValue({
+      anchored: true,
+      idempotentReplay: false,
+      record: {
+        epoch: 1,
+        tenantId: 'tenant:prod',
+        storeId: 'store:main',
+        startSequence: 1,
+        endSequence: 100,
+        merkleRootSha384: 'a'.repeat(96),
+        previousCheckpointSha384: null,
+        checkpointSha384: 'c'.repeat(96),
+        quorumThreshold: 2,
+        requireDualFamily: true,
+        verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+        verifiedFamilies: ['hash-based', 'module-lattice'],
+        anchoredAt: '2026-12-17T00:00:00Z',
+      },
+      verification: {
+        finalized: true,
+        verifierEngine: 'native',
+        checkpointSha384: 'c'.repeat(96),
+        epoch: 1,
+        startSequence: 1,
+        endSequence: 100,
+        quorumThreshold: 2,
+        requireDualFamily: true,
+        verifiedWitnesses: ['witness:hash-slh-dsa', 'witness:lattice-primary'],
+        verifiedFamilies: ['hash-based', 'module-lattice'],
+        rejectedAttestations: [],
+        errors: [],
+      },
+    }),
     provisionBudget: vi.fn().mockImplementation(async (input) => ({
       budgetId: input.budgetId,
       principalId: input.principalId,
@@ -78,11 +134,13 @@ vi.mock('@/lib/embedded', () => ({
 }));
 
 import {
+  anchorGovernancePqFinalityCheckpoint,
   exportGovernanceAuditBundle,
   exportGovernanceStateProof,
   getGovernanceBudgetCommitments,
   getGovernanceOverview,
   getGovernancePqcPostureAction,
+  listGovernancePqFinalityCheckpoints,
   provisionGovernanceBudget,
   verifyGovernanceAuditBundle,
   verifyGovernanceSignedCheckpoint,
@@ -120,6 +178,10 @@ describe('governance server actions', () => {
       }),
     ).rejects.toMatchObject(UNAUTHORIZED);
     await expect(getGovernanceBudgetCommitments('budget:1')).rejects.toMatchObject(UNAUTHORIZED);
+    await expect(listGovernancePqFinalityCheckpoints()).rejects.toMatchObject(UNAUTHORIZED);
+    await expect(
+      anchorGovernancePqFinalityCheckpoint({ checkpointJson: '{}' }),
+    ).rejects.toMatchObject(UNAUTHORIZED);
     await expect(
       provisionGovernanceBudget({
         budgetId: 'budget:1',
@@ -267,6 +329,33 @@ describe('governance server actions', () => {
       ).rejects.toThrow(/strictly after/i);
 
       expect(governanceApi.provisionBudget).not.toHaveBeenCalled();
+    });
+
+    it('lists PQ finality checkpoints and enforces preview-by-default before anchoring', async () => {
+      const timeline = await listGovernancePqFinalityCheckpoints(9999);
+      expect(timeline.finalizedEpoch).toBe(1);
+      expect(timeline.finalizedSequence).toBe(100);
+      expect(governanceApi.listPqFinalityCheckpoints).toHaveBeenCalledWith(500);
+
+      // Preview-by-default does NOT call anchorPqFinalityCheckpoint or requireFinanceActor
+      const preview = await anchorGovernancePqFinalityCheckpoint({
+        checkpointJson: '{"epoch":1}',
+      });
+      expect(preview.mode).toBe('preview');
+      expect(preview.anchored).toBe(false);
+      expect(governanceApi.anchorPqFinalityCheckpoint).not.toHaveBeenCalled();
+      expect(requireFinanceActorMock).not.toHaveBeenCalled();
+
+      // Explicit apply=true enforces requireFinanceActor and persists
+      const applied = await anchorGovernancePqFinalityCheckpoint({
+        checkpointJson: '{"epoch":1}',
+        apply: true,
+      });
+      expect(applied.mode).toBe('applied');
+      expect(applied.anchored).toBe(true);
+      expect(applied.record?.epoch).toBe(1);
+      expect(requireFinanceActorMock).toHaveBeenCalledTimes(1);
+      expect(governanceApi.anchorPqFinalityCheckpoint).toHaveBeenCalledTimes(1);
     });
   });
 });

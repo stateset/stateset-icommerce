@@ -290,6 +290,60 @@ test('CNSA 2.0 payload encryption is ML-KEM-1024 + HKDF-SHA384 and refuses anyth
   }
 });
 
+test('Shared golden cnsa2-mlkem1024-payload-v1.json vector decrypts byte-for-byte and rejects tamper', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const vecPath = path.join(
+    __dirname,
+    '..',
+    '..',
+    'test-vectors',
+    'cnsa2-mlkem1024-payload-v1.json',
+  );
+  const vec = JSON.parse(fs.readFileSync(vecPath, 'utf8'));
+
+  const seed = Buffer.from(vec.recipient.pq_seed_hex, 'hex');
+  const derivedPk = vesTestVectorMlKem1024PublicKey(seed);
+  assert.strictEqual(derivedPk.toString('hex'), vec.recipient.pq_public_key_hex);
+
+  const plainHash = Buffer.from(vec.expected_payload_plain_hash_hex, 'hex');
+  const aadHash = computePayloadAad({
+    vesVersion: vec.aad_params.ves_version,
+    tenantId: vec.aad_params.tenant_id,
+    storeId: vec.aad_params.store_id,
+    eventId: vec.aad_params.event_id,
+    sourceAgentId: vec.aad_params.source_agent_id,
+    agentKeyId: vec.aad_params.agent_key_id,
+    entityType: vec.aad_params.entity_type,
+    entityId: vec.aad_params.entity_id,
+    eventType: vec.aad_params.event_type,
+    createdAt: vec.aad_params.created_at,
+    payloadPlainHash: plainHash,
+  });
+  assert.strictEqual(aadHash.toString('hex'), vec.expected_payload_aad_hex);
+
+  const decrypted = vesCnsa2DecryptPayload(
+    JSON.stringify(vec.payload_encrypted),
+    aadHash,
+    vec.recipient.kid,
+    { algorithm: 'mlkem1024', pqSeed: seed },
+    plainHash,
+  );
+  assert.deepStrictEqual(JSON.parse(decrypted), vec.plaintext_payload);
+
+  const tamperedAad = Buffer.from(aadHash);
+  tamperedAad[0] ^= 0xff;
+  assert.throws(() =>
+    vesCnsa2DecryptPayload(
+      JSON.stringify(vec.payload_encrypted),
+      tamperedAad,
+      vec.recipient.kid,
+      { algorithm: 'mlkem1024', pqSeed: seed },
+      plainHash,
+    ),
+  );
+});
+
 test('Batch commitment root signing enforces hash-based SLH-DSA when requireHashBased is true', () => {
   const params = {
     tenantId: '550e8400-e29b-41d4-a716-446655440000',

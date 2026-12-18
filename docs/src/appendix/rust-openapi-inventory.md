@@ -16,9 +16,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | OpenAPI version | `3.1.0` |
 | API title | StateSet Commerce API |
 | API version | `1.0.4` |
-| Paths | 413 |
-| Operations | 545 |
-| Schemas | 501 |
+| Paths | 414 |
+| Operations | 547 |
+| Schemas | 504 |
 | Tags | 67 |
 
 ## Method Counts
@@ -26,9 +26,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | Method | Operations |
 | --- | --- |
 | DELETE | 26 |
-| GET | 215 |
+| GET | 216 |
 | PATCH | 14 |
-| POST | 275 |
+| POST | 276 |
 | PUT | 15 |
 
 ## Tag Counts
@@ -61,7 +61,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `integration_mappings` | 7 | External integration record mappings |
 | `inventory` | 10 | Stock and inventory management |
 | `invoices` | 5 | Invoice management |
-| `kernel` | 10 | Kernel receipt audit chain verification, portable bundle export, and durable economic budgets |
+| `kernel` | 12 | Kernel receipt audit chain verification, portable bundle export, and durable economic budgets |
 | `lots` | 10 | Lot/batch tracking: creation, consumption, reservations, quarantine, and expiry queries |
 | `loyalty` | 4 | Loyalty program management |
 | `negotiations` | 5 | Agent-to-agent price negotiation |
@@ -352,6 +352,12 @@ discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `POST` | `/api/v1/kernel/budgets` | `kernel` | `kernel_provision_economic_budget` | `POST /api/v1/kernel/budgets` — provision an immutable durable economic budget (Admin / `ManageFinance` only). |
 | `GET` | `/api/v1/kernel/budgets/{budget_id}` | `kernel` | `kernel_get_economic_budget` | `GET /api/v1/kernel/budgets/{budget_id}` — read exact committed and available balance of one budget. |
 | `GET` | `/api/v1/kernel/budgets/{budget_id}/commitments` | `kernel` | `kernel_list_economic_budget_commitments` | `GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget. |
+| `GET` | `/api/v1/kernel/pq-finality/checkpoints` | `kernel` | `kernel_list_pq_finality_checkpoints` | `GET /api/v1/kernel/pq-finality/checkpoints` — list durably anchored dual-family
+post-quantum hard-finality checkpoints ordered by ascending epoch. |
+| `POST` | `/api/v1/kernel/pq-finality/checkpoints` | `kernel` | `kernel_anchor_pq_finality_checkpoint` | `POST /api/v1/kernel/pq-finality/checkpoints` — verify a dual-family post-quantum
+hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`) and durably anchor it into the
+store database, enforcing epoch monotonicity, SHA-384 chain continuity, idempotent
+replay, and equivocation rejection. |
 | `POST` | `/api/v1/kernel/pq-finality/verify` | `kernel` | `kernel_verify_pq_finality` | `POST /api/v1/kernel/pq-finality/verify` — verify a dual-family post-quantum
 hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`: `ML-DSA-87` lattice +
 `LMS-SHA256` / `SLH-DSA-SHA2-128s` hash-based quorum) offline. |

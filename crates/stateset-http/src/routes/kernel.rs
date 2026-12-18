@@ -214,6 +214,10 @@ pub fn router() -> Router<AppState> {
         .route("/kernel/state-proof", get(export_state_proof))
         .route("/kernel/state-proof/verify-quorum", post(verify_quorum_state_proof))
         .route("/kernel/pq-finality/verify", post(verify_pq_finality))
+        .route(
+            "/kernel/pq-finality/checkpoints",
+            get(list_pq_finality_checkpoints).post(anchor_pq_finality_checkpoint),
+        )
         .route("/kernel/budgets", get(list_economic_budgets).post(provision_economic_budget))
         .route("/kernel/budgets/{budget_id}", get(get_economic_budget))
         .route("/kernel/budgets/{budget_id}/commitments", get(list_economic_budget_commitments))
@@ -390,6 +394,187 @@ pub struct VerifyPqFinalityResponse {
     pub verified_families: Vec<String>,
     /// Failure reasons when `finalized == false`.
     pub errors: Vec<String>,
+}
+
+/// Query parameters for `GET /api/v1/kernel/pq-finality/checkpoints`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListPqFinalityCheckpointsQuery {
+    /// Maximum checkpoints to return (default 200, max 1000).
+    pub limit: Option<u32>,
+}
+
+/// Durably anchored dual-family PQ hard-finality checkpoint record returned by HTTP endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AnchoredPqFinalityCheckpointResponse {
+    pub epoch: u64,
+    pub tenant_id: String,
+    pub store_id: String,
+    pub start_sequence: u64,
+    pub end_sequence: u64,
+    pub merkle_root_sha384: String,
+    pub previous_checkpoint_sha384: Option<String>,
+    pub checkpoint_sha384: String,
+    pub quorum_threshold: u32,
+    pub require_dual_family: bool,
+    pub verified_witnesses: Vec<String>,
+    pub verified_families: Vec<String>,
+    pub anchored_at: String,
+}
+
+impl From<stateset_embedded::AnchoredPqFinalityCheckpoint>
+    for AnchoredPqFinalityCheckpointResponse
+{
+    fn from(r: stateset_embedded::AnchoredPqFinalityCheckpoint) -> Self {
+        Self {
+            epoch: r.epoch,
+            tenant_id: r.tenant_id,
+            store_id: r.store_id,
+            start_sequence: r.start_sequence,
+            end_sequence: r.end_sequence,
+            merkle_root_sha384: r.merkle_root_sha384,
+            previous_checkpoint_sha384: r.previous_checkpoint_sha384,
+            checkpoint_sha384: r.checkpoint_sha384,
+            quorum_threshold: r.quorum_threshold,
+            require_dual_family: r.require_dual_family,
+            verified_witnesses: r.verified_witnesses,
+            verified_families: r.verified_families,
+            anchored_at: r.anchored_at.to_rfc3339(),
+        }
+    }
+}
+
+/// Response body for `GET /api/v1/kernel/pq-finality/checkpoints`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ListPqFinalityCheckpointsResponse {
+    pub finalized_epoch: Option<u64>,
+    pub finalized_sequence: u64,
+    pub latest_checkpoint_sha384: Option<String>,
+    pub total: usize,
+    pub checkpoints: Vec<AnchoredPqFinalityCheckpointResponse>,
+}
+
+/// Response body for `POST /api/v1/kernel/pq-finality/checkpoints`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AnchorPqFinalityResponse {
+    pub anchored: bool,
+    pub idempotent_replay: bool,
+    pub verification: VerifyPqFinalityResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<AnchoredPqFinalityCheckpointResponse>,
+}
+
+/// `GET /api/v1/kernel/pq-finality/checkpoints` — list durably anchored dual-family
+/// post-quantum hard-finality checkpoints ordered by ascending epoch.
+#[utoipa::path(get, operation_id = "kernel_list_pq_finality_checkpoints", path = "/api/v1/kernel/pq-finality/checkpoints", tag = "kernel",
+    params(ListPqFinalityCheckpointsQuery),
+    responses((status = 200, description = "Anchored dual-family PQ hard-finality checkpoints", body = ListPqFinalityCheckpointsResponse),
+        (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn list_pq_finality_checkpoints(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ListPqFinalityCheckpointsQuery>,
+) -> Result<Json<ListPqFinalityCheckpointsResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let limit = query.limit;
+    let records = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.kernel_audit()?.list_pq_finality_checkpoints(limit)?)
+        })
+        .await?;
+    let latest = records.last();
+    let finalized_epoch = latest.map(|r| r.epoch);
+    let finalized_sequence = latest.map_or(0, |r| r.end_sequence);
+    let latest_checkpoint_sha384 = latest.map(|r| r.checkpoint_sha384.clone());
+    let checkpoints: Vec<AnchoredPqFinalityCheckpointResponse> =
+        records.into_iter().map(Into::into).collect();
+    let total = checkpoints.len();
+    Ok(Json(ListPqFinalityCheckpointsResponse {
+        finalized_epoch,
+        finalized_sequence,
+        latest_checkpoint_sha384,
+        total,
+        checkpoints,
+    }))
+}
+
+/// `POST /api/v1/kernel/pq-finality/checkpoints` — verify a dual-family post-quantum
+/// hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`) and durably anchor it into the
+/// store database, enforcing epoch monotonicity, SHA-384 chain continuity, idempotent
+/// replay, and equivocation rejection.
+#[utoipa::path(post, operation_id = "kernel_anchor_pq_finality_checkpoint", path = "/api/v1/kernel/pq-finality/checkpoints", tag = "kernel",
+    request_body = VerifyPqFinalityRequest,
+    responses((status = 201, description = "Dual-family PQ hard-finality checkpoint verified and anchored", body = AnchorPqFinalityResponse),
+        (status = 200, description = "Identical checkpoint already anchored (idempotent replay)", body = AnchorPqFinalityResponse),
+        (status = 400, body = ErrorBody),
+        (status = 409, description = "Equivocation, scope mismatch, epoch regression, or chain mismatch", body = ErrorBody),
+        (status = 422, description = "Checkpoint did not achieve PQ hard finality", body = AnchorPqFinalityResponse),
+        (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn anchor_pq_finality_checkpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<VerifyPqFinalityRequest>,
+) -> Result<(StatusCode, Json<AnchorPqFinalityResponse>), HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let checkpoint_raw = req.checkpoint.clone();
+    let strict_cnsa2 = is_http_cnsa2_strict_enabled();
+    let (verify_status, Json(verification)) = verify_pq_finality_with_opts(req, strict_cnsa2)?;
+    if !verification.finalized {
+        return Ok((
+            verify_status,
+            Json(AnchorPqFinalityResponse {
+                anchored: false,
+                idempotent_replay: false,
+                verification,
+                record: None,
+            }),
+        ));
+    }
+
+    let checkpoint: stateset_crypto::pq_finality::PqFinalityCheckpoint =
+        serde_json::from_value(checkpoint_raw.clone())
+            .map_err(|err| HttpError::BadRequest(format!("invalid checkpoint JSON: {err}")))?;
+    let merkle_root_sha384 = hex::encode(&checkpoint.merkle_root_sha384);
+    let previous_checkpoint_sha384 =
+        checkpoint.previous_checkpoint_sha384.as_deref().map(hex::encode);
+    let quorum_threshold = u32::try_from(verification.quorum_threshold)
+        .map_err(|_| HttpError::BadRequest("quorum_threshold exceeds u32 range".into()))?;
+
+    let candidate = stateset_embedded::AnchoredPqFinalityCheckpoint {
+        epoch: checkpoint.epoch,
+        tenant_id: checkpoint.tenant_id,
+        store_id: checkpoint.store_id,
+        start_sequence: checkpoint.start_sequence,
+        end_sequence: checkpoint.end_sequence,
+        merkle_root_sha384,
+        previous_checkpoint_sha384,
+        checkpoint_sha384: verification.checkpoint_sha384.clone(),
+        quorum_threshold,
+        require_dual_family: verification.require_dual_family,
+        verified_witnesses: verification.verified_witnesses.clone(),
+        verified_families: verification.verified_families.clone(),
+        checkpoint_json: checkpoint_raw,
+        anchored_at: chrono::Utc::now(),
+    };
+
+    let outcome = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.kernel_audit()?.anchor_pq_finality_checkpoint_record(&candidate)?)
+        })
+        .await?;
+
+    let status = if outcome.idempotent_replay { StatusCode::OK } else { StatusCode::CREATED };
+    Ok((
+        status,
+        Json(AnchorPqFinalityResponse {
+            anchored: true,
+            idempotent_replay: outcome.idempotent_replay,
+            verification,
+            record: Some(outcome.record.into()),
+        }),
+    ))
 }
 
 /// `POST /api/v1/kernel/pq-finality/verify` — verify a dual-family post-quantum
@@ -1629,5 +1814,203 @@ mod tests {
         assert_eq!(s_status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(!s_body.finalized);
         assert!(s_body.errors.iter().any(|e| e.contains("require_dual_family")));
+    }
+
+    #[tokio::test]
+    async fn kernel_pq_finality_checkpoints_anchor_list_replay_and_reject_equivocation() {
+        let router = test_router();
+        let vector_raw =
+            include_str!("../../../../bindings/test-vectors/pq-finality-dual-family-v1.json");
+        let vector: serde_json::Value = serde_json::from_str(vector_raw).expect("parse vector");
+
+        // 1. Fresh store lists empty anchored history
+        let (list0_status, list0) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/pq-finality/checkpoints")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(list0_status, StatusCode::OK, "empty list: {list0}");
+        assert_eq!(list0["total"], 0);
+        assert_eq!(list0["finalized_sequence"], 0);
+
+        // 2. Viewer key cannot anchor (ActionClass::Create -> 403 Forbidden)
+        let (forbid_status, _) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/pq-finality/checkpoints")
+                .header("authorization", "Bearer viewer-key")
+                .header("content-type", "application/json")
+                .body(Body::from(vector.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(forbid_status, StatusCode::FORBIDDEN);
+
+        // 3. Operator anchors golden dual-family vector -> 201 Created
+        let (create_status, created) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/pq-finality/checkpoints")
+                .header("authorization", "Bearer operator-key")
+                .header("content-type", "application/json")
+                .body(Body::from(vector.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(create_status, StatusCode::CREATED, "anchor epoch 1: {created}");
+        assert_eq!(created["anchored"], true);
+        assert_eq!(created["idempotent_replay"], false);
+        assert_eq!(created["record"]["epoch"], 1);
+        assert_eq!(created["record"]["checkpoint_sha384"], vector["expected_checkpoint_sha384"]);
+
+        // 4. Re-anchoring the identical checkpoint is an idempotent 200 OK replay
+        let (replay_status, replayed) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/pq-finality/checkpoints")
+                .header("authorization", "Bearer operator-key")
+                .header("content-type", "application/json")
+                .body(Body::from(vector.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(replay_status, StatusCode::OK, "idempotent replay: {replayed}");
+        assert_eq!(replayed["idempotent_replay"], true);
+
+        // 5. GET lists the anchored checkpoint with finalized_epoch=1 and finalized_sequence=100
+        let (list1_status, list1) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/pq-finality/checkpoints")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(list1_status, StatusCode::OK, "anchored list: {list1}");
+        assert_eq!(list1["total"], 1);
+        assert_eq!(list1["finalized_epoch"], 1);
+        assert_eq!(list1["finalized_sequence"], 100);
+        assert_eq!(list1["latest_checkpoint_sha384"], vector["expected_checkpoint_sha384"]);
+
+        // 6. Equivocating epoch 1 with a valid freshly-signed conflicting merkle root -> 409 Conflict
+        let lattice = stateset_crypto::pqc::generate_agile_signing_keypair(
+            stateset_crypto::pqc::SignatureAlgorithm::MlDsa87,
+        )
+        .unwrap();
+        let mut lms = stateset_crypto::lms::generate_lms_keypair(
+            stateset_crypto::lms::LmsAlgorithm::LmsSha256M32H5,
+        );
+        let mut witnesses = std::collections::BTreeMap::new();
+        witnesses.insert(
+            "w:lat".to_owned(),
+            stateset_crypto::pq_finality::PqWitnessPublicKey::MlDsa87 {
+                public_key: lattice.public.pq_public_key.clone(),
+            },
+        );
+        witnesses.insert(
+            "w:lms".to_owned(),
+            stateset_crypto::pq_finality::PqWitnessPublicKey::LmsSha256(lms.public.clone()),
+        );
+        let fresh_policy = stateset_crypto::pq_finality::PqFinalityPolicy {
+            quorum_threshold: 2,
+            require_dual_family: true,
+            witnesses,
+        };
+        let mut equiv_cp = stateset_crypto::pq_finality::PqFinalityCheckpoint {
+            tenant_id: vector["checkpoint"]["tenant_id"].as_str().unwrap().to_owned(),
+            store_id: vector["checkpoint"]["store_id"].as_str().unwrap().to_owned(),
+            epoch: 1,
+            start_sequence: 1,
+            end_sequence: 100,
+            merkle_root_sha384: vec![0xee_u8; 48],
+            previous_checkpoint_sha384: None,
+            attestations: vec![],
+        };
+        equiv_cp.attestations = vec![
+            stateset_crypto::pq_finality::attest_pq_finality_agile(
+                &equiv_cp,
+                "w:lat",
+                &lattice.private,
+            )
+            .unwrap(),
+            stateset_crypto::pq_finality::attest_pq_finality_lms(
+                &equiv_cp,
+                "w:lms",
+                &mut lms.private,
+            )
+            .unwrap(),
+        ];
+        let equiv_body = json!({
+            "checkpoint": equiv_cp,
+            "policy": fresh_policy,
+        });
+        let (conflict_status, conflict_body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/pq-finality/checkpoints")
+                .header("authorization", "Bearer operator-key")
+                .header("content-type", "application/json")
+                .body(Body::from(equiv_body.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(conflict_status, StatusCode::CONFLICT, "equivocation: {conflict_body}");
+
+        // 7. Properly hash-chained epoch 2 advances finalized_epoch=2, finalized_sequence=200
+        let prev_bytes =
+            hex::decode(vector["expected_checkpoint_sha384"].as_str().unwrap()).unwrap();
+        let mut epoch2_cp = stateset_crypto::pq_finality::PqFinalityCheckpoint {
+            tenant_id: vector["checkpoint"]["tenant_id"].as_str().unwrap().to_owned(),
+            store_id: vector["checkpoint"]["store_id"].as_str().unwrap().to_owned(),
+            epoch: 2,
+            start_sequence: 101,
+            end_sequence: 200,
+            merkle_root_sha384: vec![0x22_u8; 48],
+            previous_checkpoint_sha384: Some(prev_bytes),
+            attestations: vec![],
+        };
+        epoch2_cp.attestations = vec![
+            stateset_crypto::pq_finality::attest_pq_finality_agile(
+                &epoch2_cp,
+                "w:lat",
+                &lattice.private,
+            )
+            .unwrap(),
+            stateset_crypto::pq_finality::attest_pq_finality_lms(
+                &epoch2_cp,
+                "w:lms",
+                &mut lms.private,
+            )
+            .unwrap(),
+        ];
+        let epoch2_body = json!({
+            "checkpoint": epoch2_cp,
+            "policy": fresh_policy,
+        });
+        let (e2_status, e2) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/pq-finality/checkpoints")
+                .header("authorization", "Bearer operator-key")
+                .header("content-type", "application/json")
+                .body(Body::from(epoch2_body.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(e2_status, StatusCode::CREATED, "epoch 2 anchor: {e2}");
+        assert_eq!(e2["record"]["epoch"], 2);
+        assert_eq!(e2["record"]["end_sequence"], 200);
     }
 }
