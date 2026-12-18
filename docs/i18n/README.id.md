@@ -18,6 +18,8 @@
 
 # StateSet iCommerce v2.0 — SQLite untuk E-Commerce
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-stateset-stateset-icommerce-9fbcdda9/badge.svg)](https://www.tensorblock.co/mcp/servers/github-stateset-stateset-icommerce-9fbcdda9)
+
 **Mesin e-commerce omnichannel & AI agent self-hosted dalam satu file SQLite — tanpa biaya SaaS, tanpa CDN eksternal, dan super ringan bahkan di jaringan 2G/3G.**
 Pesanan, inventaris, katalog, keranjang & checkout, pembayaran, refund, retur, langganan, gudang, dan pembukuan akuntansi berjalan **langsung di server Anda sendiri** dengan perhitungan desimal presisi 128-bit (`Decimal` / `BigInt`).
 

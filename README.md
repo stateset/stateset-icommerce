@@ -11,6 +11,8 @@
   <a href="https://pypi.org/project/stateset-embedded/"><img src="https://img.shields.io/pypi/v/stateset-embedded.svg?label=PyPI" alt="PyPI" /></a>
 </p>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-stateset-stateset-icommerce-9fbcdda9/badge.svg)](https://www.tensorblock.co/mcp/servers/github-stateset-stateset-icommerce-9fbcdda9)
+
 <p align="center">
   <a href="https://cursor.com/en/install-mcp?name=stateset-commerce&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIi1wIiwiQHN0YXRlc2V0L2NsaSIsInN0YXRlc2V0LW1jcCIsIi0tZGIiLCIuL3N0b3JlLmRiIiwiLS1wcm9maWxlIiwiY29yZSJdfQ%3D%3D"><img src="https://img.shields.io/badge/Cursor-Install%20MCP-0f172a?style=for-the-badge&logo=cursor&logoColor=38bdf8" alt="Install in Cursor" /></a>
   <a href="https://insiders.vscode.dev/redirect/mcp/install?name=stateset-commerce&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22-p%22%2C%22%40stateset%2Fcli%22%2C%22stateset-mcp%22%2C%22--db%22%2C%22.%2Fstore.db%22%2C%22--profile%22%2C%22core%22%5D%7D"><img src="https://img.shields.io/badge/VS%20Code-Install%20MCP-007acc?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="Install in VS Code" /></a>

@@ -18,6 +18,8 @@
 
 # StateSet iCommerce v2.0 — 商业领域的 SQLite
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-stateset-stateset-icommerce-9fbcdda9/badge.svg)](https://www.tensorblock.co/mcp/servers/github-stateset-stateset-icommerce-9fbcdda9)
+
 **零 SaaS 绑定、零外部 CDN、单文件 SQLite 的全渠道与 AI Agent 电商引擎。**
 订单、库存、商品目录、购物车与结账、支付与退款、退货、订阅、仓库管理与复式财务核算全部运行在**你自己的进程与本地数据库文件**中——无需云端控制面、无需 API Key、无调用限流。
 

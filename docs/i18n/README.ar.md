@@ -20,6 +20,8 @@
 
 # StateSet iCommerce v2.0 — «SQLite للتجارة الإلكترونية»
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-stateset-stateset-icommerce-9fbcdda9/badge.svg)](https://www.tensorblock.co/mcp/servers/github-stateset-stateset-icommerce-9fbcdda9)
+
 **محرك تجارة شاملة وتجارة وكلاء الذكاء الاصطناعي يعمل ذاتياً في ملف SQLite واحد — بدون رسوم SaaS، وبدون اعتماد على شبكات CDN خارجية، وبسيادة كاملة للبيانات.**
 الطلبات، المخزون، المنتجات، سلة التسوق والدفع، المبالغ المستردة، المرتجعات، الاشتراكات، إدارة المستودعات والمحاسبة مزدوجة القيد تعمل جميعها **داخل خادمك الخاص** باستخدام حسابات عشرية دقيقة (`Decimal` / `BigInt`) دون أي أخطاء فاصلة عائمة.
 
