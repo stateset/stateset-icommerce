@@ -43,6 +43,19 @@ This project follows Keep a Changelog and Semantic Versioning.
   declare it with `default-features = false` and without those features, or
   Cargo fails to resolve `libsqlite3-sys`.
 
+### Fixed
+
+- **Postgres stores payment and refund amounts exactly**
+  (`crates/stateset-db/src/postgres/migrations/136_payment_exact_money.sql`):
+  `payments.amount`, `payments.amount_refunded` and `refunds.amount` were
+  `DECIMAL(12, 2)`. PostgreSQL rounded an amount to two decimals when it was
+  written, so a payment in a three-decimal currency (KWD, BHD, JOD, OMR, TND,
+  LYD, IQD) lost its last digit in the row while the outbox event kept it, and
+  an amount of 10^10 or more was refused. The columns are now unconstrained
+  `NUMERIC`, as the cart, credit and catalog columns already are. An amount
+  reads back at the scale it was written with (`10`, not `10.00`), as it does
+  on SQLite.
+
 ## [2.7.0] - 2026-12-18
 
 [Release notes](docs/releases/2.7.0.md)

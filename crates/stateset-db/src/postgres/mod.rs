@@ -686,6 +686,10 @@ impl PostgresDatabase {
             "135_kernel_pq_finality_checkpoints",
             include_str!("migrations/135_kernel_pq_finality_checkpoints.sql"),
         ));
+        migrations.push((
+            "136_payment_exact_money",
+            include_str!("migrations/136_payment_exact_money.sql"),
+        ));
         migrations
     }
 

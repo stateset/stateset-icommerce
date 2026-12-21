@@ -628,3 +628,61 @@ async fn postgres_complete_refund_rejects_failed_refund() {
         db.payments().get_async(payment.id.into_uuid()).await.expect("get").expect("present");
     assert_eq!(reloaded.amount_refunded, dec!(0.00));
 }
+
+/// Payment and refund amounts keep every digit that was written.
+///
+/// `payments.amount`, `payments.amount_refunded` and `refunds.amount` were
+/// `DECIMAL(12, 2)`. PostgreSQL rounds to the column scale without an error,
+/// so a three-decimal currency lost its last digit in the row while the
+/// outbox event kept it, and an amount of 10^10 or more was refused.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_payment_and_refund_amounts_are_stored_exactly() {
+    let Some(url) = postgres_url() else {
+        eprintln!("POSTGRES_URL/DATABASE_URL not set; skipping");
+        return;
+    };
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate");
+
+    for (currency, amount, refund) in [
+        // One Kuwaiti fils is 0.001 KWD.
+        ("KWD", dec!(3.702), dec!(1.234)),
+        // More than 10^10, and more than an `f64` holds exactly.
+        ("USD", dec!(9007199254740993.25), dec!(0.10)),
+    ] {
+        let payment = db
+            .payments()
+            .create_async(CreatePayment {
+                payment_method: PaymentMethodType::CreditCard,
+                amount,
+                currency: Some(currency.parse().expect("currency code")),
+                ..Default::default()
+            })
+            .await
+            .expect("create payment");
+        let payment = db
+            .payments()
+            .mark_completed_async(payment.id.into_uuid())
+            .await
+            .expect("mark completed");
+        assert_eq!(payment.amount.to_string(), amount.to_string());
+
+        let created = db
+            .payments()
+            .create_refund_async(CreateRefund {
+                payment_id: payment.id,
+                amount: Some(refund),
+                ..Default::default()
+            })
+            .await
+            .expect("create refund");
+        assert_eq!(created.amount.to_string(), refund.to_string());
+        db.payments().complete_refund_async(created.id).await.expect("complete refund");
+
+        let reloaded =
+            db.payments().get_async(payment.id.into_uuid()).await.expect("get").expect("present");
+        assert_eq!(reloaded.amount.to_string(), amount.to_string());
+        assert_eq!(reloaded.amount_refunded, refund);
+        assert_eq!(reloaded.amount - reloaded.amount_refunded, amount - refund);
+    }
+}
