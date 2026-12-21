@@ -690,6 +690,10 @@ impl PostgresDatabase {
             "136_payment_exact_money",
             include_str!("migrations/136_payment_exact_money.sql"),
         ));
+        migrations.push((
+            "137_document_exact_money",
+            include_str!("migrations/137_document_exact_money.sql"),
+        ));
         migrations
     }
 
