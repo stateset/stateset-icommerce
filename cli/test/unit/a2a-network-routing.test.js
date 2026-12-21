@@ -420,7 +420,7 @@ describe('A2A network routing', () => {
     payments[0].metadata = JSON.stringify({
       chain_id: 'zcash',
       confirmations: 3,
-      explorer_url: 'https://zcashblockexplorer.com/tx/' + 'e'.repeat(64),
+      explorer_url: 'https://zecblock.com/tx/' + 'e'.repeat(64),
     });
 
     const listed = await buyerSvc.getPayments({ sent: true, refreshOnChain: true });

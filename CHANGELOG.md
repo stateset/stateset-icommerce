@@ -6,6 +6,12 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Zcash explorer links (`cli/src/chains/config.js`)**: replaced the
+  unreachable `zcashblockexplorer.com` explorer URLs for `zcash` and
+  `zcash_testnet` with `zecblock.com` and `testnet.zecblock.com`.
+
 ## [2.7.0] - 2026-12-18
 
 [Release notes](docs/releases/2.7.0.md)

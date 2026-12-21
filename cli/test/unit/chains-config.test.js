@@ -204,7 +204,12 @@ describe('getExplorerTxUrl', () => {
 
   it('generates Zcash tx URL', () => {
     const url = getExplorerTxUrl('zcash', 'txid');
-    assert.ok(url.includes('zcashblockexplorer.com/tx/txid'));
+    assert.ok(url.includes('zecblock.com/tx/txid'));
+  });
+
+  it('generates Zcash testnet tx URL', () => {
+    const url = getExplorerTxUrl('zcash_testnet', 'txid');
+    assert.ok(url.includes('testnet.zecblock.com/tx/txid'));
   });
 
   it('generates Bitcoin tx URL', () => {
