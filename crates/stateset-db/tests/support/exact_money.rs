@@ -218,3 +218,87 @@ pub(crate) fn warranty_claims(db: &dyn Database) {
         assert_eq!(stored.refund_amount, Some(refund), "refund");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Amounts that are ordinary in a high-denomination currency. 150,000,000
+// rupiah or dong is a few thousand US dollars; a `NUMERIC(12, 4)` column
+// refuses 100,000,000 and above.
+// ---------------------------------------------------------------------------
+
+/// A supplier bill of 150,000,000 dong is recorded with its totals.
+pub(crate) fn large_bill(db: &dyn Database) {
+    let bill = db
+        .accounts_payable()
+        .create_bill(CreateBill {
+            supplier_id: supplier(db, "VND", None).id,
+            due_date: chrono::Utc::now() + chrono::Duration::days(30),
+            currency: Some(currency("VND")),
+            items: vec![CreateBillItem {
+                description: "Packaging line".into(),
+                quantity: dec!(1),
+                unit_price: dec!(150000000),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap_or_else(|e| panic!("create a 150,000,000 VND bill: {e}"));
+    let stored = db.accounts_payable().get_bill(bill.id).unwrap().expect("bill is stored");
+    assert_eq!(stored.subtotal, dec!(150000000));
+    assert_eq!(stored.total_amount, dec!(150000000));
+    assert_eq!(stored.amount_due, dec!(150000000));
+}
+
+/// A gift card of 150,000,000 rupiah is issued with its balance.
+pub(crate) fn large_gift_card(db: &dyn Database) {
+    let card = db
+        .gift_cards()
+        .create(CreateGiftCard {
+            code: None,
+            initial_balance: dec!(150000000),
+            currency: currency("IDR"),
+            recipient_email: None,
+            sender_name: None,
+            message: None,
+            expires_at: None,
+        })
+        .unwrap_or_else(|e| panic!("issue a 150,000,000 IDR gift card: {e}"));
+    let stored = db.gift_cards().get(card.id).unwrap().expect("gift card is stored");
+    assert_eq!(stored.initial_balance, dec!(150000000));
+    assert_eq!(stored.current_balance, dec!(150000000));
+}
+
+/// A subscription plan priced at 150,000,000 rupiah a cycle keeps its price.
+pub(crate) fn large_subscription_plan(db: &dyn Database) {
+    let plan = db
+        .subscriptions()
+        .create_plan(CreateSubscriptionPlan {
+            name: format!("Enterprise {}", tag()),
+            price: dec!(150000000),
+            setup_fee: Some(dec!(250000000)),
+            currency: Some(currency("IDR")),
+            ..Default::default()
+        })
+        .unwrap_or_else(|e| panic!("create a 150,000,000 IDR plan: {e}"));
+    let stored = db.subscriptions().get_plan(plan.id).unwrap().expect("plan is stored");
+    assert_eq!(stored.price, dec!(150000000));
+    assert_eq!(stored.setup_fee, Some(dec!(250000000)));
+}
+
+/// Receiving 1,000 units at 150,000 rupiah each records a cost layer worth
+/// 150,000,000.
+pub(crate) fn large_cost_layer(db: &dyn Database) {
+    let layer = db
+        .cost_accounting()
+        .create_cost_layer(CreateCostLayer {
+            sku: format!("EM-{}", tag()),
+            quantity: dec!(1000),
+            unit_cost: dec!(150000),
+            source_type: CostLayerSource::Purchase,
+            source_id: None,
+            lot_id: None,
+            location_id: None,
+        })
+        .unwrap_or_else(|e| panic!("record a 150,000,000 IDR cost layer: {e}"));
+    assert_eq!(layer.unit_cost, dec!(150000));
+    assert_eq!(layer.total_cost, dec!(150000000));
+}

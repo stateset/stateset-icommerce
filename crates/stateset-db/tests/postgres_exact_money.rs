@@ -68,3 +68,23 @@ fn purchase_orders() {
 fn warranty_claims() {
     run(money::warranty_claims);
 }
+
+#[test]
+fn large_bill() {
+    run(money::large_bill);
+}
+
+#[test]
+fn large_gift_card() {
+    run(money::large_gift_card);
+}
+
+#[test]
+fn large_subscription_plan() {
+    run(money::large_subscription_plan);
+}
+
+#[test]
+fn large_cost_layer() {
+    run(money::large_cost_layer);
+}

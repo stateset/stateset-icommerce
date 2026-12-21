@@ -695,6 +695,8 @@ impl PostgresDatabase {
             include_str!("migrations/137_document_exact_money.sql"),
         ));
         migrations
+            .push(("138_money_precision", include_str!("migrations/138_money_precision.sql")));
+        migrations
     }
 
     /// Apply pending migrations. Callers must hold the migration advisory lock
