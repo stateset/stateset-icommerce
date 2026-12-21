@@ -23,6 +23,15 @@ This project follows Keep a Changelog and Semantic Versioning.
   in `Cargo.lock`, which removes the RUSTSEC-2023-0071 exception and
   RUSTSEC-2026-0441. The audit now carries one new exception, RUSTSEC-2026-0543
   (`chrono` is unmaintained, with no release that clears the advisory).
+- **Generated Node agent tools no longer include `kernelAudit`**
+  (`bindings/node/scripts/generate-tool-descriptors.mjs`,
+  `bindings/node/tool-descriptors.json`): the generator left out five
+  `kernelAudit` methods by name. Nine methods added since then (state proof
+  export and signing, checkpoint signing, finality checkpoint anchoring and
+  listing) were in the catalog that `createNativeToolkit` and the framework
+  adapters serve to a model, and the listing tool was offered without
+  `allowApply`. The generator now leaves out the whole module, so a new audit
+  method stays an operator API. The catalog has 1,242 tools, down from 1,251.
 - **No yanked `serde`** (`bindings/php/Cargo.lock`, `bindings/ruby/Cargo.lock`,
   `crates/stateset-crypto/fuzz/Cargo.lock`): the three standalone lockfiles
   held `serde` 1.0.229, which was yanked. They now hold 1.0.228, as the

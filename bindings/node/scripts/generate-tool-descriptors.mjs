@@ -112,19 +112,21 @@ const READ_ONLY_OVERRIDES = {
   'x402.activeIntentForCart': true,
 };
 
-/** Tools excluded by name even though the parser could describe them. */
 // Full-store audit artifacts and operator-owned processor-secret routing are
 // operator APIs, not automatically generated model tools. Applications must
 // explicitly scope any receipt access they expose and never accept processor
 // credentials from model arguments.
-const SKIPPED_TOOLS = new Set([
-  'kernelAudit.verifyChain',
-  'kernelAudit.checkpoint',
-  'kernelAudit.signedCheckpoint',
-  'kernelAudit.verifyCheckpoint',
-  'kernelAudit.exportBundle',
-  'payments.routeCard',
-]);
+
+/**
+ * Modules whose every method is an operator API. A method that is added to
+ * one of them later stays out of the generated tools with no change here. A
+ * list of method names did not do that: nine `kernelAudit` methods (state
+ * proof export, checkpoint signing, finality anchoring) became model tools.
+ */
+const OPERATOR_ONLY_MODULES = new Set(['kernelAudit']);
+
+/** Tools excluded by name even though the parser could describe them. */
+const SKIPPED_TOOLS = new Set(['payments.routeCard']);
 
 // TypeScript `number` cannot express the integer bounds validated before N-API
 // conversion in domains/shipments.rs. Preserve that contract in tool schemas.
@@ -946,6 +948,7 @@ function generate(source) {
 
   const tools = [];
   for (const module of modules) {
+    if (OPERATOR_ONLY_MODULES.has(module.getter)) continue;
     const methods = collectClassMethods(module.className, registry);
     for (const method of methods) {
       if (method.static || method.name.startsWith('__') || SKIPPED_METHODS.has(method.name)) continue;
