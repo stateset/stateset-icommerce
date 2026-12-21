@@ -587,13 +587,12 @@ describe('Tax Tools', () => {
       return { commerce, calls };
     }
 
-    it('mocks only binding methods (no calculateCartTax: the binding has none)', () => {
+    it('mocks only binding methods', () => {
       const { commerce } = makeCartTaxCommerce();
       const carts = bindingClassMethods('Carts');
       const tax = bindingClassMethods('Tax');
       for (const name of Object.keys(commerce.carts)) assert.ok(carts.has(name), name);
       for (const name of Object.keys(commerce.tax)) assert.ok(tax.has(name), name);
-      assert.equal(bindingClassMethods('Commerce').has('calculateCartTax'), false);
     });
 
     it('builds TaxCalculationInput from the cart and applies the exact total with --apply', async () => {

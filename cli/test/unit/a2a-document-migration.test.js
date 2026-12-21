@@ -153,10 +153,15 @@ it('separate processes cannot reserve more than a request total', async (t) => {
     description: 'concurrent',
     allowPartial: true,
   });
+  // The child gets absolute module URLs. A path relative to the working
+  // directory loads only when the suite starts at the repository root, and
+  // `npm test` starts it in `cli/`.
+  const moduleUrl = (file) =>
+    JSON.stringify(new URL(`../../src/a2a/${file}`, import.meta.url).href);
   const source = `
-    import { A2AStore } from './cli/src/a2a/store.js';
-    import { makeCommerceProxy } from './cli/src/a2a/agent-runtime.js';
-    import { createA2AService } from './cli/src/a2a/index.js';
+    import { A2AStore } from ${moduleUrl('store.js')};
+    import { makeCommerceProxy } from ${moduleUrl('agent-runtime.js')};
+    import { createA2AService } from ${moduleUrl('index.js')};
     const store = new A2AStore(process.argv[1]); store.init();
     const service = createA2AService(makeCommerceProxy(store), { walletAddress: 'buyer' });
     process.send('ready');

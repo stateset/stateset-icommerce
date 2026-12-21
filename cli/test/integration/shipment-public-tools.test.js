@@ -7,6 +7,7 @@ import { Commerce } from '../../../bindings/node/index.js';
 import { createEmbeddedAgentToolkit } from '../../src/agent-toolkit.js';
 import { shipmentTools } from '../../src/tools/shipments.js';
 import { selectStrictKernelToolDefinitions } from '../../src/kernel-boundary.js';
+import { KERNEL_CAPABILITY_BY_TOOL } from '../../src/kernel-tool-execution.js';
 
 const writes = [
   'create_shipment',
@@ -149,9 +150,19 @@ test('shipment cancellation retains its separate capability and strict kernel ex
   );
   assert.equal(cancelled.status, 'cancelled');
   assert.equal(cancelled.version, 2);
+  // `update_shipment` is a governed command (`shipments.update`), so strict
+  // mode shows it. A write that has no capability stays hidden.
   const exposed = selectStrictKernelToolDefinitions(shipmentTools);
+  assert.equal(KERNEL_CAPABILITY_BY_TOOL.update_shipment, 'shipments.update');
   assert.equal(
     exposed.some((tool) => tool.name === 'update_shipment'),
+    true,
+  );
+  const { update_shipment: _governed, ...withoutCapability } = KERNEL_CAPABILITY_BY_TOOL;
+  assert.equal(
+    selectStrictKernelToolDefinitions(shipmentTools, withoutCapability).some(
+      (tool) => tool.name === 'update_shipment',
+    ),
     false,
   );
   assert.equal(

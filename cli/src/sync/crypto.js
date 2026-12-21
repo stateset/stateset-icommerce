@@ -1936,9 +1936,34 @@ function parseU64Field(value, label) {
 }
 
 /**
+ * A `PqFinalityCheckpoint` as the wire spells it (snake_case) or as a JS
+ * caller does (camelCase). The functions below check every field at run time,
+ * so the type only names the fields that they read.
+ * @typedef {{
+ *   tenant_id?: any, tenantId?: any,
+ *   store_id?: any, storeId?: any,
+ *   epoch?: any,
+ *   start_sequence?: any, startSequence?: any,
+ *   end_sequence?: any, endSequence?: any,
+ *   merkle_root_sha384?: any, merkleRootSha384?: any,
+ *   previous_checkpoint_sha384?: any, previousCheckpointSha384?: any,
+ *   attestations?: any,
+ * }} PqFinalityCheckpointInput
+ */
+
+/**
+ * A `PqFinalityPolicy` in either spelling. Its fields are checked at run time.
+ * @typedef {{
+ *   quorum_threshold?: any, quorumThreshold?: any,
+ *   require_dual_family?: any, requireDualFamily?: any,
+ *   witnesses?: any,
+ * }} PqFinalityPolicyInput
+ */
+
+/**
  * Compute the domain-separated 48-byte SHA-384 digest of a `PqFinalityCheckpoint`
  * (byte-identical to Rust `stateset_crypto::pq_finality::compute_pq_finality_digest_sha384`).
- * @param {Object} checkpoint
+ * @param {PqFinalityCheckpointInput} checkpoint
  * @returns {Buffer} 48-byte SHA-384 digest
  */
 export function computePqFinalityDigestSha384(checkpoint) {
@@ -2036,8 +2061,8 @@ export function attestPqFinalityAgile(checkpoint, witnessId, algorithm, privateK
  * Verify all post-quantum witness attestations on a `PqFinalityCheckpoint`
  * against a `PqFinalityPolicy` (enforcing t-of-n quorum threshold and
  * optional dual-family diversity across `module-lattice` and `hash-based` witnesses).
- * @param {Object} checkpoint
- * @param {Object} policy
+ * @param {PqFinalityCheckpointInput} checkpoint
+ * @param {PqFinalityPolicyInput} policy
  * @returns {{
  *   finalized: boolean,
  *   checkpoint_sha384: string,

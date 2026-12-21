@@ -18,6 +18,10 @@ import {
 import { handleOpsRoutes } from '../../src/server/routes/ops.js';
 import { auditTools } from '../../src/tools/audit.js';
 
+// The shared vectors are found from this file, so the suite also passes from
+// `cli/`, where `npm test` and CI run it.
+const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
+
 function makeValidProof() {
   const leaves = [
     {
@@ -137,10 +141,7 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
   });
 
   it('verifies the shared cross-language Rust/Node golden conformance vector', () => {
-    const vectorPath = path.resolve(
-      process.cwd(),
-      'bindings/test-vectors/state-proof-cnsa2-v1.json',
-    );
+    const vectorPath = path.resolve(REPO_ROOT, 'bindings/test-vectors/state-proof-cnsa2-v1.json');
     const cliRes = runVerifyCli(['--verify-state-proof', vectorPath, '--json']);
     assert.equal(cliRes.exitCode, 0, cliRes.stderr || cliRes.stdout);
     const parsed = JSON.parse(cliRes.stdout);
@@ -174,7 +175,7 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
 
   it('verifies the shared Rust/Node Ed25519 SignedStateProof vector offline and rejects wrong key or tamper', () => {
     const vectorPath = path.resolve(
-      process.cwd(),
+      REPO_ROOT,
       'bindings/test-vectors/signed-state-proof-ed25519-v1.json',
     );
     const vector = JSON.parse(fs.readFileSync(vectorPath, 'utf8'));
@@ -403,7 +404,7 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
 
   it('verifies the shared cross-language Rust/Node 2-of-3 quorum conformance vector', () => {
     const vectorPath = path.resolve(
-      process.cwd(),
+      REPO_ROOT,
       'bindings/test-vectors/quorum-state-proof-ed25519-v1.json',
     );
     const vector = JSON.parse(fs.readFileSync(vectorPath, 'utf8'));
@@ -440,7 +441,7 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
 
     const quorumVector = JSON.parse(
       fs.readFileSync(
-        path.resolve(process.cwd(), 'bindings/test-vectors/quorum-state-proof-ed25519-v1.json'),
+        path.resolve(REPO_ROOT, 'bindings/test-vectors/quorum-state-proof-ed25519-v1.json'),
         'utf8',
       ),
     );
@@ -457,12 +458,12 @@ describe('stateset-verify --verify-state-proof (offline CNSA 2.0 SHA-384 Merkle 
 
   it('verifies the golden CNSA 2.0 pure ML-DSA-87 SHA-384 2-of-3 quorum vector under cnsa2_strict via API, CLI, and MCP', async () => {
     const pqVectorPath = path.resolve(
-      process.cwd(),
+      REPO_ROOT,
       'bindings/test-vectors/quorum-state-proof-mldsa87-cnsa2-v1.json',
     );
     const pqVector = JSON.parse(fs.readFileSync(pqVectorPath, 'utf8'));
     const edVectorPath = path.resolve(
-      process.cwd(),
+      REPO_ROOT,
       'bindings/test-vectors/quorum-state-proof-ed25519-v1.json',
     );
     const edVector = JSON.parse(fs.readFileSync(edVectorPath, 'utf8'));

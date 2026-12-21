@@ -92,7 +92,7 @@ before(async () => {
       name: 'Welcome 10%',
       type: 'percentage_off',
       trigger: 'coupon_code',
-      percentageOff: 0.1,
+      percentageOff: '0.1',
       conditions: [{ conditionType: 'first_order', operator: 'equals', value: 'true' }],
     })
   ).promotion;

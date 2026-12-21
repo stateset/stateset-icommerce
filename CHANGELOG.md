@@ -90,6 +90,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   compile, and the `stateset-crypto` docs build failed on broken links. A new
   test fails when a `SAFE_EXCEPTIONS` entry stops naming a method that mutates
   without emitting.
+- **CLI gates that had gone stale on `master`** (`cli/test/`,
+  `cli/src/sync/crypto.js`): three suites sent a promotion rate as a number to
+  a governed command, which takes an exact decimal string. Two suites found
+  their fixtures from the working directory and passed only from the
+  repository root, not from `cli/` where `npm test` runs. Four more named tool
+  lists, a strict-mode exposure and a binding method as they were before
+  December. `npm run typecheck:supported` failed with 26 errors on the PQ
+  finality verifier, whose inputs had no type.
 
 ## [2.7.0] - 2026-12-18
 

@@ -14,9 +14,9 @@ const byName = Object.fromEntries(warrantyTools.map((t) => [t.name, t]));
 // ---------------------------------------------------------------------------
 
 describe('warrantyTools — module exports', () => {
-  it('exports an array of 7 tools', () => {
+  it('exports an array of 10 tools', () => {
     assert.ok(Array.isArray(warrantyTools));
-    assert.equal(warrantyTools.length, 7);
+    assert.equal(warrantyTools.length, 10);
   });
 
   it('exports expected tool names', () => {
@@ -29,6 +29,9 @@ describe('warrantyTools — module exports', () => {
       'approve_warranty_claim',
       'deny_warranty_claim',
       'complete_warranty_claim',
+      'list_warranty_claims',
+      'get_warranty_claim',
+      'get_claims_for_warranty',
     ]);
   });
 
