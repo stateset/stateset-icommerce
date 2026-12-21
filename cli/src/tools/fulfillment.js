@@ -217,11 +217,11 @@ export const fulfillmentTools = withPolicyDomain('fulfillment', [
   },
   {
     name: 'list_pack_tasks',
-    description: 'List fulfillment pack tasks with optional warehouse, order, and status filters.',
+    description: 'List fulfillment pack tasks with optional order, status, and assignee filters.',
     inputSchema: {
-      warehouseId: z.number().int().optional().describe('Filter by warehouse ID'),
       orderId: z.string().uuid().optional().describe('Filter by order ID'),
       status: z.string().optional().describe('Filter by pack task status'),
+      assignedTo: z.string().min(1).optional().describe('Filter by the packer assigned'),
       limit: z.number().int().min(1).max(200).optional(),
       offset: z.number().int().nonnegative().optional(),
     },
@@ -270,11 +270,11 @@ export const fulfillmentTools = withPolicyDomain('fulfillment', [
   },
   {
     name: 'list_ship_tasks',
-    description: 'List fulfillment ship tasks with optional warehouse, order, and status filters.',
+    description: 'List fulfillment ship tasks with optional order, status, and carrier filters.',
     inputSchema: {
-      warehouseId: z.number().int().optional().describe('Filter by warehouse ID'),
       orderId: z.string().uuid().optional().describe('Filter by order ID'),
       status: z.string().optional().describe('Filter by ship task status'),
+      carrier: z.string().min(1).optional().describe('Filter by carrier'),
       limit: z.number().int().min(1).max(200).optional(),
       offset: z.number().int().nonnegative().optional(),
     },

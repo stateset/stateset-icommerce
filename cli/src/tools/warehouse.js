@@ -178,10 +178,20 @@ export const warehouseTools = withPolicyDomain('warehouse', [
   },
   {
     name: 'list_warehouse_bins',
-    description: 'List storage bins with optional warehouse, zone, and pagination filters.',
+    description:
+      'List storage bins with optional warehouse, zone, bin type, and active filters, with pagination.',
     inputSchema: {
       warehouseId: z.number().int().optional().describe('Filter by warehouse ID'),
-      zoneId: z.number().int().optional().describe('Filter by zone ID'),
+      zone: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Filter by the zone recorded on the bin (the text given at creation)'),
+      binType: z
+        .enum(['pick', 'bulk', 'receiving', 'staging', 'quarantine', 'returns'])
+        .optional()
+        .describe('Filter by bin type'),
+      isActive: z.boolean().optional().describe('Filter by whether the bin is active'),
       limit: z.number().int().min(1).max(200).optional(),
       offset: z.number().int().nonnegative().optional(),
     },

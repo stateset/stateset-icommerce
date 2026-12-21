@@ -835,9 +835,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
 
         sql.push_str(" ORDER BY priority DESC, created_at DESC");
 
-        if let Some(limit) = filter.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
-        }
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
@@ -990,9 +988,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
 
         sql.push_str(" ORDER BY priority DESC, pick_sequence");
 
-        if let Some(limit) = filter.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
-        }
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
@@ -1371,9 +1367,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
 
         sql.push_str(" ORDER BY created_at");
 
-        if let Some(limit) = filter.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
-        }
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
@@ -1847,9 +1841,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
 
         sql.push_str(" ORDER BY created_at");
 
-        if let Some(limit) = filter.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
-        }
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =

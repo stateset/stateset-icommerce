@@ -257,8 +257,16 @@ export const manufacturingTools = [
         })
         .describe('Explicit component source and finished-goods destination'),
       priority: z.enum(['low', 'normal', 'high', 'urgent']).optional().describe('Priority level'),
-      scheduledStart: z.string().optional().describe('Scheduled start date (ISO format)'),
-      scheduledEnd: z.string().optional().describe('Scheduled end date (ISO format)'),
+      scheduledStart: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Planned start, as an RFC 3339 timestamp (2026-07-01T08:00:00Z)'),
+      scheduledEnd: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Planned end, as an RFC 3339 timestamp'),
       notes: z.string().optional().describe('Production notes'),
     },
     permission: 'write',
@@ -291,6 +299,8 @@ export const manufacturingTools = [
           workOrderNumber: wo.workOrderNumber,
           status: wo.status,
           quantityToBuild: wo.quantityToBuildExact ?? wo.quantityToBuild,
+          scheduledStart: wo.scheduledStart,
+          scheduledEnd: wo.scheduledEnd,
         },
       };
     },

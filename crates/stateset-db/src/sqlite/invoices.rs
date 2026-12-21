@@ -853,6 +853,80 @@ impl SqliteInvoiceRepository {
     }
 }
 
+/// The money thresholds of an [`InvoiceFilter`]. The money columns are TEXT,
+/// which SQLite cannot compare numerically without a lossy `CAST`, so these
+/// are checked on the parsed `Decimal`s.
+#[must_use = "a money threshold that is not applied returns invoices outside it"]
+struct InvoiceMoneyBounds {
+    total: super::DecimalBounds,
+    balance_due: super::DecimalBounds,
+}
+
+impl InvoiceMoneyBounds {
+    const fn is_set(&self) -> bool {
+        self.total.is_set() || self.balance_due.is_set()
+    }
+
+    fn contains(&self, total: Decimal, balance_due: Decimal) -> bool {
+        self.total.contains(total) && self.balance_due.contains(balance_due)
+    }
+}
+
+/// Append the SQL predicates of an [`InvoiceFilter`]. `list` and `count` both
+/// build their query from this, so a filtered count always describes the
+/// filtered list. Returns the money thresholds, which SQL cannot apply.
+fn push_invoice_filters(
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    filter: &InvoiceFilter,
+) -> InvoiceMoneyBounds {
+    if let Some(customer_id) = &filter.customer_id {
+        sql.push_str(" AND customer_id = ?");
+        params.push(Box::new(customer_id.to_string()));
+    }
+    if let Some(order_id) = &filter.order_id {
+        sql.push_str(" AND order_id = ?");
+        params.push(Box::new(order_id.to_string()));
+    }
+    if let Some(status) = &filter.status {
+        sql.push_str(" AND status = ?");
+        params.push(Box::new(status.to_string()));
+    }
+    if let Some(invoice_type) = &filter.invoice_type {
+        sql.push_str(" AND invoice_type = ?");
+        params.push(Box::new(invoice_type.to_string()));
+    }
+    if filter.overdue_only.unwrap_or(false) {
+        sql.push_str(" AND due_date < datetime('now') AND status NOT IN ('paid', 'voided')");
+    }
+    if let Some(from_date) = &filter.from_date {
+        sql.push_str(" AND invoice_date >= ?");
+        params.push(Box::new(from_date.to_rfc3339()));
+    }
+    if let Some(to_date) = &filter.to_date {
+        sql.push_str(" AND invoice_date <= ?");
+        params.push(Box::new(to_date.to_rfc3339()));
+    }
+    if let Some(due_from) = &filter.due_from {
+        sql.push_str(" AND due_date >= ?");
+        params.push(Box::new(due_from.to_rfc3339()));
+    }
+    if let Some(due_to) = &filter.due_to {
+        sql.push_str(" AND due_date <= ?");
+        params.push(Box::new(due_to.to_rfc3339()));
+    }
+    if let Some(invoice_number) = &filter.invoice_number {
+        // Case-insensitive substring match, mirroring Postgres `ILIKE '%..%'`
+        // (SQLite `LIKE` is case-insensitive for ASCII by default).
+        sql.push_str(" AND invoice_number LIKE ?");
+        params.push(Box::new(format!("%{invoice_number}%")));
+    }
+    InvoiceMoneyBounds {
+        total: super::DecimalBounds::new(filter.min_total, filter.max_total),
+        balance_due: super::DecimalBounds::new(filter.min_balance, None),
+    }
+}
+
 impl InvoiceRepository for SqliteInvoiceRepository {
     fn create(&self, input: CreateInvoice) -> Result<Invoice> {
         with_immediate_transaction(&self.pool, |tx| {
@@ -966,48 +1040,7 @@ impl InvoiceRepository for SqliteInvoiceRepository {
 
         let mut sql = "SELECT * FROM invoices WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params_vec.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(order_id) = &filter.order_id {
-            sql.push_str(" AND order_id = ?");
-            params_vec.push(Box::new(order_id.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
-        if let Some(invoice_type) = &filter.invoice_type {
-            sql.push_str(" AND invoice_type = ?");
-            params_vec.push(Box::new(invoice_type.to_string()));
-        }
-        if filter.overdue_only.unwrap_or(false) {
-            sql.push_str(" AND due_date < datetime('now') AND status NOT IN ('paid', 'voided')");
-        }
-        if let Some(from_date) = &filter.from_date {
-            sql.push_str(" AND invoice_date >= ?");
-            params_vec.push(Box::new(from_date.to_rfc3339()));
-        }
-        if let Some(to_date) = &filter.to_date {
-            sql.push_str(" AND invoice_date <= ?");
-            params_vec.push(Box::new(to_date.to_rfc3339()));
-        }
-        if let Some(due_from) = &filter.due_from {
-            sql.push_str(" AND due_date >= ?");
-            params_vec.push(Box::new(due_from.to_rfc3339()));
-        }
-        if let Some(due_to) = &filter.due_to {
-            sql.push_str(" AND due_date <= ?");
-            params_vec.push(Box::new(due_to.to_rfc3339()));
-        }
-        if let Some(invoice_number) = &filter.invoice_number {
-            // Case-insensitive substring match, mirroring Postgres `ILIKE '%..%'`
-            // (SQLite `LIKE` is case-insensitive for ASCII by default).
-            sql.push_str(" AND invoice_number LIKE ?");
-            params_vec.push(Box::new(format!("%{invoice_number}%")));
-        }
+        let money = push_invoice_filters(&mut sql, &mut params_vec, &filter);
 
         sql.push_str(" ORDER BY invoice_date DESC");
 
@@ -1024,22 +1057,9 @@ impl InvoiceRepository for SqliteInvoiceRepository {
         let mut matched: Vec<Invoice> = Vec::new();
         for row in rows {
             let invoice = row.map_err(map_db_error)?;
-            if let Some(min_total) = filter.min_total
-                && invoice.total < min_total
-            {
-                continue;
+            if money.contains(invoice.total, invoice.balance_due) {
+                matched.push(invoice);
             }
-            if let Some(max_total) = filter.max_total
-                && invoice.total > max_total
-            {
-                continue;
-            }
-            if let Some(min_balance) = filter.min_balance
-                && invoice.balance_due < min_balance
-            {
-                continue;
-            }
-            matched.push(invoice);
         }
 
         let offset = filter.offset.unwrap_or(0) as usize;
@@ -1408,26 +1428,40 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     fn count(&self, filter: InvoiceFilter) -> Result<u64> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let mut sql = "SELECT COUNT(*) FROM invoices WHERE 1=1".to_string();
+        let mut predicates = String::new();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params_vec.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
-        if filter.overdue_only.unwrap_or(false) {
-            sql.push_str(" AND due_date < datetime('now') AND status NOT IN ('paid', 'voided')");
-        }
-
+        let money = push_invoice_filters(&mut predicates, &mut params_vec, &filter);
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params_vec.iter().map(std::convert::AsRef::as_ref).collect();
-        let count: i64 =
-            conn.query_row(&sql, params_refs.as_slice(), |row| row.get(0)).map_err(map_db_error)?;
-        Ok(count as u64)
+
+        if !money.is_set() {
+            let sql = format!("SELECT COUNT(*) FROM invoices WHERE 1=1{predicates}");
+            let count: i64 = conn
+                .query_row(&sql, params_refs.as_slice(), |row| row.get(0))
+                .map_err(map_db_error)?;
+            return Ok(count as u64);
+        }
+
+        // Count the rows `list` would return: the money columns are TEXT, so
+        // the thresholds are checked on the parsed `Decimal`s.
+        let sql = format!("SELECT total, balance_due FROM invoices WHERE 1=1{predicates}");
+        let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
+        let rows = stmt
+            .query_map(params_refs.as_slice(), |row| {
+                Ok((
+                    parse_decimal_row(&row.get::<_, String>(0)?, "invoice", "total")?,
+                    parse_decimal_row(&row.get::<_, String>(1)?, "invoice", "balance_due")?,
+                ))
+            })
+            .map_err(map_db_error)?;
+        let mut count = 0_u64;
+        for row in rows {
+            let (total, balance_due) = row.map_err(map_db_error)?;
+            if money.contains(total, balance_due) {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     // === Batch Operations ===

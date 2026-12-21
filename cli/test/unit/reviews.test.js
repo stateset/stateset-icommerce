@@ -159,7 +159,11 @@ describe('create_review', () => {
     assert.equal(result.review.rating, 5);
   });
 
-  it('passes all fields to commerce.reviews.create', async () => {
+  // The engine has no order on a review: `orderId` is checked against the
+  // order here and recorded as the verified-purchase flag. This test used to
+  // assert that `orderId` was handed to `reviews.create`, which a mock accepts
+  // and the binding drops.
+  it('checks orderId against the order and records a verified purchase', async () => {
     let calledWith;
     const commerce = makeReviewCommerce({
       create: async (data) => {
@@ -167,7 +171,12 @@ describe('create_review', () => {
         return { ...mockReview, ...data };
       },
     });
-    await tool.handler({
+    commerce.orders = {
+      get: async (id) =>
+        id === 'ord_001' ? { id, customerId: 'cust_001', items: [{ sku: 'SKU-1' }] } : null,
+    };
+    commerce.products = { getVariants: async () => [{ sku: 'SKU-1' }] };
+    const result = await tool.handler({
       commerce,
       params: {
         productId: 'prod_001',
@@ -179,11 +188,43 @@ describe('create_review', () => {
       },
       allowApply: true,
     });
-    assert.equal(calledWith.productId, 'prod_001');
-    assert.equal(calledWith.customerId, 'cust_001');
-    assert.equal(calledWith.rating, 3);
-    assert.equal(calledWith.body, 'Average');
-    assert.equal(calledWith.orderId, 'ord_001');
+    assert.equal(result.success, true);
+    assert.deepEqual(calledWith, {
+      productId: 'prod_001',
+      customerId: 'cust_001',
+      rating: 3,
+      title: 'OK',
+      body: 'Average',
+      verifiedPurchase: true,
+    });
+  });
+
+  it('does not create a review for an order that does not show the purchase', async () => {
+    let created = false;
+    const commerce = makeReviewCommerce({
+      create: async () => {
+        created = true;
+        return mockReview;
+      },
+    });
+    commerce.orders = {
+      get: async (id) => ({ id, customerId: 'cust_002', items: [{ sku: 'SKU-1' }] }),
+    };
+    commerce.products = { getVariants: async () => [{ sku: 'SKU-1' }] };
+    const result = await tool.handler({
+      commerce,
+      params: {
+        productId: 'prod_001',
+        customerId: 'cust_001',
+        rating: 3,
+        body: 'Average',
+        orderId: 'ord_001',
+      },
+      allowApply: true,
+    });
+    assert.equal(result.success, false);
+    assert.match(result.error, /does not belong/);
+    assert.equal(created, false);
   });
 
   it('returns error when commerce throws', async () => {

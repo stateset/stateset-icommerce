@@ -154,6 +154,90 @@ struct LocationMovementRow {
     created_at: DateTime<Utc>,
 }
 
+/// Append the predicates of a [`LocationFilter`], shared by
+/// `list_locations_async` and `count_locations_async`.
+fn push_location_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &LocationFilter) {
+    if let Some(warehouse_id) = filter.warehouse_id {
+        builder.push(" AND warehouse_id = ").push_bind(warehouse_id);
+    }
+    if let Some(location_type) = &filter.location_type {
+        builder.push(" AND location_type = ").push_bind(location_type.to_string());
+    }
+    if let Some(zone) = &filter.zone {
+        builder.push(" AND zone = ").push_bind(zone.clone());
+    }
+    if let Some(aisle) = &filter.aisle {
+        builder.push(" AND aisle = ").push_bind(aisle.clone());
+    }
+    if let Some(pickable) = filter.is_pickable {
+        builder.push(" AND is_pickable = ").push_bind(pickable);
+    }
+    if let Some(receivable) = filter.is_receivable {
+        builder.push(" AND is_receivable = ").push_bind(receivable);
+    }
+    if let Some(active) = filter.is_active {
+        builder.push(" AND is_active = ").push_bind(active);
+    }
+    // A location has capacity unless a maximum it declares is already reached
+    // by its recorded load. An unrecorded load counts as zero and an
+    // undeclared maximum never fills. Mirrors SQLite's `location_has_capacity`.
+    if let Some(has_capacity) = filter.has_capacity {
+        builder
+            .push(
+                " AND (NOT ((max_weight_kg IS NOT NULL \
+                 AND COALESCE(current_weight_kg, 0) >= max_weight_kg) \
+                 OR (max_volume_m3 IS NOT NULL \
+                 AND COALESCE(current_volume_m3, 0) >= max_volume_m3))) = ",
+            )
+            .push_bind(has_capacity);
+    }
+}
+
+/// `SELECT <select> FROM inventory_movements m ...` with the predicates of a
+/// [`MovementFilter`]. `get_movements_async` and `count_movements_async` both
+/// build their query from this, so a filtered count always describes the
+/// filtered list.
+fn movement_query<'a>(select: &'static str, filter: &MovementFilter) -> QueryBuilder<'a, Postgres> {
+    let mut builder =
+        QueryBuilder::<Postgres>::new(format!("SELECT {select} FROM inventory_movements m"));
+
+    if filter.warehouse_id.is_some() {
+        builder.push(
+            " LEFT JOIN locations l_from ON m.from_location_id = l_from.id
+              LEFT JOIN locations l_to ON m.to_location_id = l_to.id",
+        );
+    }
+
+    builder.push(" WHERE 1=1");
+
+    if let Some(warehouse_id) = filter.warehouse_id {
+        builder.push(" AND (l_from.warehouse_id = ").push_bind(warehouse_id);
+        builder.push(" OR l_to.warehouse_id = ").push_bind(warehouse_id);
+        builder.push(")");
+    }
+    if let Some(location_id) = filter.location_id {
+        builder.push(" AND (m.from_location_id = ").push_bind(location_id);
+        builder.push(" OR m.to_location_id = ").push_bind(location_id);
+        builder.push(")");
+    }
+    if let Some(sku) = &filter.sku {
+        builder.push(" AND m.sku = ").push_bind(sku.clone());
+    }
+    if let Some(lot_id) = filter.lot_id {
+        builder.push(" AND m.lot_id = ").push_bind(lot_id);
+    }
+    if let Some(movement_type) = &filter.movement_type {
+        builder.push(" AND m.movement_type = ").push_bind(movement_type.to_string());
+    }
+    if let Some(from_date) = filter.from_date {
+        builder.push(" AND m.created_at >= ").push_bind(from_date);
+    }
+    if let Some(to_date) = filter.to_date {
+        builder.push(" AND m.created_at <= ").push_bind(to_date);
+    }
+    builder
+}
+
 impl PgWarehouseRepository {
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -871,28 +955,7 @@ impl PgWarehouseRepository {
 
     pub async fn list_locations_async(&self, filter: LocationFilter) -> Result<Vec<Location>> {
         let mut builder = QueryBuilder::<Postgres>::new("SELECT * FROM locations WHERE 1=1");
-
-        if let Some(warehouse_id) = filter.warehouse_id {
-            builder.push(" AND warehouse_id = ").push_bind(warehouse_id);
-        }
-        if let Some(location_type) = filter.location_type {
-            builder.push(" AND location_type = ").push_bind(location_type.to_string());
-        }
-        if let Some(zone) = filter.zone {
-            builder.push(" AND zone = ").push_bind(zone);
-        }
-        if let Some(aisle) = filter.aisle {
-            builder.push(" AND aisle = ").push_bind(aisle);
-        }
-        if let Some(pickable) = filter.is_pickable {
-            builder.push(" AND is_pickable = ").push_bind(pickable);
-        }
-        if let Some(receivable) = filter.is_receivable {
-            builder.push(" AND is_receivable = ").push_bind(receivable);
-        }
-        if let Some(active) = filter.is_active {
-            builder.push(" AND is_active = ").push_bind(active);
-        }
+        push_location_filters(&mut builder, &filter);
 
         builder.push(" ORDER BY code");
 
@@ -1013,28 +1076,7 @@ impl PgWarehouseRepository {
 
     pub async fn count_locations_async(&self, filter: LocationFilter) -> Result<u64> {
         let mut builder = QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM locations WHERE 1=1");
-
-        if let Some(warehouse_id) = filter.warehouse_id {
-            builder.push(" AND warehouse_id = ").push_bind(warehouse_id);
-        }
-        if let Some(location_type) = filter.location_type {
-            builder.push(" AND location_type = ").push_bind(location_type.to_string());
-        }
-        if let Some(zone) = filter.zone {
-            builder.push(" AND zone = ").push_bind(zone);
-        }
-        if let Some(aisle) = filter.aisle {
-            builder.push(" AND aisle = ").push_bind(aisle);
-        }
-        if let Some(pickable) = filter.is_pickable {
-            builder.push(" AND is_pickable = ").push_bind(pickable);
-        }
-        if let Some(receivable) = filter.is_receivable {
-            builder.push(" AND is_receivable = ").push_bind(receivable);
-        }
-        if let Some(active) = filter.is_active {
-            builder.push(" AND is_active = ").push_bind(active);
-        }
+        push_location_filters(&mut builder, &filter);
 
         let row =
             builder.build_query_as::<(i64,)>().fetch_one(&self.pool).await.map_err(map_db_error)?;
@@ -1312,42 +1354,7 @@ impl PgWarehouseRepository {
         &self,
         filter: MovementFilter,
     ) -> Result<Vec<LocationMovement>> {
-        let mut builder = QueryBuilder::<Postgres>::new("SELECT m.* FROM inventory_movements m");
-
-        if filter.warehouse_id.is_some() {
-            builder.push(
-                " LEFT JOIN locations l_from ON m.from_location_id = l_from.id
-                  LEFT JOIN locations l_to ON m.to_location_id = l_to.id",
-            );
-        }
-
-        builder.push(" WHERE 1=1");
-
-        if let Some(warehouse_id) = filter.warehouse_id {
-            builder.push(" AND (l_from.warehouse_id = ").push_bind(warehouse_id);
-            builder.push(" OR l_to.warehouse_id = ").push_bind(warehouse_id);
-            builder.push(")");
-        }
-        if let Some(location_id) = filter.location_id {
-            builder.push(" AND (m.from_location_id = ").push_bind(location_id);
-            builder.push(" OR m.to_location_id = ").push_bind(location_id);
-            builder.push(")");
-        }
-        if let Some(sku) = filter.sku {
-            builder.push(" AND m.sku = ").push_bind(sku);
-        }
-        if let Some(lot_id) = filter.lot_id {
-            builder.push(" AND m.lot_id = ").push_bind(lot_id);
-        }
-        if let Some(movement_type) = filter.movement_type {
-            builder.push(" AND m.movement_type = ").push_bind(movement_type.to_string());
-        }
-        if let Some(from_date) = filter.from_date {
-            builder.push(" AND m.created_at >= ").push_bind(from_date);
-        }
-        if let Some(to_date) = filter.to_date {
-            builder.push(" AND m.created_at <= ").push_bind(to_date);
-        }
+        let mut builder = movement_query("m.*", &filter);
 
         builder.push(" ORDER BY m.created_at DESC");
 
@@ -1366,27 +1373,7 @@ impl PgWarehouseRepository {
     }
 
     pub async fn count_movements_async(&self, filter: MovementFilter) -> Result<u64> {
-        let mut builder =
-            QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM inventory_movements m");
-
-        if filter.warehouse_id.is_some() {
-            builder.push(
-                " LEFT JOIN locations l_from ON m.from_location_id = l_from.id
-                  LEFT JOIN locations l_to ON m.to_location_id = l_to.id",
-            );
-        }
-
-        builder.push(" WHERE 1=1");
-
-        if let Some(warehouse_id) = filter.warehouse_id {
-            builder.push(" AND (l_from.warehouse_id = ").push_bind(warehouse_id);
-            builder.push(" OR l_to.warehouse_id = ").push_bind(warehouse_id);
-            builder.push(")");
-        }
-
-        if let Some(movement_type) = filter.movement_type {
-            builder.push(" AND m.movement_type = ").push_bind(movement_type.to_string());
-        }
+        let mut builder = movement_query("COUNT(*)", &filter);
 
         let row =
             builder.build_query_as::<(i64,)>().fetch_one(&self.pool).await.map_err(map_db_error)?;

@@ -7572,6 +7572,10 @@ export interface CreateWorkOrderInput {
   quantityToBuild?: number
   /** Anything other than a recognised priority uses the engine default (`normal`). */
   priority?: WorkOrderPriority
+  /** Planned start, as an RFC 3339 timestamp. */
+  scheduledStart?: string
+  /** Planned end, as an RFC 3339 timestamp. */
+  scheduledEnd?: string
   notes?: string
 }
 export interface WorkOrderOutput {
@@ -7586,6 +7590,10 @@ export interface WorkOrderOutput {
   priority: WorkOrderPriority
   quantityToBuild: number
   quantityCompleted: number
+  /** Planned start, as an RFC 3339 timestamp. */
+  scheduledStart?: string
+  /** Planned end, as an RFC 3339 timestamp. */
+  scheduledEnd?: string
   version: number
   createdAt: string
   updatedAt: string

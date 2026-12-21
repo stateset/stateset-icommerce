@@ -843,16 +843,18 @@ impl CreditRepository for SqliteCreditRepository {
             sql.push_str(" AND status = ?");
             params.push(Box::new(status.to_string()));
         }
+        if let Some(ref risk_rating) = filter.risk_rating {
+            sql.push_str(" AND risk_rating = ?");
+            params.push(Box::new(risk_rating.to_string()));
+        }
 
-        sql.push_str(" ORDER BY created_at DESC");
+        sql.push_str(" ORDER BY created_at DESC, id");
 
-        // NB: when filtering `over_limit`, the SQL `LIMIT` is intentionally
+        // NB: when filtering `over_limit`, the SQL page is intentionally
         // omitted here and re-applied in Rust *after* the exact comparison, so
-        // the row cap counts only matching accounts.
-        if filter.over_limit != Some(true)
-            && let Some(limit) = filter.limit
-        {
-            sql.push_str(&format!(" LIMIT {limit}"));
+        // the page counts only matching accounts.
+        if filter.over_limit != Some(true) {
+            crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
         }
 
         let param_refs: Vec<&dyn rusqlite::ToSql> =
@@ -874,9 +876,7 @@ impl CreditRepository for SqliteCreditRepository {
         // the `Decimal` comparison is exact.
         if filter.over_limit == Some(true) {
             accounts.retain(|acc| acc.current_balance > acc.credit_limit);
-            if let Some(limit) = filter.limit {
-                accounts.truncate(limit as usize);
-            }
+            accounts = crate::sqlite::page_of(accounts, filter.limit, filter.offset);
         }
 
         Ok(accounts)
@@ -1451,11 +1451,19 @@ impl CreditRepository for SqliteCreditRepository {
             params.push(Box::new(status.to_string()));
         }
 
-        sql.push_str(" ORDER BY submitted_at DESC");
-
-        if let Some(limit) = filter.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
+        // `submitted_at` is written with `to_rfc3339()` in UTC, so comparing
+        // the strings compares the instants.
+        if let Some(from_date) = filter.from_date {
+            sql.push_str(" AND submitted_at >= ?");
+            params.push(Box::new(from_date.to_rfc3339()));
         }
+        if let Some(to_date) = filter.to_date {
+            sql.push_str(" AND submitted_at <= ?");
+            params.push(Box::new(to_date.to_rfc3339()));
+        }
+
+        sql.push_str(" ORDER BY submitted_at DESC, id");
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let param_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();
@@ -1715,11 +1723,17 @@ impl CreditRepository for SqliteCreditRepository {
             params.push(Box::new(tx_type.to_string()));
         }
 
-        sql.push_str(" ORDER BY created_at DESC");
-
-        if let Some(limit) = filter.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
+        if let Some(from_date) = filter.from_date {
+            sql.push_str(" AND created_at >= ?");
+            params.push(Box::new(from_date.to_rfc3339()));
         }
+        if let Some(to_date) = filter.to_date {
+            sql.push_str(" AND created_at <= ?");
+            params.push(Box::new(to_date.to_rfc3339()));
+        }
+
+        sql.push_str(" ORDER BY created_at DESC, id");
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let param_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();

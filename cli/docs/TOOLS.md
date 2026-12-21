@@ -278,12 +278,12 @@ Tier: **core**
 | `get_sales_summary` | core | read | Get sales summary for a time period. Returns total revenue, order count, average order value, items sold, and unique customers. |
 | `get_revenue_by_period` | core | read | Get revenue broken down by day, week, or month for a selected period. |
 | `get_top_products` | core | read | Get top selling products by revenue or units sold. |
-| `get_product_performance` | core | read | Get product performance metrics for a time period, optionally filtered by SKU. |
+| `get_product_performance` | core | read | Get units sold and revenue for the top-selling products in a time period. |
 | `get_customer_metrics` | core | read | Get customer metrics including total customers, new customers, returning customers, and average lifetime value. |
 | `get_top_customers` | core | read | Get top customers by total spend. |
 | `get_inventory_health` | core | read | Get inventory health summary showing total SKUs, in-stock, low stock, and out of stock counts. |
 | `get_low_stock_items` | core | read | Get items that are low in stock or approaching reorder point. |
-| `get_inventory_movement` | core | read | Get inventory movement history and net change over a selected period. |
+| `get_inventory_movement` | core | read | Get units sold, received, returned and adjusted per SKU over a period, for the 50 SKUs with the largest net change. |
 | `get_demand_forecast` | core | read | Get demand forecast for inventory items based on historical sales. Predicts future demand and days until stockout. |
 | `get_revenue_forecast` | core | read | Get revenue forecast based on historical trends. |
 | `get_order_status_breakdown` | core | read | Get breakdown of orders by status. |
@@ -736,8 +736,8 @@ Tier: **experimental** — IdMapStore needs a database handle the binding does n
 | `export_data` | experimental | read | Export StateSet data to JSON format. Useful for parity testing after imports. |
 | `import_woocommerce_data` | experimental | write | Import data from a WooCommerce store via REST API. Imports customers, products, orders, and inventory in dependency order. |
 | `configure_stripe_webhooks` | experimental | write | Configure Stripe webhook endpoint in the webhook server. Sets up the Stripe v1 signature verification and registers the webhook source. |
-| `configure_checkout_com_webhooks` | experimental | write | Configure Checkout.com webhook endpoint in the webhook server. Sets up Cko-Signature HMAC-SHA256 verification and registers the webhook source. |
-| `configure_adyen_webhooks` | experimental | write | Configure Adyen webhook endpoint in the webhook server. Sets up Adyen canonical HMAC-SHA256 verification and [accepted] notification acknowledgements. |
+| `configure_checkout_com_webhooks` | experimental | write | Register the Checkout.com webhook source (Cko-Signature HMAC-SHA256) on the operator's webhook listener. Needs a listener mounted through --kernel-host-effects; without one the tool refuses, because the standalone stateset-webhooks receiver has no Checkout.com endpoint. |
+| `configure_adyen_webhooks` | experimental | write | Register the Adyen webhook source (canonical HMAC-SHA256, answered with [accepted]) on the operator's webhook listener. Needs a listener mounted through --kernel-host-effects; without one the tool refuses, because the standalone stateset-webhooks receiver has no Adyen endpoint. |
 | `configure_woocommerce_webhooks` | experimental | write | Configure WooCommerce webhook endpoint in the webhook server. Sets up HMAC-SHA256 signature verification. |
 
 ## policies
@@ -1314,7 +1314,7 @@ Tier: **extended**
 | `get_warehouse_sku_available_quantity` | extended | read | Get total available quantity for a SKU in a warehouse. |
 | `count_warehouses` | extended | read | Count warehouses. |
 | `list_warehouse_zones` | extended | read | List storage zones configured for a warehouse. |
-| `list_warehouse_bins` | extended | read | List storage bins with optional warehouse, zone, and pagination filters. |
+| `list_warehouse_bins` | extended | read | List storage bins with optional warehouse, zone, bin type, and active filters, with pagination. |
 | `get_bin_levels` | extended | read | List SKU stock quantities currently stored in a warehouse bin. |
 | `get_bin_levels_for_sku` | extended | read | List bin-level stock quantities for a SKU across a warehouse. |
 | `get_warehouse_sku_inventory` | extended | read | List location-by-location inventory breakdown for a SKU in a warehouse. |
@@ -1368,11 +1368,11 @@ Tier: **extended**
 | `check_order_ready_to_pack` | extended | read | Check whether an order is ready to pack. |
 | `check_order_ready_to_ship` | extended | read | Check whether an order is ready to ship. |
 | `count_fulfillment_waves` | extended | read | Count fulfillment waves. |
-| `list_pack_tasks` | extended | read | List fulfillment pack tasks with optional warehouse, order, and status filters. |
+| `list_pack_tasks` | extended | read | List fulfillment pack tasks with optional order, status, and assignee filters. |
 | `get_pack_task` | extended | read | Get details of a single fulfillment pack task by ID. |
 | `list_pack_cartons` | extended | read | List packed cartons belonging to a fulfillment pack task. |
 | `list_carton_items` | extended | read | List items packed inside a specific carton. |
-| `list_ship_tasks` | extended | read | List fulfillment ship tasks with optional warehouse, order, and status filters. |
+| `list_ship_tasks` | extended | read | List fulfillment ship tasks with optional order, status, and carrier filters. |
 | `get_ship_task` | extended | read | Get details of a single fulfillment ship task by ID. |
 
 ## accounts-payable
@@ -1538,7 +1538,7 @@ Tier: **extended**
 | `reopen_gl_period` | extended | admin | Reopen an accounting period. |
 | `reclose_gl_period` | extended | admin | Reclose an accounting period. |
 | `get_gl_account_hierarchy` | extended | read | Get the hierarchical chart of accounts tree ordered by account number. |
-| `get_gl_account_transactions` | extended | read | List posted journal entry lines for a general ledger account. |
+| `get_gl_account_transactions` | extended | read | List the journal entry lines of a general ledger account, newest entry first. Lines of every entry status are returned unless `status` is given; account balances count posted and reversed entries. |
 
 ## agent-receipt
 

@@ -96,16 +96,14 @@ export const analyticsTools = [
   },
   {
     name: 'get_product_performance',
-    description: 'Get product performance metrics for a time period, optionally filtered by SKU.',
+    description: 'Get units sold and revenue for the top-selling products in a time period.',
     inputSchema: {
       period: periodEnum.default('last30days').describe('Time period'),
-      sku: z.string().optional().describe('Optional SKU filter'),
     },
     permission: 'read',
     handler: async ({ commerce, params }) => {
       const products = await commerce.analytics.productPerformance({
         period: params.period,
-        sku: params.sku,
       });
       return {
         success: true,
@@ -218,16 +216,15 @@ export const analyticsTools = [
   },
   {
     name: 'get_inventory_movement',
-    description: 'Get inventory movement history and net change over a selected period.',
+    description:
+      'Get units sold, received, returned and adjusted per SKU over a period, for the 50 SKUs with the largest net change.',
     inputSchema: {
       period: periodEnum.default('last30days').describe('Time period'),
-      sku: z.string().optional().describe('Optional SKU filter'),
     },
     permission: 'read',
     handler: async ({ commerce, params }) => {
       const movements = await commerce.analytics.inventoryMovement({
         period: params.period,
-        sku: params.sku,
       });
       return {
         success: true,

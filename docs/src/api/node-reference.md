@@ -11948,6 +11948,8 @@ Exact-money refund input for agent and financial integrations.
 | `bomId?` | `string` |  |
 | `quantityToBuild?` | `number` |  |
 | `priority?` | `WorkOrderPriority` | Anything other than a recognised priority uses the engine default (`normal`). Types: [`WorkOrderPriority`](#workorderpriority) |
+| `scheduledStart?` | `string` | Planned start, as an RFC 3339 timestamp. |
+| `scheduledEnd?` | `string` | Planned end, as an RFC 3339 timestamp. |
 | `notes?` | `string` |  |
 
 ### CreateWorkOrderTaskInput
@@ -19794,6 +19796,8 @@ Filter for `workOrders.list()`
 | `priority` | `WorkOrderPriority` | Types: [`WorkOrderPriority`](#workorderpriority) |
 | `quantityToBuild` | `number` |  |
 | `quantityCompleted` | `number` |  |
+| `scheduledStart?` | `string` | Planned start, as an RFC 3339 timestamp. |
+| `scheduledEnd?` | `string` | Planned end, as an RFC 3339 timestamp. |
 | `version` | `number` |  |
 | `createdAt` | `string` |  |
 | `updatedAt` | `string` |  |

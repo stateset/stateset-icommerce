@@ -278,6 +278,37 @@ pub struct PgCartRepository {
     pool: PgPool,
 }
 
+/// Append the predicates of a [`CartFilter`]. `list_async` and `count_async`
+/// both build their query from this, so a filtered count always describes the
+/// filtered list.
+fn push_cart_filters(query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>, filter: &CartFilter) {
+    if let Some(customer_id) = filter.customer_id {
+        query.push(" AND customer_id = ").push_bind(customer_id);
+    }
+    if let Some(email) = &filter.customer_email {
+        query.push(" AND customer_email = ").push_bind(email.clone());
+    }
+    if let Some(status) = &filter.status {
+        query.push(" AND status = ").push_bind(status.to_string());
+    }
+    if let Some(has_items) = filter.has_items {
+        if has_items {
+            query.push(" AND id IN (SELECT DISTINCT cart_id FROM cart_items)");
+        } else {
+            query.push(" AND id NOT IN (SELECT DISTINCT cart_id FROM cart_items)");
+        }
+    }
+    if filter.is_abandoned == Some(true) {
+        query.push(" AND status = 'abandoned'");
+    }
+    if let Some(from) = filter.created_after {
+        query.push(" AND created_at >= ").push_bind(from);
+    }
+    if let Some(to) = filter.created_before {
+        query.push(" AND created_at <= ").push_bind(to);
+    }
+}
+
 impl PgCartRepository {
     pub(super) async fn update_tx(
         &self,
@@ -1523,72 +1554,17 @@ impl PgCartRepository {
     }
 
     pub async fn list_async(&self, filter: CartFilter) -> Result<Vec<Cart>> {
-        let mut sql = "SELECT * FROM carts WHERE 1=1".to_string();
-        let mut param_count = 0;
-
-        if filter.customer_id.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND customer_id = ${}", param_count));
-        }
-        if filter.customer_email.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND customer_email = ${}", param_count));
-        }
-        if filter.status.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND status = ${}", param_count));
-        }
-        if let Some(has_items) = filter.has_items {
-            if has_items {
-                sql.push_str(" AND id IN (SELECT DISTINCT cart_id FROM cart_items)");
-            } else {
-                sql.push_str(" AND id NOT IN (SELECT DISTINCT cart_id FROM cart_items)");
-            }
-        }
-        if let Some(true) = filter.is_abandoned {
-            sql.push_str(" AND status = 'abandoned'");
-        }
-        if filter.created_after.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND created_at >= ${}", param_count));
-        }
-        if filter.created_before.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND created_at <= ${}", param_count));
-        }
-
-        sql.push_str(" ORDER BY created_at DESC");
-
-        param_count += 1;
-        sql.push_str(&format!(" LIMIT ${}", param_count));
-        if filter.offset.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" OFFSET ${}", param_count));
-        }
-
-        let mut query = sqlx::query_as::<_, CartRow>(&sql);
-
-        if let Some(customer_id) = filter.customer_id {
-            query = query.bind(customer_id);
-        }
-        if let Some(email) = filter.customer_email {
-            query = query.bind(email);
-        }
-        if let Some(status) = filter.status {
-            query = query.bind(status.to_string());
-        }
-        if let Some(from) = filter.created_after {
-            query = query.bind(from);
-        }
-        if let Some(to) = filter.created_before {
-            query = query.bind(to);
-        }
-        query = query.bind(super::effective_limit(filter.limit));
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT * FROM carts WHERE 1=1");
+        push_cart_filters(&mut query, &filter);
+        query
+            .push(" ORDER BY created_at DESC LIMIT ")
+            .push_bind(super::effective_limit(filter.limit));
         if let Some(offset) = filter.offset {
-            query = query.bind(offset as i64);
+            query.push(" OFFSET ").push_bind(i64::from(offset));
         }
 
-        let rows: Vec<CartRow> = query.fetch_all(&self.pool).await.map_err(map_db_error)?;
+        let rows: Vec<CartRow> =
+            query.build_query_as().fetch_all(&self.pool).await.map_err(map_db_error)?;
 
         let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
         let mut items_by_id = self.get_cart_items_batch_async(&ids).await?;
@@ -2444,29 +2420,11 @@ impl PgCartRepository {
     }
 
     pub async fn count_async(&self, filter: CartFilter) -> Result<u64> {
-        let mut sql = "SELECT COUNT(*) FROM carts WHERE 1=1".to_string();
-        let mut param_count = 0;
-
-        if filter.customer_id.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND customer_id = ${}", param_count));
-        }
-        if filter.status.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND status = ${}", param_count));
-        }
-
-        let mut query = sqlx::query_scalar::<_, i64>(&sql);
-
-        if let Some(customer_id) = filter.customer_id {
-            query = query.bind(customer_id);
-        }
-        if let Some(status) = filter.status {
-            query = query.bind(status.to_string());
-        }
-
-        let count = query.fetch_one(&self.pool).await.map_err(map_db_error)?;
-
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM carts WHERE 1=1");
+        push_cart_filters(&mut query, &filter);
+        let count: i64 =
+            query.build_query_scalar().fetch_one(&self.pool).await.map_err(map_db_error)?;
         Ok(count as u64)
     }
 
