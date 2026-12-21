@@ -44,6 +44,10 @@ This project follows Keep a Changelog and Semantic Versioning.
   function that takes a core `*Filter` must read each of its fields, and each
   paging field wherever it pages. It found the filters listed under Fixed below
   and fails when a new filter field is added without a predicate.
+- **A gate for narrow Postgres money columns**
+  (`crates/stateset-db/tests/postgres_money_columns_gate.rs`): reads the
+  migrated schema and fails on a numeric column narrower than
+  `NUMERIC(19, _)` unless it is listed with what it measures.
 - **A gate for tool parameters the engine never receives**
   (`cli/scripts/tool-params-audit.mjs`,
   `cli/test/integration/tool-params-reach-engine.test.js`): calls each MCP tool
@@ -93,6 +97,21 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Fixed
 
+- **Postgres keeps order, purchase order, shipment, supplier and warranty claim
+  amounts as written**
+  (`crates/stateset-db/src/postgres/migrations/137_document_exact_money.sql`):
+  17 columns were `DECIMAL(12, 2)`, so an amount in a three-decimal currency
+  lost its last digit without an error (tax of 1.235 KWD was stored as 1.24
+  beside a total that kept 1.235) and an amount of 10^10 or more was refused.
+  SQLite stored the same amounts exactly. The columns are now `NUMERIC` with no
+  limit. Amounts already stored are not changed.
+- **Postgres accepts ordinary amounts in high-denomination currencies**
+  (`crates/stateset-db/src/postgres/migrations/138_money_precision.sql`): 73
+  money columns in 32 tables were `NUMERIC(12, 4)` or `NUMERIC(14, 4)` and
+  refused 100,000,000 and above, so a supplier bill, gift card, subscription
+  price or stock receipt of 150,000,000 rupiah or dong failed with
+  `numeric field overflow` and succeeded on SQLite. They are now
+  `NUMERIC(28, 4)`. Rounding to four decimals is unchanged.
 - **List filters the engine ignored now apply** (`crates/stateset-db/src/sqlite/`,
   `crates/stateset-db/src/postgres/`): a filter field that a backend never read
   returned the unfiltered list. SQLite ignored 92 fields in 28 list and count

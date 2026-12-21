@@ -42,10 +42,29 @@ rather than a convention:
   where float approximation is documented and immaterial) live in an
   explicit allowlist. The lint is verified to catch injected violations.
 
-## PostgreSQL: native DECIMAL
+## PostgreSQL: native NUMERIC
 
-The PostgreSQL backend stores money as `DECIMAL(12,2)` and may aggregate in
-SQL, since Postgres numerics are exact. One decode rule applies: `numeric`
+The PostgreSQL backend stores money in `NUMERIC` columns and may aggregate in
+SQL, since Postgres numerics are exact. A `NUMERIC(p, s)` column rounds a
+value to `s` decimals without an error and refuses one of `10^(p - s)` or
+more, so the type decides what a store can hold:
+
+- Most money columns are `NUMERIC` with no limit. They keep each amount at the
+  scale it was written with, as SQLite's text columns do.
+- The rest keep a fixed scale with room for any amount: `NUMERIC(28, 4)` and
+  `NUMERIC(19, 4)` (payables, receivables, costing, subscriptions, tax, gift
+  cards, order lines), `NUMERIC(20, 6)` (fixed assets, revenue recognition)
+  and `NUMERIC(38, 18)` (agent quotes). A value with more decimals than the
+  scale is rounded to it.
+- Invoice amounts are `NUMERIC(12, 2)`. Both backends round invoice money to
+  cents, SQLite in code and PostgreSQL through the column, and an invoice of
+  10^10 or more is refused on PostgreSQL.
+
+`crates/stateset-db/tests/postgres_money_columns_gate.rs` reads the migrated
+schema and fails on a new numeric column narrower than `NUMERIC(19, _)`
+unless it is listed there with what it measures.
+
+One decode rule applies: `numeric`
 values must be read as `Decimal` (or explicitly cast, e.g.
 `::double precision` for the analytics averages) — sqlx refuses implicit
 `numeric` → `f64` decodes, which is a feature.
