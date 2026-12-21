@@ -1367,6 +1367,46 @@ impl SqliteCartRepository {
     }
 }
 
+/// Append the predicates of a [`CartFilter`]. `list` and `count` both build
+/// their query from this, so a filtered count always describes the filtered
+/// list.
+fn push_cart_filters(
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    filter: &CartFilter,
+) {
+    if let Some(customer_id) = &filter.customer_id {
+        sql.push_str(" AND customer_id = ?");
+        params.push(Box::new(customer_id.to_string()));
+    }
+    if let Some(email) = &filter.customer_email {
+        sql.push_str(" AND customer_email = ?");
+        params.push(Box::new(email.clone()));
+    }
+    if let Some(status) = &filter.status {
+        sql.push_str(" AND status = ?");
+        params.push(Box::new(status.to_string()));
+    }
+    if let Some(has_items) = filter.has_items {
+        if has_items {
+            sql.push_str(" AND id IN (SELECT DISTINCT cart_id FROM cart_items)");
+        } else {
+            sql.push_str(" AND id NOT IN (SELECT DISTINCT cart_id FROM cart_items)");
+        }
+    }
+    if filter.is_abandoned == Some(true) {
+        sql.push_str(" AND status = 'abandoned'");
+    }
+    if let Some(from) = &filter.created_after {
+        sql.push_str(" AND created_at >= ?");
+        params.push(Box::new(from.to_rfc3339()));
+    }
+    if let Some(to) = &filter.created_before {
+        sql.push_str(" AND created_at <= ?");
+        params.push(Box::new(to.to_rfc3339()));
+    }
+}
+
 impl CartRepository for SqliteCartRepository {
     fn create(&self, input: CreateCart) -> Result<Cart> {
         let mut conn = self.conn()?;
@@ -1430,37 +1470,7 @@ impl CartRepository for SqliteCartRepository {
         let conn = self.conn()?;
         let mut sql = "SELECT * FROM carts WHERE 1=1".to_string();
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
-
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(email) = &filter.customer_email {
-            sql.push_str(" AND customer_email = ?");
-            params.push(Box::new(email.clone()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params.push(Box::new(status.to_string()));
-        }
-        if let Some(has_items) = &filter.has_items {
-            if *has_items {
-                sql.push_str(" AND id IN (SELECT DISTINCT cart_id FROM cart_items)");
-            } else {
-                sql.push_str(" AND id NOT IN (SELECT DISTINCT cart_id FROM cart_items)");
-            }
-        }
-        if let Some(true) = &filter.is_abandoned {
-            sql.push_str(" AND status = 'abandoned'");
-        }
-        if let Some(from) = &filter.created_after {
-            sql.push_str(" AND created_at >= ?");
-            params.push(Box::new(from.to_rfc3339()));
-        }
-        if let Some(to) = &filter.created_before {
-            sql.push_str(" AND created_at <= ?");
-            params.push(Box::new(to.to_rfc3339()));
-        }
+        push_cart_filters(&mut sql, &mut params, &filter);
 
         sql.push_str(" ORDER BY created_at DESC");
 
@@ -2002,15 +2012,7 @@ impl CartRepository for SqliteCartRepository {
         let conn = self.conn()?;
         let mut sql = "SELECT COUNT(*) FROM carts WHERE 1=1".to_string();
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
-
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params.push(Box::new(status.to_string()));
-        }
+        push_cart_filters(&mut sql, &mut params, &filter);
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();

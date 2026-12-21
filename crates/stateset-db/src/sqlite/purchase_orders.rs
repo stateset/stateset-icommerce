@@ -1469,13 +1469,26 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
     fn count_suppliers(&self, filter: SupplierFilter) -> Result<u64> {
         let conn = self.conn()?;
 
+        // The same predicates as `list_suppliers`, so the count describes the list.
         let mut sql = "SELECT COUNT(*) FROM suppliers WHERE 1=1".to_string();
+        let mut bindings: Vec<String> = Vec::new();
 
+        if let Some(name) = filter.name.as_ref() {
+            sql.push_str(" AND LOWER(name) LIKE LOWER(?)");
+            bindings.push(format!("%{name}%"));
+        }
+        if let Some(country) = filter.country.as_ref() {
+            sql.push_str(" AND country = ?");
+            bindings.push(country.clone());
+        }
         if filter.active_only.unwrap_or(false) {
             sql.push_str(" AND is_active = 1");
         }
 
-        let count: i64 = conn.query_row(&sql, [], |row| row.get(0)).map_err(map_db_error)?;
+        let bind_refs: Vec<&dyn rusqlite::ToSql> =
+            bindings.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let count: i64 =
+            conn.query_row(&sql, bind_refs.as_slice(), |row| row.get(0)).map_err(map_db_error)?;
         Ok(count as u64)
     }
 

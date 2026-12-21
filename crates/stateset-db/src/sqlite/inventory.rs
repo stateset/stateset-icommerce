@@ -1710,6 +1710,59 @@ impl SqliteInventoryRepository {
     }
 }
 
+/// Ids of the items with a balance below its reorder threshold
+/// (`reorder_point + safety_stock`, as `InventoryBalance::reorder_threshold`),
+/// at `location_id` when given and at any location otherwise. Balances with
+/// no reorder point never qualify.
+///
+/// The quantities are TEXT decimals, so they are compared as exact parsed
+/// `Decimal`s here; `CAST(... AS REAL)` in SQL misclassifies balances right at
+/// the boundary.
+fn items_below_reorder(
+    conn: &rusqlite::Connection,
+    location_id: Option<i32>,
+) -> Result<std::collections::HashSet<i64>> {
+    let mut sql = "SELECT item_id, quantity_available, reorder_point, safety_stock
+                   FROM inventory_balances WHERE reorder_point IS NOT NULL"
+        .to_string();
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
+    if let Some(location_id) = location_id {
+        sql.push_str(" AND location_id = ?");
+        params.push(Box::new(location_id));
+    }
+    let params_refs: Vec<&dyn rusqlite::ToSql> =
+        params.iter().map(std::convert::AsRef::as_ref).collect();
+    let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
+    let rows = stmt
+        .query_map(params_refs.as_slice(), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(map_db_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(map_db_error)?;
+
+    let mut below = std::collections::HashSet::new();
+    for (item_id, available, reorder_point, safety_stock) in rows {
+        let available =
+            parse_decimal_strict(&available, "inventory_balance", "quantity_available")?;
+        let reorder_point =
+            parse_decimal_strict(&reorder_point, "inventory_balance", "reorder_point")?;
+        let safety_stock = safety_stock
+            .map(|v| parse_decimal_strict(&v, "inventory_balance", "safety_stock"))
+            .transpose()?
+            .unwrap_or(Decimal::ZERO);
+        if available < reorder_point + safety_stock {
+            below.insert(item_id);
+        }
+    }
+    Ok(below)
+}
+
 impl InventoryRepository for SqliteInventoryRepository {
     fn create_item(&self, input: CreateInventoryItem) -> Result<InventoryItem> {
         // Validate SKU format
@@ -2146,10 +2199,25 @@ impl InventoryRepository for SqliteInventoryRepository {
             sql.push_str(" AND is_active = ?");
             params.push(Box::new(i32::from(*is_active)));
         }
+        // An item is "at" a location when it has a balance row there.
+        if let Some(location_id) = filter.location_id {
+            sql.push_str(
+                " AND id IN (SELECT item_id FROM inventory_balances WHERE location_id = ?)",
+            );
+            params.push(Box::new(location_id));
+        }
 
         sql.push_str(" ORDER BY sku");
 
-        crate::sqlite::append_limit_offset(&mut sql, filter.limit, filter.offset);
+        // The reorder comparison needs exact decimals, so it runs on parsed
+        // rows and the page is cut after it.
+        let below_reorder = match filter.below_reorder_point {
+            Some(wanted) => Some((wanted, items_below_reorder(&conn, filter.location_id)?)),
+            None => None,
+        };
+        if below_reorder.is_none() {
+            crate::sqlite::append_limit_offset(&mut sql, filter.limit, filter.offset);
+        }
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();
@@ -2180,7 +2248,13 @@ impl InventoryRepository for SqliteInventoryRepository {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(map_db_error)?;
 
-        Ok(items)
+        let Some((wanted, below)) = below_reorder else {
+            return Ok(items);
+        };
+        let matching: Vec<InventoryItem> =
+            items.into_iter().filter(|item| below.contains(&item.id) == wanted).collect();
+        let limit = crate::sqlite::effective_limit(filter.limit);
+        Ok(crate::sqlite::page_of(matching, Some(limit), filter.offset))
     }
 
     fn get_reorder_needed(&self) -> Result<Vec<StockLevel>> {

@@ -125,6 +125,12 @@ const ALLOWLIST: &[(&str, &str)] = &[
     ("sqlite/bins.rs", "warehouse_bins{clauses}"),
     ("sqlite/kernel_executor.rs", "clauses.join(\" AND \")"),
     ("sqlite/kernel_executor.rs", "FROM kernel_economic_budgets"),
+    // `predicates`: the output of the private `push_*_filters` builder that
+    // `list` uses too. It appends fixed `" AND column <op> ?"` literals and
+    // binds every value; `count` splices it after a fixed SELECT head.
+    ("sqlite/invoices.rs", "FROM invoices WHERE 1=1{predicates}"),
+    ("sqlite/payments.rs", "FROM payments WHERE 1=1{predicates}"),
+    ("sqlite/warehouse.rs", "FROM locations WHERE 1=1{predicates}"),
     // -- {table} from in-crate literals / fixed arrays / const-fn maps --
     ("sqlite/carts.rs", "FROM {table} WHERE id = ?"),
     ("sqlite/fulfillment.rs", "FROM {table} WHERE id = ?1"),
@@ -139,6 +145,9 @@ const ALLOWLIST: &[(&str, &str)] = &[
     // `column: &'static str` (type-enforced literal) + const status lists.
     ("sqlite/x402_payment_intents.rs", "WHERE {column} = ?"),
     ("postgres/x402_payment_intents.rs", "WHERE {column} = $1"),
+    // `select: &'static str`: `"m.*"` for the list, `"COUNT(*)"` for the count.
+    ("sqlite/warehouse.rs", "SELECT {select} FROM inventory_movements m"),
+    ("postgres/warehouse.rs", "SELECT {select} FROM inventory_movements m"),
     // `guard_sql`/`column`/`timestamp_column`: private guarded-transition
     // helpers, literal/const-derived args only.
     ("sqlite/invoices.rs", "AND {guard_sql}"),
@@ -184,7 +193,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
     ("sqlite/vendor_returns.rs", "IN ({placeholders})"),
     ("sqlite/work_orders.rs", "IN ({placeholders})"),
     ("postgres/purgatory.rs", "UPDATE purgatory_line_items SET {}"),
-    ("postgres/backorder.rs", "LIMIT {}"),
     ("postgres/promotions.rs", "LIMIT {}"),
     ("postgres/quality.rs", "LIMIT {}"),
     ("postgres/reviews.rs", "LIMIT {}"),

@@ -176,6 +176,54 @@ pub struct PgInvoiceRepository {
     pool: PgPool,
 }
 
+/// Append the predicates of an [`InvoiceFilter`]. `list_async` and
+/// `count_async` both build their query from this, so a filtered count always
+/// describes the filtered list.
+fn push_invoice_filters(
+    query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    filter: &InvoiceFilter,
+) {
+    if let Some(customer_id) = filter.customer_id {
+        query.push(" AND customer_id = ").push_bind(customer_id);
+    }
+    if let Some(order_id) = filter.order_id {
+        query.push(" AND order_id = ").push_bind(order_id);
+    }
+    if let Some(status) = &filter.status {
+        query.push(" AND status = ").push_bind(status.to_string());
+    }
+    if let Some(invoice_type) = &filter.invoice_type {
+        query.push(" AND invoice_type = ").push_bind(invoice_type.to_string());
+    }
+    if filter.overdue_only.unwrap_or(false) {
+        query.push(" AND due_date < NOW() AND status NOT IN ('paid', 'voided')");
+    }
+    if let Some(from_date) = filter.from_date {
+        query.push(" AND invoice_date >= ").push_bind(from_date);
+    }
+    if let Some(to_date) = filter.to_date {
+        query.push(" AND invoice_date <= ").push_bind(to_date);
+    }
+    if let Some(due_from) = filter.due_from {
+        query.push(" AND due_date >= ").push_bind(due_from);
+    }
+    if let Some(due_to) = filter.due_to {
+        query.push(" AND due_date <= ").push_bind(due_to);
+    }
+    if let Some(min_total) = filter.min_total {
+        query.push(" AND total >= ").push_bind(min_total);
+    }
+    if let Some(max_total) = filter.max_total {
+        query.push(" AND total <= ").push_bind(max_total);
+    }
+    if let Some(min_balance) = filter.min_balance {
+        query.push(" AND balance_due >= ").push_bind(min_balance);
+    }
+    if let Some(invoice_number) = &filter.invoice_number {
+        query.push(" AND invoice_number ILIKE ").push_bind(format!("%{invoice_number}%"));
+    }
+}
+
 impl PgInvoiceRepository {
     async fn require_draft_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -668,114 +716,18 @@ impl PgInvoiceRepository {
     }
 
     pub async fn list_async(&self, filter: InvoiceFilter) -> Result<Vec<Invoice>> {
-        let mut sql = "SELECT * FROM invoices WHERE 1=1".to_string();
-        let mut param_count = 0;
-
-        if filter.customer_id.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND customer_id = ${}", param_count));
-        }
-        if filter.order_id.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND order_id = ${}", param_count));
-        }
-        if filter.status.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND status = ${}", param_count));
-        }
-        if filter.invoice_type.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND invoice_type = ${}", param_count));
-        }
-        if filter.overdue_only.unwrap_or(false) {
-            sql.push_str(" AND due_date < NOW() AND status NOT IN ('paid', 'voided')");
-        }
-        if filter.from_date.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND invoice_date >= ${}", param_count));
-        }
-        if filter.to_date.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND invoice_date <= ${}", param_count));
-        }
-        if filter.due_from.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND due_date >= ${}", param_count));
-        }
-        if filter.due_to.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND due_date <= ${}", param_count));
-        }
-        if filter.min_total.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND total >= ${}", param_count));
-        }
-        if filter.max_total.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND total <= ${}", param_count));
-        }
-        if filter.min_balance.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND balance_due >= ${}", param_count));
-        }
-        if filter.invoice_number.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND invoice_number ILIKE ${}", param_count));
-        }
-
-        sql.push_str(" ORDER BY invoice_date DESC");
-
-        param_count += 1;
-        sql.push_str(&format!(" LIMIT ${}", param_count));
-        if filter.offset.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" OFFSET ${}", param_count));
-        }
-
-        let mut query = sqlx::query_as::<_, InvoiceRow>(&sql);
-
-        if let Some(customer_id) = filter.customer_id {
-            query = query.bind(customer_id);
-        }
-        if let Some(order_id) = filter.order_id {
-            query = query.bind(order_id);
-        }
-        if let Some(status) = filter.status {
-            query = query.bind(status.to_string());
-        }
-        if let Some(invoice_type) = filter.invoice_type {
-            query = query.bind(invoice_type.to_string());
-        }
-        if let Some(from_date) = filter.from_date {
-            query = query.bind(from_date);
-        }
-        if let Some(to_date) = filter.to_date {
-            query = query.bind(to_date);
-        }
-        if let Some(due_from) = filter.due_from {
-            query = query.bind(due_from);
-        }
-        if let Some(due_to) = filter.due_to {
-            query = query.bind(due_to);
-        }
-        if let Some(min_total) = filter.min_total {
-            query = query.bind(min_total);
-        }
-        if let Some(max_total) = filter.max_total {
-            query = query.bind(max_total);
-        }
-        if let Some(min_balance) = filter.min_balance {
-            query = query.bind(min_balance);
-        }
-        if let Some(invoice_number) = filter.invoice_number {
-            query = query.bind(format!("%{}%", invoice_number));
-        }
-        query = query.bind(super::effective_limit(filter.limit));
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT * FROM invoices WHERE 1=1");
+        push_invoice_filters(&mut query, &filter);
+        query
+            .push(" ORDER BY invoice_date DESC LIMIT ")
+            .push_bind(super::effective_limit(filter.limit));
         if let Some(offset) = filter.offset {
-            query = query.bind(offset as i64);
+            query.push(" OFFSET ").push_bind(i64::from(offset));
         }
 
-        let rows: Vec<InvoiceRow> = query.fetch_all(&self.pool).await.map_err(map_db_error)?;
+        let rows: Vec<InvoiceRow> =
+            query.build_query_as().fetch_all(&self.pool).await.map_err(map_db_error)?;
 
         let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
         let mut items_by_id = self.get_invoice_items_batch_async(&ids).await?;
@@ -1386,32 +1338,11 @@ impl PgInvoiceRepository {
     }
 
     pub async fn count_async(&self, filter: InvoiceFilter) -> Result<u64> {
-        let mut sql = "SELECT COUNT(*) FROM invoices WHERE 1=1".to_string();
-        let mut param_count = 0;
-
-        if filter.customer_id.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND customer_id = ${}", param_count));
-        }
-        if filter.status.is_some() {
-            param_count += 1;
-            sql.push_str(&format!(" AND status = ${}", param_count));
-        }
-        if filter.overdue_only.unwrap_or(false) {
-            sql.push_str(" AND due_date < NOW() AND status NOT IN ('paid', 'voided')");
-        }
-
-        let mut query = sqlx::query_scalar::<_, i64>(&sql);
-
-        if let Some(customer_id) = filter.customer_id {
-            query = query.bind(customer_id);
-        }
-        if let Some(status) = filter.status {
-            query = query.bind(status.to_string());
-        }
-
-        let count = query.fetch_one(&self.pool).await.map_err(map_db_error)?;
-
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM invoices WHERE 1=1");
+        push_invoice_filters(&mut query, &filter);
+        let count: i64 =
+            query.build_query_scalar().fetch_one(&self.pool).await.map_err(map_db_error)?;
         Ok(count as u64)
     }
 

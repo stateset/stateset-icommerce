@@ -2497,6 +2497,21 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
         );
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(account_id.to_string())];
 
+        // The entry-level filters mean what they mean in `list_journal_entries`.
+        // `filter.account_id` is not read: the account is this method's own
+        // argument.
+        if let Some(period_id) = filter.period_id {
+            sql.push_str(" AND je.period_id = ?");
+            params.push(Box::new(period_id.to_string()));
+        }
+        if let Some(entry_type) = filter.entry_type {
+            sql.push_str(" AND je.entry_type = ?");
+            params.push(Box::new(entry_type.to_string()));
+        }
+        if let Some(source) = filter.source {
+            sql.push_str(" AND je.source = ?");
+            params.push(Box::new(source.to_string()));
+        }
         if let Some(status) = filter.status {
             sql.push_str(" AND je.status = ?");
             params.push(Box::new(status.to_string()));
@@ -2509,12 +2524,25 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
             sql.push_str(" AND je.entry_date <= ?");
             params.push(Box::new(to_date.to_string()));
         }
-
-        sql.push_str(" ORDER BY je.entry_date DESC, l.line_number");
-
-        if let Some(limit) = filter.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
+        if let Some(doc_type) = filter.source_document_type {
+            sql.push_str(" AND je.source_document_type = ?");
+            params.push(Box::new(doc_type));
         }
+        if let Some(doc_id) = filter.source_document_id {
+            sql.push_str(" AND je.source_document_id = ?");
+            params.push(Box::new(doc_id.to_string()));
+        }
+        if let Some(search) = filter.search {
+            sql.push_str(" AND (je.entry_number LIKE ? OR je.description LIKE ?)");
+            let term = format!("%{search}%");
+            params.push(Box::new(term.clone()));
+            params.push(Box::new(term));
+        }
+
+        // Newest entry first, an entry's lines together and in line order, so
+        // a page boundary never falls differently between two calls.
+        sql.push_str(" ORDER BY je.entry_date DESC, je.entry_number DESC, l.line_number, l.id");
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();
