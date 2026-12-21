@@ -37,6 +37,25 @@ This project follows Keep a Changelog and Semantic Versioning.
   held `serde` 1.0.229, which was yanked. They now hold 1.0.228, as the
   workspace lockfile does.
 
+### Added
+
+- **A gate for list filters the engine ignores**
+  (`crates/stateset-db/tests/filter_fields_applied_gate.rs`): every backend
+  function that takes a core `*Filter` must read each of its fields, and each
+  paging field wherever it pages. It found the filters listed under Fixed below
+  and fails when a new filter field is added without a predicate.
+- **A gate for tool parameters the engine never receives**
+  (`cli/scripts/tool-params-audit.mjs`,
+  `cli/test/integration/tool-params-reach-engine.test.js`): calls each MCP tool
+  through the real server with every parameter its schema declares and holds
+  what the handler passes to the native binding against the binding's declared
+  input. The binding drops a key it does not declare without an error. The
+  sweep judges the 706 tools whose synthetic call reaches the binding.
+- **Work order schedules in the Node binding**
+  (`bindings/node/src/domains/work_orders.rs`): `workOrders.create` takes
+  `scheduledStart` and `scheduledEnd` (RFC 3339), and a work order reports
+  both. The engine already stored them.
+
 ### Changed
 
 - **Minimum Rust version is 1.89** (`Cargo.toml`, `.github/workflows/ci.yml`):
@@ -53,8 +72,79 @@ This project follows Keep a Changelog and Semantic Versioning.
   application that uses its own `sqlx` 0.8 beside the SQLite backend must
   declare it with `default-features = false` and without those features, or
   Cargo fails to resolve `libsqlite3-sys`.
+- **Tool parameters that were never applied are gone or renamed**
+  (`cli/src/tools/`): `list_pack_tasks` and `list_ship_tasks` no longer take
+  `warehouseId` (pack and ship tasks have no warehouse) and take `assignedTo`
+  and `carrier`; `list_warehouse_bins` takes the text `zone` a bin records in
+  place of a numeric `zoneId`, plus `binType` and `isActive`;
+  `get_product_performance` and `get_inventory_movement` no longer take `sku`.
+  `create_work_order` takes its schedule as RFC 3339 timestamps.
+- **`get_gl_account_transactions` takes calendar dates**
+  (`cli/src/tools/general-ledger.js`): `fromDate` and `toDate` are `YYYY-MM-DD`,
+  the format the engine reads. The tool also takes `status` and `search`, and
+  says that it returns lines of every entry status unless `status` is given.
+- **The Postgres inventory list no longer hides inactive items**
+  (`crates/stateset-db/src/postgres/inventory.rs`): with `is_active` unset it
+  returns active and inactive items in SKU order, as SQLite does. It used to
+  return active items only, whatever the filter said. Pass `is_active: true`
+  for the old result.
+- **`configure_checkout_com_webhooks` and `configure_adyen_webhooks` refuse
+  without a listener** (`cli/src/tools/import.js`): see Fixed.
 
 ### Fixed
+
+- **List filters the engine ignored now apply** (`crates/stateset-db/src/sqlite/`,
+  `crates/stateset-db/src/postgres/`): a filter field that a backend never read
+  returned the unfiltered list. SQLite ignored 92 fields in 28 list and count
+  operations and Postgres 87 in 22. Among them: payments by method, processor,
+  currency, amount range and date range; lots by work order, purchase order,
+  expiry window and location; warranties expiring within N days and claims by
+  resolution and date; put-aways by warehouse; backorders expected before a
+  date; inventory by location and below reorder point; ledger account
+  transactions by period, entry type, source, source document and search;
+  quality holds by location (Postgres); credit accounts by risk rating,
+  write-offs by reason and collection activities by date (SQLite). For
+  warranties expiring within N days, a negative N matches none and a window
+  that would end after year 9999 matches every warranty still to expire, by
+  one rule for both backends (`crates/stateset-db/src/rules/warranties.rs`).
+- **Counts agree with their lists**: `count` for carts, invoices, lots,
+  payments, warranty claims, stock movements and suppliers dropped predicates
+  that `list` applied, on both backends; inspection and non-conformance counts
+  did on Postgres. A paged client saw a total larger than the rows it could
+  reach. Each pair now builds its predicates in one place.
+- **Later pages are no longer the first page again**: `offset` was ignored by
+  the SQLite lists of waves, pick, pack and ship tasks, credit accounts,
+  applications and transactions, write-offs, backorders and put-aways, and by
+  ledger account transactions and backorders on both backends.
+- **SQLite lot filter `has_quantity` compared text**
+  (`crates/stateset-db/src/sqlite/lots.rs`): `quantity_remaining > 0` on a TEXT
+  column is true for `'0.00'`, so empty lots were listed as having stock.
+- **SQLite collection activities with an offset and no limit**
+  (`crates/stateset-db/src/sqlite/accounts_receivable.rs`) failed with a SQL
+  syntax error.
+- **`create_review` checks the order it is given** (`cli/src/tools/reviews.js`):
+  `orderId` was accepted and dropped, and the review was never marked a
+  verified purchase. The tool now marks it when the order is the customer's and
+  holds the product, and refuses otherwise.
+- **`create_work_order` records its schedule** (`cli/src/tools/manufacturing.js`):
+  `scheduledStart` and `scheduledEnd` were accepted and dropped.
+- **Agent card tools report the card** (`cli/src/tools/agent-cards.js`): the
+  five tools read snake_case fields that the engine does not return, so wallet
+  address, trust level, networks, assets, skills, endpoint and dates were
+  missing from every answer. `register_agent_card` sent skills under a key the
+  binding does not read, so no card had skills and `discover_agents` by skill
+  found nothing. Payment addresses, which the engine has no field for, are kept
+  in the card's metadata.
+- **Checkout.com and Adyen webhook tools no longer report a registration that
+  did not happen** (`cli/src/tools/import.js`): without operator host effects
+  they answered `success: true` and printed a start command with an environment
+  variable that nothing reads; the standalone receiver has no endpoint for
+  either provider. They now refuse and name `--kernel-host-effects`.
+- **Stripe and WooCommerce webhook tools no longer repeat the signing secret**
+  (`cli/src/tools/import.js`): the secret a caller supplied came back inside the
+  start command in the tool result, which a model reads and transcripts keep.
+  The command now names the variable the receiver reads
+  (`STRIPE_WEBHOOK_SECRET`, `WOOCOMMERCE_WEBHOOK_SECRET`).
 
 - **Postgres stores payment and refund amounts exactly**
   (`crates/stateset-db/src/postgres/migrations/136_payment_exact_money.sql`):
