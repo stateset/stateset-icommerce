@@ -55,6 +55,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   `NUMERIC`, as the cart, credit and catalog columns already are. An amount
   reads back at the scale it was written with (`10`, not `10.00`), as it does
   on SQLite.
+- **Outbound provider clients no longer panic when they are built first**
+  (`crates/stateset-embedded/src/outbound_tls.rs`): `StripeProvider`,
+  `SquareProvider`, `EasyPostProvider`, `StripeTaxProvider`, `AvalaraProvider`
+  and `WebhookEmailBackend` built an HTTP client without a TLS provider. The
+  process panicked with "No provider set" unless a `Commerce` with events, a
+  Postgres connection or a sync transport had installed one before. Each client
+  now installs the same provider that webhooks use.
 
 ## [2.7.0] - 2026-12-18
 

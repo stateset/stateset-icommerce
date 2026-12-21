@@ -188,6 +188,8 @@ mod lots;
 mod loyalty;
 pub mod maintenance;
 mod orders;
+#[cfg(feature = "events")]
+mod outbound_tls;
 mod payment_obligations;
 #[cfg(feature = "events")]
 mod payment_providers;

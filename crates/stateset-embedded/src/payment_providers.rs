@@ -260,7 +260,7 @@ pub struct StripeProvider {
 impl StripeProvider {
     /// Production endpoint with the given secret key.
     pub fn new(api_key: impl Into<String>) -> Result<Self> {
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| CommerceError::ExternalServiceError(format!("stripe client: {e}")))?;

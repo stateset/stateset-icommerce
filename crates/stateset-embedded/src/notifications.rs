@@ -155,7 +155,7 @@ impl WebhookEmailBackend {
     #[must_use]
     pub fn new(url: impl Into<String>, secret: Option<String>) -> Self {
         #[cfg(feature = "events")]
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::blocking::Client::new());

@@ -331,7 +331,7 @@ impl StripeTaxProvider {
         if key.trim().is_empty() {
             return Err(CommerceError::ValidationError("stripe api_key is required".into()));
         }
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| CommerceError::ExternalServiceError(format!("stripe_tax client: {e}")))?;
@@ -560,7 +560,7 @@ impl AvalaraProvider {
                 "avalara account_id, license_key, and company_code are required".into(),
             ));
         }
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| CommerceError::ExternalServiceError(format!("avalara client: {e}")))?;
