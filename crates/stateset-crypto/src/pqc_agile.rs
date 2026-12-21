@@ -2244,13 +2244,12 @@ pub fn decrypt_payload_agile(
         .get("hpke")
         .and_then(|hpke| hpke.get("kem"))
         .and_then(serde_json::Value::as_str)
+        && envelope_kem != recipient_private_key.algorithm.as_str()
     {
-        if envelope_kem != recipient_private_key.algorithm.as_str() {
-            return Err(CryptoError::DecryptionError(format!(
-                "Envelope KEM mismatch: expected {}, got {envelope_kem}",
-                recipient_private_key.algorithm.as_str()
-            )));
-        }
+        return Err(CryptoError::DecryptionError(format!(
+            "Envelope KEM mismatch: expected {}, got {envelope_kem}",
+            recipient_private_key.algorithm.as_str()
+        )));
     }
 
     let recipients = payload_encrypted

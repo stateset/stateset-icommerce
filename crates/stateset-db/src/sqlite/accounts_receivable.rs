@@ -1153,10 +1153,10 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             Vec::new()
         } else {
             let mut sliced = results.split_off(offset);
-            if let Some(limit) = limit {
-                if sliced.len() > limit {
-                    sliced.truncate(limit);
-                }
+            if let Some(limit) = limit
+                && sliced.len() > limit
+            {
+                sliced.truncate(limit);
             }
             sliced
         };

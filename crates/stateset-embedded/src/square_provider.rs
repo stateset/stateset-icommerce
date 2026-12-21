@@ -146,14 +146,13 @@ impl SquareProvider {
         let body = json!({ "version_token": response["payment"]["version_token"] });
         let completed =
             self.request(Method::POST, &format!("/v2/payments/{reference}/complete"), Some(&body))?;
-        if let Some(payment) = completed.get("payment") {
-            if payment["id"] != reference
+        if let Some(payment) = completed.get("payment")
+            && (payment["id"] != reference
                 || payment["location_id"] != self.location
                 || payment["amount_money"]["currency"] != currency.to_ascii_uppercase()
-                || payment["amount_money"]["amount"].as_i64() != Some(requested.unwrap_or(held))
-            {
-                return Err(fault("Square capture differs from authorized payment or amount"));
-            }
+                || payment["amount_money"]["amount"].as_i64() != Some(requested.unwrap_or(held)))
+        {
+            return Err(fault("Square capture differs from authorized payment or amount"));
         }
         Self::decision(&completed, "payment")
     }
@@ -276,10 +275,10 @@ impl PaymentProvider for SquareProvider {
         let body = json!({ "source_id": source, "idempotency_key": key(&charge.idempotency_key), "amount_money": money,
             "location_id": self.location, "autocomplete": false, "reference_id": key(&charge.idempotency_key) });
         let response = self.request(Method::POST, "/v2/payments", Some(&body))?;
-        if let Some(payment) = response.get("payment") {
-            if payment["location_id"] != self.location || payment["amount_money"] != money {
-                return Err(fault("Square authorization amount or location differs"));
-            }
+        if let Some(payment) = response.get("payment")
+            && (payment["location_id"] != self.location || payment["amount_money"] != money)
+        {
+            return Err(fault("Square authorization amount or location differs"));
         }
         Self::decision(&response, "payment")
     }
@@ -325,10 +324,10 @@ impl PaymentProvider for SquareProvider {
         let body = json!({ "payment_id": reference, "idempotency_key": key(idempotency),
             "amount_money": { "amount": units, "currency": currency.to_ascii_uppercase() } });
         let refund = self.request(Method::POST, "/v2/refunds", Some(&body))?;
-        if let Some(object) = refund.get("refund") {
-            if object["payment_id"] != reference || object["amount_money"] != body["amount_money"] {
-                return Err(fault("Square refund does not match its payment or amount"));
-            }
+        if let Some(object) = refund.get("refund")
+            && (object["payment_id"] != reference || object["amount_money"] != body["amount_money"])
+        {
+            return Err(fault("Square refund does not match its payment or amount"));
         }
         Self::decision(&refund, "refund")
     }

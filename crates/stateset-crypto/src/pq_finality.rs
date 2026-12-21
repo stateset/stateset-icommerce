@@ -183,13 +183,13 @@ pub fn compute_pq_finality_digest_sha384(
             checkpoint.merkle_root_sha384.len()
         )));
     }
-    if let Some(prev) = &checkpoint.previous_checkpoint_sha384 {
-        if prev.len() != 48 {
-            return Err(CryptoError::SignatureError(format!(
-                "previous_checkpoint_sha384 must be 48 bytes, got {}",
-                prev.len()
-            )));
-        }
+    if let Some(prev) = &checkpoint.previous_checkpoint_sha384
+        && prev.len() != 48
+    {
+        return Err(CryptoError::SignatureError(format!(
+            "previous_checkpoint_sha384 must be 48 bytes, got {}",
+            prev.len()
+        )));
     }
 
     let mut hasher = Sha384::new();

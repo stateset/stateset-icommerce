@@ -51,18 +51,19 @@ pub(super) async fn post(
             receipt = Some((decimal(&amount)?, currency));
         }
     }
-    if receipt.is_none() && movement.to.is_some() {
-        if let Some(lot) = movement.lot_id {
-            let cost = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT CAST(cost_per_unit AS TEXT) FROM lots WHERE id = $1",
-            )
-            .bind(lot)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-            if let Some(cost) = cost {
-                receipt = Some((decimal(&cost)?, None));
-            }
+    if receipt.is_none()
+        && movement.to.is_some()
+        && let Some(lot) = movement.lot_id
+    {
+        let cost = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT CAST(cost_per_unit AS TEXT) FROM lots WHERE id = $1",
+        )
+        .bind(lot)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if let Some(cost) = cost {
+            receipt = Some((decimal(&cost)?, None));
         }
     }
     if item.is_none() && receipt.is_none() && movement.reference_type != Some("work_order_output") {
@@ -531,25 +532,24 @@ pub(super) async fn revalue(
         .execute(tx.as_mut())
         .await
         .map_err(map_db_error)?;
-    if let Some(config) = Ledger::get_auto_posting_config_tx(tx).await? {
-        if let Some(lines) = crate::ledger_posting::inventory_lines(&config, "revaluation", delta)?
-        {
-            Ledger::create_posted_entry_with_conn(
-                tx,
-                &CreateJournalEntry {
-                    entry_date: date.parse().map_err(|_| invalid("Invalid adjustment date"))?,
-                    entry_type: None,
-                    description: format!("Inventory cost adjustment {id}"),
-                    lines,
-                    source_document_type: Some("cost_transaction".into()),
-                    source_document_id: Some(id),
-                    auto_post: Some(true),
-                    fx: None,
-                },
-                "system",
-            )
-            .await?;
-        }
+    if let Some(config) = Ledger::get_auto_posting_config_tx(tx).await?
+        && let Some(lines) = crate::ledger_posting::inventory_lines(&config, "revaluation", delta)?
+    {
+        Ledger::create_posted_entry_with_conn(
+            tx,
+            &CreateJournalEntry {
+                entry_date: date.parse().map_err(|_| invalid("Invalid adjustment date"))?,
+                entry_type: None,
+                description: format!("Inventory cost adjustment {id}"),
+                lines,
+                source_document_type: Some("cost_transaction".into()),
+                source_document_id: Some(id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )
+        .await?;
     }
     Ok(())
 }

@@ -998,13 +998,13 @@ impl EconomicReceipt {
             if tax.jurisdiction.trim().is_empty() {
                 return Err(KernelContractError::MissingField("receipt.tax.jurisdiction"));
             }
-            if let Some(bps) = tax.tax_rate_bps {
-                if bps > 10_000 {
-                    return Err(KernelContractError::InvalidField(
-                        "receipt.tax.tax_rate_bps",
-                        "tax rate basis points must be <= 10000".into(),
-                    ));
-                }
+            if let Some(bps) = tax.tax_rate_bps
+                && bps > 10_000
+            {
+                return Err(KernelContractError::InvalidField(
+                    "receipt.tax.tax_rate_bps",
+                    "tax rate basis points must be <= 10000".into(),
+                ));
             }
             let check_amount = |field: &'static str, amt: &AuthorityAmount| match amt {
                 AuthorityAmount::Money(wire) => {

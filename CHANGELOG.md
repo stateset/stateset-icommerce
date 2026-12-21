@@ -41,7 +41,9 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 - **Minimum Rust version is 1.89** (`Cargo.toml`, `.github/workflows/ci.yml`):
   `rusqlite` 0.43 needs it. The MSRV job now runs the declared version; before,
-  `rust-toolchain.toml` overrode the toolchain the job installed.
+  `rust-toolchain.toml` overrode the toolchain the job installed. The code
+  follows the clippy lints that this version turns on (let-chains in nested
+  `if`s, `is_multiple_of`, more `const fn`).
 - **Public dependency versions**: `rusqlite` 0.43, `r2d2_sqlite` 0.38,
   `ed25519-dalek` 3 and `x25519-dalek` 3. A crate that passes its own `rusqlite`
   or `dalek` types to these crates must use the same versions.

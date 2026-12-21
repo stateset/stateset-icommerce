@@ -271,10 +271,10 @@ impl BinRepository for SqliteBinRepository {
     }
 
     fn update_bin(&self, id: i32, input: UpdateWarehouseBin) -> Result<WarehouseBin> {
-        if let Some(Some(c)) = input.capacity {
-            if c <= Decimal::ZERO {
-                return Err(CommerceError::ValidationError("Bin capacity must be positive".into()));
-            }
+        if let Some(Some(c)) = input.capacity
+            && c <= Decimal::ZERO
+        {
+            return Err(CommerceError::ValidationError("Bin capacity must be positive".into()));
         }
         with_immediate_transaction(&self.pool, |tx| {
             let mut sets: Vec<String> = vec!["updated_at = ?".into()];

@@ -24,10 +24,10 @@ pub(super) async fn approve(
         return Err(conflict("An approver identity is required"));
     }
     let actor = actor.map(str::trim);
-    if let Some(creator) = creator.as_deref() {
-        if actor.is_none() || actor == Some(creator.trim()) {
-            return Err(conflict("Bill approval requires an actor different from its creator"));
-        }
+    if let Some(creator) = creator.as_deref()
+        && (actor.is_none() || actor == Some(creator.trim()))
+    {
+        return Err(conflict("Bill approval requires an actor different from its creator"));
     }
     let mut result = ThreeWayMatchResult::not_required();
     if let Some(po) = po {

@@ -335,12 +335,12 @@ impl SqliteWarehouseRepository {
             ],
         )?;
 
-        if let Some(location) = input.location_id {
-            if warehouse_of_location_tx(tx, location)? != input.warehouse_id {
-                return Err(Self::smuggle(CommerceError::ValidationError(
-                    "Cycle count location belongs to another warehouse".into(),
-                )));
-            }
+        if let Some(location) = input.location_id
+            && warehouse_of_location_tx(tx, location)? != input.warehouse_id
+        {
+            return Err(Self::smuggle(CommerceError::ValidationError(
+                "Cycle count location belongs to another warehouse".into(),
+            )));
         }
         for line in &input.lines {
             let expected: String = tx.query_row(

@@ -69,24 +69,24 @@ pub(super) async fn update_status(
     now: DateTime<Utc>,
 ) -> DbResult<()> {
     let current = guard(tx, id, false, now).await?;
-    if let Some(desired) = desired {
-        if desired.to_string() != current {
-            if desired != ProductionBatchStatus::Cancelled {
-                return Err(invalid("Batch status is derived from its work orders"));
-            }
-            let statuses = sqlx::query_scalar::<_, String>("SELECT w.status FROM manufacturing_work_orders w JOIN production_batch_work_orders l ON l.work_order_id = w.id WHERE l.batch_id = $1").bind(id).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
-            if statuses.iter().any(|status| status != "cancelled") {
-                return Err(invalid("Cancel the member work orders before cancelling their batch"));
-            }
-            sqlx::query(
-                "UPDATE production_batches SET status = 'cancelled', updated_at = $1 WHERE id = $2",
-            )
-            .bind(now)
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+    if let Some(desired) = desired
+        && desired.to_string() != current
+    {
+        if desired != ProductionBatchStatus::Cancelled {
+            return Err(invalid("Batch status is derived from its work orders"));
         }
+        let statuses = sqlx::query_scalar::<_, String>("SELECT w.status FROM manufacturing_work_orders w JOIN production_batch_work_orders l ON l.work_order_id = w.id WHERE l.batch_id = $1").bind(id).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
+        if statuses.iter().any(|status| status != "cancelled") {
+            return Err(invalid("Cancel the member work orders before cancelling their batch"));
+        }
+        sqlx::query(
+            "UPDATE production_batches SET status = 'cancelled', updated_at = $1 WHERE id = $2",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
     }
     Ok(())
 }

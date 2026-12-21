@@ -248,30 +248,28 @@ impl SyncEngine {
             .as_ref()
             .ok_or(PqFinalityError::PolicyNotConfigured)?;
 
-        if allow_idempotent_replay {
-            if let Some(existing) =
+        if allow_idempotent_replay
+            && let Some(existing) =
                 self.pq_finality_checkpoints.iter().find(|cp| cp.epoch == checkpoint.epoch)
+        {
+            let digest_hex = hex::encode(
+                crate::finality::compute_pq_finality_digest_sha384(checkpoint)
+                    .map_err(|err| PqFinalityError::Crypto(err.to_string()))?,
+            );
+            if existing.checkpoint_sha384 == digest_hex
+                && existing.tenant_id == checkpoint.tenant_id
+                && existing.store_id == checkpoint.store_id
+                && existing.start_sequence == checkpoint.start_sequence
+                && existing.end_sequence == checkpoint.end_sequence
             {
-                let digest_hex = hex::encode(
-                    crate::finality::compute_pq_finality_digest_sha384(checkpoint)
-                        .map_err(|err| PqFinalityError::Crypto(err.to_string()))?,
-                );
-                if existing.checkpoint_sha384 == digest_hex
-                    && existing.tenant_id == checkpoint.tenant_id
-                    && existing.store_id == checkpoint.store_id
-                    && existing.start_sequence == checkpoint.start_sequence
-                    && existing.end_sequence == checkpoint.end_sequence
-                {
-                    let verdict =
-                        crate::finality::verify_pq_finality_checkpoint(checkpoint, policy)
-                            .map_err(|err| PqFinalityError::Crypto(err.to_string()))?;
-                    if verdict.finalized {
-                        return Ok(None);
-                    }
+                let verdict = crate::finality::verify_pq_finality_checkpoint(checkpoint, policy)
+                    .map_err(|err| PqFinalityError::Crypto(err.to_string()))?;
+                if verdict.finalized {
+                    return Ok(None);
                 }
-                // Different payload/digest or failed verification for an already-anchored epoch:
-                // fall through so `verify_chained_pq_finality_checkpoint` rejects it cleanly.
             }
+            // Different payload/digest or failed verification for an already-anchored epoch:
+            // fall through so `verify_chained_pq_finality_checkpoint` rejects it cleanly.
         }
 
         let record = verify_chained_pq_finality_checkpoint(
@@ -418,11 +416,11 @@ impl SyncEngine {
     ) -> Result<CommandAttestation, AttestationError> {
         let receipts = self.kernel_receipts_for_command(&proof.command_id);
         let mut attestation = verify_command_inclusion_proof(&proof, &receipts, &self.state)?;
-        if let Some(commitment_id) = proof.commitment_id.as_deref() {
-            if let Some(manifest) = self.verified_commitment_manifest(commitment_id) {
-                attestation.manifest_signer_id = Some(manifest.signer_id.clone());
-                attestation.manifest_verified_at = Some(manifest.verified_at);
-            }
+        if let Some(commitment_id) = proof.commitment_id.as_deref()
+            && let Some(manifest) = self.verified_commitment_manifest(commitment_id)
+        {
+            attestation.manifest_signer_id = Some(manifest.signer_id.clone());
+            attestation.manifest_verified_at = Some(manifest.verified_at);
         }
 
         let previous = self.attestations.clone();

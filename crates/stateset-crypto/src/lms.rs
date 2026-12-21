@@ -352,7 +352,7 @@ fn lmots_checksum(q_hash: &[u8; 32]) -> u16 {
 const fn lmots_coef(q_hash: &[u8; 32], cksm: u16, i: usize) -> u8 {
     let cksm_bytes = cksm.to_be_bytes();
     let byte = if i < 64 { q_hash[i / 2] } else { cksm_bytes[(i - 64) / 2] };
-    if i % 2 == 0 { (byte >> 4) & 0x0f } else { byte & 0x0f }
+    if i.is_multiple_of(2) { (byte >> 4) & 0x0f } else { byte & 0x0f }
 }
 
 /// Compute the LM-OTS public key `K` for leaf `q`.

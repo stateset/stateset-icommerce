@@ -465,9 +465,9 @@ pub(crate) fn normalize_rfc3339_utc(raw: &str) -> Result<String, CryptoError> {
 
     if nanos == 0 {
         Ok(format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}Z"))
-    } else if nanos % 1_000_000 == 0 {
+    } else if nanos.is_multiple_of(1_000_000) {
         Ok(format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}.{:03}Z", nanos / 1_000_000))
-    } else if nanos % 1_000 == 0 {
+    } else if nanos.is_multiple_of(1_000) {
         Ok(format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}.{:06}Z", nanos / 1_000))
     } else {
         Ok(format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}.{nanos:09}Z"))

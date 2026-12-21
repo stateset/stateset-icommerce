@@ -656,13 +656,13 @@ fn verify_pq_finality_with_opts(
             verified_families.join(", ")
         ));
     }
-    if let Some(expected) = req.expected_checkpoint_sha384 {
-        if !expected.eq_ignore_ascii_case(&checkpoint_sha384) {
-            finalized = false;
-            errors.push(format!(
-                "expected_checkpoint_sha384 mismatch: expected {expected}, got {checkpoint_sha384}"
-            ));
-        }
+    if let Some(expected) = req.expected_checkpoint_sha384
+        && !expected.eq_ignore_ascii_case(&checkpoint_sha384)
+    {
+        finalized = false;
+        errors.push(format!(
+            "expected_checkpoint_sha384 mismatch: expected {expected}, got {checkpoint_sha384}"
+        ));
     }
 
     let status = if finalized { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };

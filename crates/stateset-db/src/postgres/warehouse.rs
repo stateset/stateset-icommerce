@@ -1539,12 +1539,12 @@ impl PgWarehouseRepository {
         .await
         .map_err(map_db_error)?;
 
-        if let Some(location) = input.location_id {
-            if warehouse_of_location_pg(tx.as_mut(), location).await? != input.warehouse_id {
-                return Err(CommerceError::ValidationError(
-                    "Cycle count location belongs to another warehouse".into(),
-                ));
-            }
+        if let Some(location) = input.location_id
+            && warehouse_of_location_pg(tx.as_mut(), location).await? != input.warehouse_id
+        {
+            return Err(CommerceError::ValidationError(
+                "Cycle count location belongs to another warehouse".into(),
+            ));
         }
         for line in &input.lines {
             let expected: Decimal = sqlx::query_scalar(

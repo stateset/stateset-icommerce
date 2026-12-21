@@ -146,33 +146,33 @@ _ => None,
     }
     // Stock is carried in functional currency; the receipt accrual still
     // represents the supplier's original foreign-currency obligation.
-    if input.source_document_type.as_deref() == Some("cost_transaction") {
-        if let Some(id) = input.source_document_id {
-            let settlement=sqlx::query_as::<_, (Option<String>, Option<String>)>("SELECT settlement_currency,CAST(settlement_rate AS TEXT) FROM stock_cost_events WHERE movement_id = $1 AND kind = 'receipt'").bind(id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
-            if let Some((Some(code), Some(rate))) = settlement {
-                let denomination: CurrencyCode =
-                    code.parse().map_err(|_| invalid("Invalid receipt currency"))?;
-                let rate: Decimal =
-                    rate.parse().map_err(|_| invalid("Invalid receipt exchange rate"))?;
-                if rate <= Decimal::ZERO {
-                    return Err(invalid("Invalid receipt exchange rate"));
-                }
-                for (index, line) in input.lines.iter().enumerate() {
-                    let kind = sqlx::query_scalar::<_, String>(
-                        "SELECT account_type FROM gl_accounts WHERE id = $1",
-                    )
-                    .bind(line.account_id)
-                    .fetch_one(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?;
-                    if kind == "liability" && line.credit_amount > Decimal::ZERO {
-                        prepared.transaction_currencies[index] = denomination;
-                        prepared.rates[index] = Some(rate);
-                        prepared.amounts[index].transaction_credit = prepared.amounts[index]
-                            .credit
-                            .checked_div(rate)
-                            .ok_or_else(|| invalid("Receipt foreign amount overflow"))?;
-                    }
+    if input.source_document_type.as_deref() == Some("cost_transaction")
+        && let Some(id) = input.source_document_id
+    {
+        let settlement=sqlx::query_as::<_, (Option<String>, Option<String>)>("SELECT settlement_currency,CAST(settlement_rate AS TEXT) FROM stock_cost_events WHERE movement_id = $1 AND kind = 'receipt'").bind(id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
+        if let Some((Some(code), Some(rate))) = settlement {
+            let denomination: CurrencyCode =
+                code.parse().map_err(|_| invalid("Invalid receipt currency"))?;
+            let rate: Decimal =
+                rate.parse().map_err(|_| invalid("Invalid receipt exchange rate"))?;
+            if rate <= Decimal::ZERO {
+                return Err(invalid("Invalid receipt exchange rate"));
+            }
+            for (index, line) in input.lines.iter().enumerate() {
+                let kind = sqlx::query_scalar::<_, String>(
+                    "SELECT account_type FROM gl_accounts WHERE id = $1",
+                )
+                .bind(line.account_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+                if kind == "liability" && line.credit_amount > Decimal::ZERO {
+                    prepared.transaction_currencies[index] = denomination;
+                    prepared.rates[index] = Some(rate);
+                    prepared.amounts[index].transaction_credit = prepared.amounts[index]
+                        .credit
+                        .checked_div(rate)
+                        .ok_or_else(|| invalid("Receipt foreign amount overflow"))?;
                 }
             }
         }
@@ -289,10 +289,10 @@ pub(super) async fn revalue(
             unrealized_gain_loss,
         });
     }
-    if let Some((_, result)) = &saved {
-        if crate::ledger_fx::revaluation_is_current(result, &lines) {
-            return Ok(result.clone());
-        }
+    if let Some((_, result)) = &saved
+        && crate::ledger_fx::revaluation_is_current(result, &lines)
+    {
+        return Ok(result.clone());
     }
     if !preview {
         if let Some((old_id, _)) = saved {

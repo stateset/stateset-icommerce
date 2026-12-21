@@ -65,8 +65,8 @@ impl Payments {
             return Ok(winner);
         }
         let repo = self.db.custom_objects();
-        if repo.get_type_by_handle(RECORD_TYPE)?.is_none() {
-            if let Err(err) = repo.create_type(CreateCustomObjectType {
+        if repo.get_type_by_handle(RECORD_TYPE)?.is_none()
+            && let Err(err) = repo.create_type(CreateCustomObjectType {
                 handle: RECORD_TYPE.into(),
                 display_name: "Payment processor routes".into(),
                 description: None,
@@ -77,11 +77,10 @@ impl Payments {
                     list: false,
                     description: None,
                 }],
-            }) {
-                if repo.get_type_by_handle(RECORD_TYPE)?.is_none() {
-                    return Err(err);
-                }
-            }
+            })
+            && repo.get_type_by_handle(RECORD_TYPE)?.is_none()
+        {
+            return Err(err);
         }
         match repo.create_object(CreateCustomObject {
             type_handle: RECORD_TYPE.into(),
