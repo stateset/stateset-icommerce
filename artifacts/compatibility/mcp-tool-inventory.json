@@ -3410,7 +3410,7 @@
     },
     {
       "name": "configure_adyen_webhooks",
-      "description": "Configure Adyen webhook endpoint in the webhook server. Sets up Adyen canonical HMAC-SHA256 verification and [accepted] notification acknowledgements.",
+      "description": "Register the Adyen webhook source (canonical HMAC-SHA256, answered with [accepted]) on the operator's webhook listener. Needs a listener mounted through --kernel-host-effects; without one the tool refuses, because the standalone stateset-webhooks receiver has no Adyen endpoint.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__configure_adyen_webhooks",
@@ -3419,7 +3419,7 @@
     },
     {
       "name": "configure_checkout_com_webhooks",
-      "description": "Configure Checkout.com webhook endpoint in the webhook server. Sets up Cko-Signature HMAC-SHA256 verification and registers the webhook source.",
+      "description": "Register the Checkout.com webhook source (Cko-Signature HMAC-SHA256) on the operator's webhook listener. Needs a listener mounted through --kernel-host-effects; without one the tool refuses, because the standalone stateset-webhooks receiver has no Checkout.com endpoint.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__configure_checkout_com_webhooks",
@@ -5570,7 +5570,7 @@
     },
     {
       "name": "get_gl_account_transactions",
-      "description": "List posted journal entry lines for a general ledger account.",
+      "description": "List the journal entry lines of a general ledger account, newest entry first. Lines of every entry status are returned unless `status` is given; account balances count posted and reversed entries.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_gl_account_transactions",
@@ -5660,7 +5660,7 @@
     },
     {
       "name": "get_inventory_movement",
-      "description": "Get inventory movement history and net change over a selected period.",
+      "description": "Get units sold, received, returned and adjusted per SKU over a period, for the 50 SKUs with the largest net change.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_inventory_movement",
@@ -6020,7 +6020,7 @@
     },
     {
       "name": "get_product_performance",
-      "description": "Get product performance metrics for a time period, optionally filtered by SKU.",
+      "description": "Get units sold and revenue for the top-selling products in a time period.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_product_performance",
@@ -7478,7 +7478,7 @@
     },
     {
       "name": "list_pack_tasks",
-      "description": "List fulfillment pack tasks with optional warehouse, order, and status filters.",
+      "description": "List fulfillment pack tasks with optional order, status, and assignee filters.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_pack_tasks",
@@ -7838,7 +7838,7 @@
     },
     {
       "name": "list_ship_tasks",
-      "description": "List fulfillment ship tasks with optional warehouse, order, and status filters.",
+      "description": "List fulfillment ship tasks with optional order, status, and carrier filters.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_ship_tasks",
@@ -8072,7 +8072,7 @@
     },
     {
       "name": "list_warehouse_bins",
-      "description": "List storage bins with optional warehouse, zone, and pagination filters.",
+      "description": "List storage bins with optional warehouse, zone, bin type, and active filters, with pagination.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__list_warehouse_bins",

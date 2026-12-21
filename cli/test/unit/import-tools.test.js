@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { importTools } from '../../src/tools/import.js';
 
@@ -137,7 +138,11 @@ describe('importTools — apply guard', () => {
     assert.ok(result.hint);
   });
 
-  it('configure_checkout_com_webhooks enforces --apply and configures source when applied', async () => {
+  // Without an operator-mounted listener there is nothing to register a source
+  // on, and the standalone receiver has no Checkout.com or Adyen endpoint. These
+  // used to answer `success: true` with a start command naming an environment
+  // variable that nothing reads.
+  it('configure_checkout_com_webhooks enforces --apply and refuses when no listener is mounted', async () => {
     const preview = await byName['configure_checkout_com_webhooks'].handler({
       commerce: {},
       params: { webhookSecret: 'whsec_cko_test', port: 3005 },
@@ -150,14 +155,16 @@ describe('importTools — apply guard', () => {
       params: { webhookSecret: 'whsec_cko_test', port: 3005 },
       allowApply: true,
     });
-    assert.equal(applied.success, true);
-    assert.equal(applied.source.path, '/webhooks/checkout-com');
-    assert.equal(applied.source.signatureHeader, 'cko-signature');
-    assert.equal(applied.source.hasCustomVerifier, true);
+    assert.equal(applied.success, false);
+    assert.match(applied.error, /Nothing was registered/);
+    assert.match(applied.error, /--kernel-host-effects/);
+    assert.equal(applied.source, undefined);
+    assert.equal(applied.instructions, undefined);
+    assert.ok(!JSON.stringify(applied).includes('CHECKOUT_COM_WEBHOOK_SECRET'));
     assert.ok(!JSON.stringify(applied).includes('whsec_cko_test'));
   });
 
-  it('configure_adyen_webhooks validates hex HMAC key, enforces --apply, and configures source', async () => {
+  it('configure_adyen_webhooks validates the hex HMAC key, enforces --apply, and refuses when no listener is mounted', async () => {
     const preview = await byName['configure_adyen_webhooks'].handler({
       commerce: {},
       params: { hmacKey: '00112233445566778899aabbccddeeff', port: 3006 },
@@ -178,10 +185,47 @@ describe('importTools — apply guard', () => {
       params: { hmacKey: '00112233445566778899aabbccddeeff', port: 3006 },
       allowApply: true,
     });
-    assert.equal(applied.success, true);
-    assert.equal(applied.source.path, '/webhooks/adyen');
-    assert.equal(applied.source.hasCustomVerifier, true);
+    assert.equal(applied.success, false);
+    assert.match(applied.error, /Nothing was registered/);
+    assert.match(applied.error, /--kernel-host-effects/);
+    assert.equal(applied.source, undefined);
+    assert.equal(applied.instructions, undefined);
+    assert.ok(!JSON.stringify(applied).includes('ADYEN_HMAC_KEY'));
     assert.ok(!JSON.stringify(applied).includes('00112233445566778899aabbccddeeff'));
+  });
+
+  // A tool result is read by the model and kept in transcripts and audit logs.
+  for (const [name, variable] of [
+    ['configure_stripe_webhooks', 'STRIPE_WEBHOOK_SECRET'],
+    ['configure_woocommerce_webhooks', 'WOOCOMMERCE_WEBHOOK_SECRET'],
+  ]) {
+    it(`${name} does not repeat the signing secret in its answer`, async () => {
+      const applied = await byName[name].handler({
+        commerce: {},
+        params: { webhookSecret: 'whsec_do_not_echo', port: 3007 },
+        allowApply: true,
+      });
+      assert.equal(applied.success, true);
+      assert.ok(!JSON.stringify(applied).includes('whsec_do_not_echo'));
+      // The start command names the variable the receiver reads instead.
+      assert.ok(applied.instructions[0].includes(`${variable}=<secret>`));
+      const receiver = readFileSync(
+        new URL('../../bin/stateset-webhooks.js', import.meta.url),
+        'utf8',
+      );
+      assert.ok(receiver.includes(`process.env.${variable}`));
+    });
+  }
+
+  it('the standalone receiver the refusal names has no Checkout.com or Adyen endpoint', () => {
+    const receiver = readFileSync(
+      new URL('../../bin/stateset-webhooks.js', import.meta.url),
+      'utf8',
+    );
+    assert.doesNotMatch(receiver, /checkout-com|adyen/i);
+    for (const name of ['configure_checkout_com_webhooks', 'configure_adyen_webhooks']) {
+      assert.match(byName[name].description, /--kernel-host-effects/);
+    }
   });
 });
 

@@ -21,6 +21,42 @@ function parseJsonObject(value) {
 }
 
 /**
+ * The fields of an engine agent card that these tools report.
+ *
+ * The engine binding returns camelCase (`walletAddress`, `a2ASkills`); the
+ * snake_case spellings are read too, for a card that comes from a store that
+ * uses them. The engine has no payment-address field, so the addresses a card
+ * was registered with travel in its `metadata` (see `register_agent_card`).
+ *
+ * @param {any} card
+ */
+function agentCardView(card) {
+  const read = (camel, snake) => card?.[camel] ?? card?.[snake];
+  return {
+    id: card?.id,
+    name: card?.name,
+    description: card?.description,
+    walletAddress: read('walletAddress', 'wallet_address'),
+    publicKey: read('publicKey', 'public_key'),
+    trustLevel: read('trustLevel', 'trust_level'),
+    active: card?.active,
+    supportedNetworks: read('supportedNetworks', 'supported_networks'),
+    supportedAssets: read('supportedAssets', 'supported_assets'),
+    paymentAddresses:
+      parseJsonObject(read('paymentAddresses', 'payment_addresses')) ??
+      parseJsonObject(parseJsonObject(card?.metadata)?.paymentAddresses),
+    skills: card?.a2ASkills ?? card?.a2aSkills ?? card?.a2a_skills,
+    endpointUrl: read('endpointUrl', 'endpoint_url'),
+    createdAt: read('createdAt', 'created_at'),
+  };
+}
+
+/** @param {Record<string, unknown>} view @param {string[]} keys */
+function pick(view, keys) {
+  return Object.fromEntries(keys.map((key) => [key, view[key]]));
+}
+
+/**
  * Agent card tool definitions
  */
 export const agentCardTools = [
@@ -79,36 +115,31 @@ export const agentCardTools = [
 
       const card = await x402.registerAgent({
         name: params.name,
-        walletAddress: params.walletAddress,
-        wallet_address: params.walletAddress,
-        publicKey: params.publicKey,
-        public_key: params.publicKey,
-        supportedNetworks: params.supportedNetworks,
-        supported_networks: params.supportedNetworks,
-        supportedAssets: params.supportedAssets,
-        supported_assets: params.supportedAssets,
-        paymentAddresses: params.paymentAddresses,
-        payment_addresses: params.paymentAddresses,
-        a2aSkills: params.skills,
-        a2a_skills: params.skills,
-        endpointUrl: params.endpointUrl,
-        endpoint_url: params.endpointUrl,
         description: params.description,
+        walletAddress: params.walletAddress,
+        publicKey: params.publicKey,
+        supportedNetworks: params.supportedNetworks,
+        supportedAssets: params.supportedAssets,
+        a2ASkills: params.skills,
+        endpointUrl: params.endpointUrl,
+        metadata: params.paymentAddresses
+          ? JSON.stringify({ paymentAddresses: params.paymentAddresses })
+          : undefined,
       });
       return {
         success: true,
         message: 'Agent card registered.',
-        agent: {
-          id: card.id,
-          name: card.name,
-          walletAddress: card.wallet_address,
-          trustLevel: card.trust_level,
-          active: card.active,
-          supportedNetworks: card.supported_networks,
-          supportedAssets: card.supported_assets,
-          paymentAddresses: parseJsonObject(card.payment_addresses),
-          skills: card.a2a_skills,
-        },
+        agent: pick(agentCardView(card), [
+          'id',
+          'name',
+          'walletAddress',
+          'trustLevel',
+          'active',
+          'supportedNetworks',
+          'supportedAssets',
+          'paymentAddresses',
+          'skills',
+        ]),
       };
     },
   },
@@ -141,17 +172,19 @@ export const agentCardTools = [
       return {
         success: true,
         count: agents.length,
-        agents: agents.map((a) => ({
-          id: a.id,
-          name: a.name,
-          walletAddress: a.wallet_address,
-          trustLevel: a.trust_level,
-          supportedNetworks: a.supported_networks,
-          supportedAssets: a.supported_assets,
-          paymentAddresses: parseJsonObject(a.payment_addresses),
-          skills: a.a2a_skills,
-          endpointUrl: a.endpoint_url,
-        })),
+        agents: agents.map((agent) =>
+          pick(agentCardView(agent), [
+            'id',
+            'name',
+            'walletAddress',
+            'trustLevel',
+            'supportedNetworks',
+            'supportedAssets',
+            'paymentAddresses',
+            'skills',
+            'endpointUrl',
+          ]),
+        ),
       };
     },
   },
@@ -180,21 +213,7 @@ export const agentCardTools = [
       }
       return {
         success: true,
-        agent: {
-          id: agent.id,
-          name: agent.name,
-          description: agent.description,
-          walletAddress: agent.wallet_address,
-          publicKey: agent.public_key,
-          trustLevel: agent.trust_level,
-          active: agent.active,
-          supportedNetworks: agent.supported_networks,
-          supportedAssets: agent.supported_assets,
-          paymentAddresses: parseJsonObject(agent.payment_addresses),
-          skills: agent.a2a_skills,
-          endpointUrl: agent.endpoint_url,
-          createdAt: agent.created_at,
-        },
+        agent: agentCardView(agent),
       };
     },
   },
@@ -221,11 +240,7 @@ export const agentCardTools = [
       return {
         success: true,
         message: 'Agent verified.',
-        agent: {
-          id: verified.id,
-          name: verified.name,
-          trustLevel: verified.trust_level,
-        },
+        agent: pick(agentCardView(verified), ['id', 'name', 'trustLevel']),
       };
     },
   },
@@ -244,20 +259,21 @@ export const agentCardTools = [
       const agents = await x402.listAgents({
         active: params.active,
         trustLevel: params.trustLevel,
-        trust_level: params.trustLevel,
         limit: params.limit || 50,
       });
       return {
         success: true,
         count: agents.length,
-        agents: agents.map((a) => ({
-          id: a.id,
-          name: a.name,
-          walletAddress: a.wallet_address,
-          trustLevel: a.trust_level,
-          active: a.active,
-          paymentAddresses: parseJsonObject(a.payment_addresses),
-        })),
+        agents: agents.map((agent) =>
+          pick(agentCardView(agent), [
+            'id',
+            'name',
+            'walletAddress',
+            'trustLevel',
+            'active',
+            'paymentAddresses',
+          ]),
+        ),
       };
     },
   },

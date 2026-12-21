@@ -523,12 +523,26 @@ export const generalLedgerTools = withPolicyDomain('general_ledger', [
   },
   {
     name: 'get_gl_account_transactions',
-    description: 'List posted journal entry lines for a general ledger account.',
+    description:
+      'List the journal entry lines of a general ledger account, newest entry first. Lines of every entry status are returned unless `status` is given; account balances count posted and reversed entries.',
     permission: 'read',
     inputSchema: {
       accountId: z.string().uuid().describe('GL account ID'),
-      fromDate: z.string().datetime().optional().describe('Start date (ISO 8601)'),
-      toDate: z.string().datetime().optional().describe('End date (ISO 8601)'),
+      status: z
+        .enum(['draft', 'pending', 'posted', 'voided', 'reversed'])
+        .optional()
+        .describe('Only lines of entries in this status'),
+      fromDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, 'must be YYYY-MM-DD')
+        .optional()
+        .describe('First entry date to include (YYYY-MM-DD)'),
+      toDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, 'must be YYYY-MM-DD')
+        .optional()
+        .describe('Last entry date to include (YYYY-MM-DD)'),
+      search: z.string().min(1).optional().describe('Match the entry number or description'),
       limit: z.number().int().min(1).max(200).optional(),
       offset: z.number().int().nonnegative().optional(),
     },

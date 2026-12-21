@@ -41,6 +41,29 @@ function projectReview(r) {
 }
 
 /**
+ * Why `orderId` does not show that this customer bought this product, or
+ * `null` when it does. The engine stores a review's verified-purchase flag but
+ * has no order on a review, so the claim is checked here before it is recorded.
+ *
+ * @param {any} commerce
+ * @param {{ orderId: string, customerId: string, productId: string }} params
+ * @returns {Promise<string|null>}
+ */
+async function purchaseRefusal(commerce, { orderId, customerId, productId }) {
+  const order = await commerce.orders.get(orderId);
+  if (!order) return `Order ${orderId} not found`;
+  if (order.customerId !== customerId) {
+    return `Order ${orderId} does not belong to customer ${customerId}`;
+  }
+  const variants = await commerce.products.getVariants(productId);
+  const skus = new Set(variants.map((variant) => variant.sku));
+  if (!(order.items ?? []).some((item) => skus.has(item.sku))) {
+    return `Order ${orderId} does not include product ${productId}`;
+  }
+  return null;
+}
+
+/**
  * Review tool definitions
  */
 export const reviewTools = [
@@ -53,12 +76,25 @@ export const reviewTools = [
       rating: z.number().int().min(1).max(5).describe('Rating (1-5 stars)'),
       title: z.string().min(1).max(255).optional().describe('Review title'),
       body: z.string().min(1).max(5000).describe('Review body text'),
-      orderId: z.string().min(1).optional().describe('Order ID (for verified purchase)'),
+      orderId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "The customer's order that included this product. The review is marked a verified purchase; an order that is missing, another customer's, or without the product is refused.",
+        ),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
       if (!allowApply) {
         return applyRequired('Create review', params);
+      }
+
+      let verifiedPurchase = false;
+      if (params.orderId) {
+        const refusal = await purchaseRefusal(commerce, params);
+        if (refusal) return { success: false, error: refusal };
+        verifiedPurchase = true;
       }
 
       const review = await commerce.reviews.create({
@@ -67,7 +103,7 @@ export const reviewTools = [
         rating: params.rating,
         title: params.title,
         body: params.body,
-        orderId: params.orderId,
+        verifiedPurchase,
       });
       return { success: true, message: 'Review created', review };
     },
