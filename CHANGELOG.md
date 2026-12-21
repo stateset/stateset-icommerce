@@ -71,6 +71,15 @@ This project follows Keep a Changelog and Semantic Versioning.
   process panicked with "No provider set" unless a `Commerce` with events, a
   Postgres connection or a sync transport had installed one before. Each client
   now installs the same provider that webhooks use.
+- **The CLI permission gate refused 69 tools** (`cli/src/permissions.js`): the
+  gate denies a tool that has no entry in `TOOL_PERMISSIONS`, and 69 tools
+  added to their modules in December (67 reads in inventory, warehouse, lots,
+  serials, costing, credit, AP, AR, fulfilment, warranties and more, and the
+  Adyen and Checkout.com webhook configuration) had none. `stateset`,
+  `stateset-chat` and the specialised agents answered each one with "has no
+  registered permission policy". Each tool now has the level that its module
+  declares. `export_full_data` is `write`, as its module says: it writes a
+  file and already required `--apply`.
 
 ## [2.7.0] - 2026-12-18
 
