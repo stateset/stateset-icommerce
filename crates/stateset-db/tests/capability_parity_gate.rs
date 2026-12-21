@@ -361,15 +361,57 @@ fn every_kernel_op_runs_the_shared_envelope_guard_chain() {
     }
 }
 
+/// The helpers a repository command may delegate to. A helper belongs here only
+/// when it builds the `CommandRun`, applies the envelope guard and replays a
+/// settled receipt itself; the test below checks that each one does.
+const GUARDED_REPOSITORY_STEPS: [&str; 3] =
+    ["repository_step", "repository_money_step", "repository_quantity_step"];
+
+/// Every `fn repository_*` helper in `shared`, in source order, with its body.
+fn repository_step_helpers(shared: &str) -> Vec<(String, String)> {
+    let mut starts: Vec<(usize, String)> = Vec::new();
+    let mut from = 0;
+    while let Some(found) = shared[from..].find("fn repository_") {
+        let at = from + found;
+        let name_start = at + "fn ".len();
+        let name_end = shared[name_start..]
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map_or(shared.len(), |offset| name_start + offset);
+        starts.push((at, shared[name_start..name_end].to_string()));
+        from = name_end;
+    }
+    let mut helpers = Vec::new();
+    for index in 0..starts.len() {
+        let end = starts.get(index + 1).map_or(shared.len(), |(at, _)| *at);
+        helpers.push((starts[index].1.clone(), shared[starts[index].0..end].to_string()));
+    }
+    helpers
+}
+
 #[test]
 fn every_repository_command_uses_the_transactional_envelope_guard() {
     for backend in ["sqlite", "postgres"] {
         let modules = executor_modules(backend);
         let repository = &modules.iter().find(|(name, _)| name == "repository.rs").unwrap().1;
         let shared = repository.split_once("fn execute_").unwrap().0;
-        assert!(shared.contains("CommandRun::prepare("));
-        assert!(shared.contains("EnvelopeGuard::unversioned("));
-        assert!(shared.contains("settled_receipt_tx("));
+        let helpers = repository_step_helpers(shared);
+        assert_eq!(
+            helpers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+            GUARDED_REPOSITORY_STEPS,
+            "{backend}: repository.rs defines step helpers this gate does not list; add a new \
+             helper to GUARDED_REPOSITORY_STEPS once it carries the guard chain"
+        );
+        for (helper, body) in &helpers {
+            for required in
+                ["CommandRun::prepare(", "EnvelopeGuard::unversioned(", "settled_receipt_tx("]
+            {
+                assert!(
+                    body.contains(required),
+                    "{backend}: {helper} no longer calls `{required}`, so the commands that \
+                     delegate to it skip the guarded receipt transaction"
+                );
+            }
+        }
         for (file, source) in modules {
             for (op, body) in executor_ops(&source) {
                 if op == "execute_pair_print_station" {
@@ -379,7 +421,9 @@ fn every_repository_command_uses_the_transactional_envelope_guard() {
                     );
                 } else {
                     assert!(
-                        body.contains(".repository_step("),
+                        GUARDED_REPOSITORY_STEPS
+                            .iter()
+                            .any(|step| body.contains(&format!(".{step}("))),
                         "{backend}/{file}: {op} bypasses the guarded receipt transaction"
                     );
                 }

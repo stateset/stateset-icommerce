@@ -6,6 +6,8 @@
 //!   3. Closing and re-opening the database multiple times is 100% idempotent.
 //!   4. Tampering with a recorded migration checksum causes re-open to fail closed.
 
+#![cfg(feature = "sqlite")]
+
 use stateset_db::migrations::known_migration_names;
 use stateset_db::{DatabaseConfig, SqliteDatabase};
 use uuid::Uuid;

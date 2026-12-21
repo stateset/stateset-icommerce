@@ -8,9 +8,12 @@
 //! `ML-DSA-87` (NIST Security Category 5).
 //!
 //! Usage:
-//!   stateset-pqc-sign keygen [--out-seed <file>] [--out-pub <file>]
-//!   stateset-pqc-sign sign   --file <artifact> --out-sig <file.mldsa87.sig> [--out-pub <file.mldsa87.pub>] [--seed-file <file>]
-//!   stateset-pqc-sign verify --file <artifact> --sig <file.mldsa87.sig> --pub <file.mldsa87.pub>
+//!
+//! ```text
+//! stateset-pqc-sign keygen [--out-seed <file>] [--out-pub <file>]
+//! stateset-pqc-sign sign   --file <artifact> --out-sig <file.mldsa87.sig> [--out-pub <file.mldsa87.pub>] [--seed-file <file>]
+//! stateset-pqc-sign verify --file <artifact> --sig <file.mldsa87.sig> --pub <file.mldsa87.pub>
+//! ```
 //!
 //! For CI signing, set `RELEASE_ML_DSA_87_SEED` to a 64-char hex (32-byte) seed.
 

@@ -107,6 +107,24 @@ impl Ctx {
         last.expect("at least one transition")
     }
 
+    /// The `(event_type, aggregate_type, payload)` of every outbox event for
+    /// this order, oldest first.
+    ///
+    /// Look the events up by aggregate: a global `pending_async(n)` window
+    /// holds the oldest `n` undelivered events of the whole database, which
+    /// every other test suite also writes to, so it misses this order's
+    /// events once the shared outbox is longer than `n`.
+    async fn order_events(&self, id: Uuid) -> Vec<(String, String, serde_json::Value)> {
+        sqlx::query_as(
+            "SELECT event_type, aggregate_type, payload FROM kernel_outbox
+             WHERE aggregate_id = $1 ORDER BY created_at",
+        )
+        .bind(id.to_string())
+        .fetch_all(self.db.pool())
+        .await
+        .expect("order events")
+    }
+
     async fn open_reserved_qty(&self, id: Uuid) -> Decimal {
         self.db
             .inventory()
@@ -607,33 +625,30 @@ async fn postgres_line_edits_write_kernel_outbox_events_in_the_same_transaction(
         .expect("add item");
     ctx.db.orders().remove_item_async(id, added.id.into_uuid()).await.expect("remove item");
 
-    let events = ctx.db.kernel_outbox().pending_async(1000).await.expect("pending");
-    let added_event = events
+    let events = ctx.order_events(id).await;
+    let (_, added_type, added_event) = events
         .iter()
-        .find(|e| e.event_type == "orders.item_added.v1" && e.aggregate_id == id.to_string())
+        .find(|(event_type, _, _)| event_type == "orders.item_added.v1")
         .expect("orders.item_added.v1 event");
-    assert_eq!(added_event.aggregate_type, "order");
-    assert_eq!(added_event.payload["order_item_id"], added.id.to_string());
-    assert_eq!(added_event.payload["sku"], ctx.sku_b);
-    assert_eq!(added_event.payload["quantity"], 3);
-    assert_eq!(added_event.payload["total_amount"], "30.5000", "24.50 + 3 × 2.00");
-    let removed_event = events
+    assert_eq!(added_type, "order");
+    assert_eq!(added_event["order_item_id"], added.id.to_string());
+    assert_eq!(added_event["sku"], ctx.sku_b);
+    assert_eq!(added_event["quantity"], 3);
+    assert_eq!(added_event["total_amount"], "30.5000", "24.50 + 3 × 2.00");
+    let (_, _, removed_event) = events
         .iter()
-        .find(|e| e.event_type == "orders.item_removed.v1" && e.aggregate_id == id.to_string())
+        .find(|(event_type, _, _)| event_type == "orders.item_removed.v1")
         .expect("orders.item_removed.v1 event");
-    assert_eq!(removed_event.payload["order_item_id"], added.id.to_string());
-    assert_eq!(removed_event.payload["total_amount"], "24.5000");
+    assert_eq!(removed_event["order_item_id"], added.id.to_string());
+    assert_eq!(removed_event["total_amount"], "24.5000");
 
     // A refused edit writes nothing.
     assert!(ctx.db.orders().remove_item_async(id, Uuid::new_v4()).await.is_err());
     let removed_count = ctx
-        .db
-        .kernel_outbox()
-        .pending_async(1000)
+        .order_events(id)
         .await
-        .expect("pending")
         .iter()
-        .filter(|e| e.event_type == "orders.item_removed.v1" && e.aggregate_id == id.to_string())
+        .filter(|(event_type, _, _)| event_type == "orders.item_removed.v1")
         .count();
     assert_eq!(removed_count, 1);
 }

@@ -80,6 +80,16 @@ This project follows Keep a Changelog and Semantic Versioning.
   registered permission policy". Each tool now has the level that its module
   declares. `export_full_data` is `write`, as its module says: it writes a
   file and already required `--apply`.
+- **Gates that had gone stale on `master`** (`crates/stateset-db/tests/`): the
+  kernel capability gate did not know the money and quantity step helpers, the
+  outbox emission gate still named methods whose SQL had moved to `*_tx`
+  helpers, two invoice fact tests counted facts that issuing an invoice and
+  capturing a payment now emit, and a Postgres order test read a window of the
+  shared outbox that a full run overflows. Three SQLite-only tests did not
+  compile in the Postgres-only build, the `vector` module example did not
+  compile, and the `stateset-crypto` docs build failed on broken links. A new
+  test fails when a `SAFE_EXCEPTIONS` entry stops naming a method that mutates
+  without emitting.
 
 ## [2.7.0] - 2026-12-18
 

@@ -136,7 +136,7 @@ impl LmsPublicKey {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoError::InvalidKeyLength`] or [`CryptoError::SignatureError`] if malformed.
+    /// Returns [`CryptoError::SignatureError`] if the length or a typecode is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
         if bytes.len() != 56 {
             return Err(CryptoError::SignatureError(format!(
