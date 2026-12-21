@@ -6,7 +6,9 @@
 mod filters;
 
 fn run(test: impl FnOnce(&dyn stateset_db::Database)) {
-    let Ok(url) = std::env::var("POSTGRES_URL").or_else(|_| std::env::var("DATABASE_URL")) else {
+    // Fails without a database unless skipping was allowed explicitly, so a
+    // run that has no PostgreSQL cannot report these tests as passed.
+    let Some(url) = stateset_test_utils::postgres_url() else {
         eprintln!("POSTGRES_URL/DATABASE_URL not set; skipping PostgreSQL list-filter test");
         return;
     };
