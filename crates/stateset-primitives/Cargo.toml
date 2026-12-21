@@ -19,7 +19,8 @@ serde = { version = "1.0", default-features = false, features = ["alloc", "deriv
 uuid = { version = "1.4", default-features = false, features = ["serde"] }
 rust_decimal = { version = "1.36", default-features = false, features = ["serde"] }
 proptest = { version = "1.4", optional = true }
-sqlx = { workspace = true, optional = true, default-features = false, features = ["postgres", "uuid"] }
+sqlx = { workspace = true, optional = true, default-features = false }
+sqlx-postgres = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -32,5 +33,5 @@ proptest-derive = "0.5"
 default = ["std"]
 std = ["serde/std", "uuid/rng-getrandom", "uuid/std", "uuid/v4", "rust_decimal/std"]
 arbitrary = ["dep:proptest"]
-sqlx-postgres = ["dep:sqlx"]
+sqlx-postgres = ["dep:sqlx", "dep:sqlx-postgres"]
 rusqlite = ["dep:rusqlite"]

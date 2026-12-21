@@ -52,7 +52,7 @@ use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, Key, KeyInit, Nonce};
 use base64::Engine;
 use hkdf::Hkdf;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -405,7 +405,7 @@ fn payload_plaintext_from_components(
 pub fn generate_hybrid_signing_keypair() -> Result<HybridSigningKeypair, CryptoError> {
     let (ed25519_private_key, ed25519_public_key) = generate_keypair();
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut ml_dsa_65_seed = [0u8; 32];
     rng.fill_bytes(&mut ml_dsa_65_seed);
 
@@ -562,7 +562,7 @@ impl PreparedHybridVerifier {
 
 /// Generate a hybrid `X25519 + ML-KEM-768` recipient keypair.
 pub fn generate_hybrid_recipient_keypair(kid: u32) -> Result<HybridRecipientKeypair, CryptoError> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     let x25519_private_key = StaticSecret::random_from_rng(&mut rng).to_bytes();
     let x25519_secret = StaticSecret::from(x25519_private_key);
@@ -604,7 +604,7 @@ pub fn wrap_dek_hybrid(
     recipient_public_key: &HybridRecipientPublicKey,
     info: &[u8],
 ) -> Result<HybridWrappedDek, CryptoError> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     let mut ml_kem_random = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(ml_kem_random.as_mut());
@@ -794,7 +794,7 @@ pub fn encrypt_payload_hybrid(
     }
     validate_unique_recipient_kids(recipient_keys.iter())?;
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     let mut salt = [0u8; SALT_SIZE];
@@ -1020,7 +1020,7 @@ pub fn decrypt_payload_hybrid(
 ///
 /// Returns [`CryptoError::SignatureError`] if key generation fails.
 pub fn generate_strict_signing_keypair() -> Result<StrictSigningKeypair, CryptoError> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut seed = [0u8; 32];
     rng.fill_bytes(&mut seed);
 
@@ -1066,7 +1066,7 @@ pub fn strict_verify_event_signature(
 
 /// Generate an ML-KEM-768-only recipient keypair for PQC-strict mode.
 pub fn generate_strict_recipient_keypair(kid: u32) -> Result<StrictRecipientKeypair, CryptoError> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut seed = [0u8; 64];
     rng.fill_bytes(&mut seed);
 
@@ -1096,7 +1096,7 @@ pub fn wrap_dek_strict(
     recipient_public_key: &StrictRecipientPublicKey,
     info: &[u8],
 ) -> Result<StrictWrappedDek, CryptoError> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     let mut ml_kem_random = [0u8; 32];
     rng.fill_bytes(&mut ml_kem_random);
@@ -1266,7 +1266,7 @@ pub fn encrypt_payload_strict(
         }
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     let mut salt = [0u8; SALT_SIZE];

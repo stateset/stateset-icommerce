@@ -6,6 +6,43 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Security
+
+- **Bundled SQLite 3.54.1** (`Cargo.toml`, `Cargo.lock`, `bindings/php/Cargo.lock`):
+  `rusqlite` 0.32 to 0.43 and `libsqlite3-sys` 0.30 to 0.40 fix
+  `CVE-2026-119375` (RUSTSEC-2026-0459). The bundled SQLite 3.46.0 could return
+  uninitialized memory from queries on a database opened with a crafted `-wal`
+  file. See `SECURITY.md` for who is exposed.
+- **`curve25519-dalek` 5.1** (`Cargo.toml`, `crates/stateset-crypto/`,
+  `crates/stateset-icp-client/`, `crates/stateset-icp-iut/`): `ed25519-dalek` 3
+  and `x25519-dalek` 3 clear RUSTSEC-2026-0620, a wrong-result defect in the
+  AVX-512 backend that only nightly builds select. `stateset-crypto` moves from
+  `rand` 0.8 to 0.10 for the key generators those releases take.
+- **Smaller audited lockfile** (`Cargo.toml`, `scripts/ci/check_rust_audits.sh`,
+  `deny.toml`): `sqlx-sqlite`, `sqlx-mysql`, `rsa` and `pin-utils` are no longer
+  in `Cargo.lock`, which removes the RUSTSEC-2023-0071 exception and
+  RUSTSEC-2026-0441. The audit now carries one new exception, RUSTSEC-2026-0543
+  (`chrono` is unmaintained, with no release that clears the advisory).
+- **No yanked `serde`** (`bindings/php/Cargo.lock`, `bindings/ruby/Cargo.lock`,
+  `crates/stateset-crypto/fuzz/Cargo.lock`): the three standalone lockfiles
+  held `serde` 1.0.229, which was yanked. They now hold 1.0.228, as the
+  workspace lockfile does.
+
+### Changed
+
+- **Minimum Rust version is 1.89** (`Cargo.toml`, `.github/workflows/ci.yml`):
+  `rusqlite` 0.43 needs it. The MSRV job now runs the declared version; before,
+  `rust-toolchain.toml` overrode the toolchain the job installed.
+- **Public dependency versions**: `rusqlite` 0.43, `r2d2_sqlite` 0.38,
+  `ed25519-dalek` 3 and `x25519-dalek` 3. A crate that passes its own `rusqlite`
+  or `dalek` types to these crates must use the same versions.
+- **`sqlx` value types come from `sqlx-postgres`** (`Cargo.toml`): in `sqlx` 0.8
+  the `json`, `uuid`, `chrono`, `time`, `migrate` and `any` features put
+  `sqlx-sqlite` in the lockfile, and it needs the vulnerable SQLite. An
+  application that uses its own `sqlx` 0.8 beside the SQLite backend must
+  declare it with `default-features = false` and without those features, or
+  Cargo fails to resolve `libsqlite3-sys`.
+
 ## [2.7.0] - 2026-12-18
 
 [Release notes](docs/releases/2.7.0.md)

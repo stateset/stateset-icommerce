@@ -153,6 +153,9 @@
 use futures as _;
 #[cfg(feature = "postgres")]
 use sqlx as _;
+// Declared only to turn on the driver's value types; see the workspace manifest.
+#[cfg(feature = "postgres")]
+use sqlx_postgres as _;
 
 mod accounts_payable;
 mod accounts_receivable;

@@ -16,7 +16,7 @@ use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, Key, KeyInit, Nonce};
 use base64::Engine;
 use hkdf::Hkdf;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384};
 use subtle::ConstantTimeEq;
@@ -714,7 +714,7 @@ fn slh_dsa_signing_key_from_slice(bytes: &[u8]) -> Result<SlhDsaSha2_128sSigning
 pub fn generate_agile_signing_keypair(
     algorithm: SignatureAlgorithm,
 ) -> Result<AgileSigningKeypair, CryptoError> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     match algorithm {
         SignatureAlgorithm::Ed25519 => {
@@ -1520,7 +1520,7 @@ pub fn generate_agile_recipient_keypair(
         ));
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let (x25519_private_key, x25519_public_key) = if algorithm.is_hybrid() {
         let priv_bytes = StaticSecret::random_from_rng(&mut rng).to_bytes();
         let secret = StaticSecret::from(priv_bytes);
@@ -1570,7 +1570,7 @@ pub fn wrap_dek_agile(
         ));
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut ml_kem_random = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(ml_kem_random.as_mut());
 
@@ -1656,7 +1656,7 @@ pub fn wrap_dek_cnsa2(
             ))
         })?;
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut ml_kem_random = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(ml_kem_random.as_mut());
 
@@ -1968,7 +1968,7 @@ pub fn encrypt_payload_cnsa2(
         }
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut salt = [0u8; SALT_SIZE];
     let mut dek = Zeroizing::new([0u8; KEY_SIZE]);
     let mut nonce = [0u8; NONCE_SIZE];
@@ -2118,7 +2118,7 @@ pub fn encrypt_payload_agile(
         }
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     let mut salt = [0u8; SALT_SIZE];

@@ -54,6 +54,11 @@
 
 extern crate alloc;
 
+// Declared only to turn on the driver's `uuid` type; the code reaches it
+// through `sqlx`. See the workspace manifest for why it is not a `sqlx` feature.
+#[cfg(feature = "sqlx-postgres")]
+use sqlx_postgres as _;
+
 mod id;
 mod money;
 mod sku;

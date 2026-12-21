@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85%2B-orange.svg" alt="Rust" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.89%2B-orange.svg" alt="Rust" /></a>
   <a href="https://github.com/stateset/stateset-icommerce/actions/workflows/ci.yml"><img src="https://github.com/stateset/stateset-icommerce/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://crates.io/crates/stateset-sdk"><img src="https://img.shields.io/crates/v/stateset-sdk.svg?label=crates.io" alt="crates.io" /></a>
   <a href="https://www.npmjs.com/package/@stateset/embedded"><img src="https://img.shields.io/npm/v/@stateset/embedded.svg?label=npm" alt="npm" /></a>
@@ -494,7 +494,7 @@ npm --prefix bindings/node run check
 ```
 
 The authoritative remote gate is CI on `master`. CI also verifies the workspace
-MSRV on Rust 1.85 and runs the binding and admin surfaces on the same pinned
+MSRV on Rust 1.89 and runs the binding and admin surfaces on the same pinned
 Node 20.20.0.
 
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) ·

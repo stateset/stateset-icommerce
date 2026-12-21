@@ -118,6 +118,12 @@ pub use postgres::PostgresDatabase;
 #[cfg(feature = "sqlite")]
 use scheduled_thread_pool as _;
 
+// Declared only to turn on the driver's `json`, `uuid`, `chrono` and
+// `rust_decimal` types; the code reaches them through `sqlx`. See the
+// workspace manifest for why they are not `sqlx` features.
+#[cfg(feature = "postgres")]
+use sqlx_postgres as _;
+
 use stateset_core::{
     A2ACommerceRepository, A2ACreditTermsRepository, A2AMessagingRepository,
     AccountsPayableRepository, AccountsReceivableRepository, ActivityLogRepository,

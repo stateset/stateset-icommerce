@@ -73,7 +73,7 @@ default-members = [
 [workspace.package]
 version = "2.7.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 homepage = "https://github.com/stateset/stateset-icommerce"
 repository = "https://github.com/stateset/stateset-icommerce"
@@ -180,7 +180,7 @@ base64 = "0.22"
 hex = "0.4"
 serde_jcs = "0.1"
 sha2 = "0.10"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 once_cell = "1.19"
 prometheus = "0.14"
 auto_impl = "1"
@@ -189,9 +189,9 @@ strum = { version = "0.26", features = ["derive"] }
 
 
 # Database (SQLite)
-rusqlite = { version = "0.32.1", features = ["bundled", "functions"] }
+rusqlite = { version = "0.43", features = ["bundled", "functions", "fallible_uint"] }
 r2d2 = "0.8"
-r2d2_sqlite = "0.25"
+r2d2_sqlite = "0.38"
 # r2d2's thread pool. 0.2.8 needs parking_lot 0.13 (Rust 1.95) without
 # declaring a rust-version, so the MSRV-aware resolver cannot avoid it; cap it
 # until a release that fits the workspace MSRV.
@@ -201,7 +201,19 @@ scheduled-thread-pool = ">=0.2, <0.2.8"
 # Avoid `sqlx` default features (notably `any`), which pull in MySQL and other
 # unused database stacks. Standardize on `rustls` + `aws-lc-rs` with
 # `prefer-post-quantum` so TLS 1.3 negotiates hybrid PQ key exchange (X25519MLKEM768).
-sqlx = { version = "0.8.1", default-features = false, features = ["runtime-tokio", "postgres", "macros", "json", "uuid", "chrono", "rust_decimal", "tls-rustls-aws-lc-rs"] }
+#
+# The value-type features (`json`, `uuid`, `chrono`, `rust_decimal`) are turned
+# on in `sqlx-postgres`, not in `sqlx`. In `sqlx` 0.8 each of them also names
+# `sqlx-sqlite?/...` or `sqlx-mysql?/...`, and Cargo writes such an optional
+# dependency into the lockfile even though nothing builds it
+# (rust-lang/cargo#10801). `sqlx-sqlite` 0.8 needs `libsqlite3-sys` 0.30, and
+# only one crate may link `sqlite3`, so with it in the lockfile `rusqlite`
+# cannot leave the SQLite that CVE-2026-119375 affects. `sqlx-mysql` brought
+# in `rsa` (RUSTSEC-2023-0071). Do not add `json`, `uuid`, `chrono`, `time`,
+# `migrate` or `any` to the `sqlx` line: the workspace then fails to resolve.
+# `sqlx` pins `sqlx-postgres` to its own version, so both lines move together.
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "derive", "tls-rustls-aws-lc-rs"] }
+sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json", "uuid", "chrono", "rust_decimal"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 
 # HTTP client & TLS provider
