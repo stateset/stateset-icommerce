@@ -6633,6 +6633,14 @@
           ],
           "description": "Anything other than a recognised priority uses the engine default (`normal`)."
         },
+        "scheduledStart": {
+          "type": "string",
+          "description": "Planned start, as an RFC 3339 timestamp."
+        },
+        "scheduledEnd": {
+          "type": "string",
+          "description": "Planned end, as an RFC 3339 timestamp."
+        },
         "notes": {
           "type": "string"
         }

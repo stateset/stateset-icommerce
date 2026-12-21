@@ -48,6 +48,10 @@ pub struct CreateWorkOrderInput {
     /// Anything other than a recognised priority uses the engine default (`normal`).
     #[napi(ts_type = "WorkOrderPriority")]
     pub priority: Option<String>,
+    /// Planned start, as an RFC 3339 timestamp.
+    pub scheduled_start: Option<String>,
+    /// Planned end, as an RFC 3339 timestamp.
+    pub scheduled_end: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -67,6 +71,10 @@ pub struct WorkOrderOutput {
     pub priority: String,
     pub quantity_to_build: f64,
     pub quantity_completed: f64,
+    /// Planned start, as an RFC 3339 timestamp.
+    pub scheduled_start: Option<String>,
+    /// Planned end, as an RFC 3339 timestamp.
+    pub scheduled_end: Option<String>,
     pub version: i32,
     pub created_at: String,
     pub updated_at: String,
@@ -94,6 +102,8 @@ impl TryFrom<stateset_core::WorkOrder> for WorkOrderOutput {
                 wo.quantity_completed,
                 "work order quantity completed",
             )?,
+            scheduled_start: wo.scheduled_start.map(|at| at.to_rfc3339()),
+            scheduled_end: wo.scheduled_end.map(|at| at.to_rfc3339()),
             version: wo.version,
             created_at: wo.created_at.to_rfc3339(),
             updated_at: wo.updated_at.to_rfc3339(),
@@ -243,6 +253,9 @@ impl WorkOrders {
             })
             .transpose()?;
 
+        let scheduled_start = parse_rfc3339_opt(input.scheduled_start, "scheduledStart")?;
+        let scheduled_end = parse_rfc3339_opt(input.scheduled_end, "scheduledEnd")?;
+
         let wo = commerce
             .work_orders()
             .create(stateset_core::CreateWorkOrder {
@@ -261,6 +274,8 @@ impl WorkOrders {
                     )?,
                 },
                 priority,
+                scheduled_start,
+                scheduled_end,
                 notes: input.notes,
                 ..Default::default()
             })
