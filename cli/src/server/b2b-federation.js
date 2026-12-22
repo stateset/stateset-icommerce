@@ -8,6 +8,7 @@
  */
 
 import crypto from 'node:crypto';
+import { assertOutboundUrlSafeAtDispatch } from './outbound-webhooks.js';
 
 const TRADE_TRANSITIONS = Object.freeze({
   'po.issued': ['po.acknowledged'],
@@ -136,7 +137,7 @@ export function createB2bFederationNode({
     }
   }
 
-  function createSignedEnvelope({ tradeId, eventType, toOrgId, payload }) {
+  function buildSignedEnvelope({ tradeId, eventType, toOrgId, payload }) {
     const peer = peerMap.get(toOrgId);
     if (!peer) throw new Error(`Unknown peer org: ${toOrgId}`);
 
@@ -159,24 +160,6 @@ export function createB2bFederationNode({
     });
     const signatureSha384 = signEnvelopeHmacSha384(peer.sharedSecret, envelopeHash);
 
-    db.prepare(
-      `INSERT INTO b2b_federation_envelopes (
-        envelope_id, trade_id, event_type, from_org_id, to_org_id, prev_hash,
-        payload_json, envelope_hash, signature_sha384, hash_algorithm, direction, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sha384-jcs-v1', 'outbound', ?)`,
-    ).run(
-      envelopeId,
-      tradeId,
-      eventType,
-      orgId,
-      toOrgId,
-      prevHash,
-      JSON.stringify(payload),
-      envelopeHash,
-      signatureSha384,
-      createdAt,
-    );
-
     return {
       envelope_id: envelopeId,
       trade_id: tradeId,
@@ -190,6 +173,32 @@ export function createB2bFederationNode({
       hash_algorithm: 'sha384-jcs-v1',
       created_at: createdAt,
     };
+  }
+
+  function persistOutboundEnvelope(envelope) {
+    db.prepare(
+      `INSERT INTO b2b_federation_envelopes (
+        envelope_id, trade_id, event_type, from_org_id, to_org_id, prev_hash,
+        payload_json, envelope_hash, signature_sha384, hash_algorithm, direction, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sha384-jcs-v1', 'outbound', ?)`,
+    ).run(
+      envelope.envelope_id,
+      envelope.trade_id,
+      envelope.event_type,
+      envelope.from_org_id,
+      envelope.to_org_id,
+      envelope.prev_hash,
+      JSON.stringify(envelope.payload),
+      envelope.envelope_hash,
+      envelope.signature_sha384,
+      envelope.created_at,
+    );
+  }
+
+  function createSignedEnvelope({ tradeId, eventType, toOrgId, payload }) {
+    const envelope = buildSignedEnvelope({ tradeId, eventType, toOrgId, payload });
+    persistOutboundEnvelope(envelope);
+    return envelope;
   }
 
   function receiveEnvelope(envelope) {
@@ -285,16 +294,21 @@ export function createB2bFederationNode({
     if (!peer || !peer.url) {
       throw new Error(`Peer ${toOrgId} has no configured HTTP URL`);
     }
-    const envelope = createSignedEnvelope({ tradeId, eventType, toOrgId, payload });
-    const res = await fetch(`${peer.url.replace(/\/+$/, '')}/api/ops/federation/receive`, {
+    const targetUrl = `${peer.url.replace(/\/+$/, '')}/api/ops/federation/receive`;
+    await assertOutboundUrlSafeAtDispatch(targetUrl, { allowHttpLoopback: true });
+    // Sign first without persisting so failed/rejected peer deliveries never poison the local trade chain.
+    const envelope = buildSignedEnvelope({ tradeId, eventType, toOrgId, payload });
+    const res = await fetch(targetUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      redirect: 'error',
       body: JSON.stringify(envelope),
     });
     const ack = await res.json();
     if (!res.ok || !ack.accepted) {
       throw new Error(`Peer ${toOrgId} rejected ${eventType}: ${ack.error || res.status}`);
     }
+    persistOutboundEnvelope(envelope);
     return { envelope, ack };
   }
 
@@ -353,7 +367,7 @@ export function createB2bFederationNode({
 }
 
 export async function handleFederationRoutes(req, res, pathname, method, ctx) {
-  const { federation, readJsonBody, sendJson } = ctx;
+  const { federation, readJsonBody, sendJson, checkCommerceWriteGuards } = ctx;
   if (!federation) return false;
 
   if (method === 'POST' && pathname === '/api/ops/federation/receive') {
@@ -364,6 +378,9 @@ export async function handleFederationRoutes(req, res, pathname, method, ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/ops/federation/send') {
+    if (typeof checkCommerceWriteGuards === 'function' && !checkCommerceWriteGuards(res)) {
+      return true;
+    }
     const body = await readJsonBody(req);
     const result = await federation.sendToPeer(body);
     sendJson(res, 200, result);

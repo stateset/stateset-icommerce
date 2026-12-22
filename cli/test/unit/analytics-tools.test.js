@@ -299,6 +299,13 @@ describe('analyticsTools — input schemas', () => {
     assert.ok(schema.period, 'missing period field');
   });
 
+  it('get_fulfillment_metrics says which figures follow the period', () => {
+    const { description } = findTool('get_fulfillment_metrics');
+    assert.match(description, /time to ship/);
+    assert.match(description, /on-time delivery/);
+    assert.match(description, /whatever the period/);
+  });
+
   it('get_return_metrics has period field', () => {
     const schema = findTool('get_return_metrics').inputSchema;
     assert.ok(schema.period, 'missing period field');
@@ -309,7 +316,70 @@ describe('analyticsTools — input schemas', () => {
 // Handler: get_sales_summary
 // ============================================================================
 
+describe('analyticsTools — periods', () => {
+  // Every period the binding's `parse_period` accepts under these spellings.
+  const PERIODS = [
+    'today',
+    'yesterday',
+    'last7days',
+    'last30days',
+    'this_month',
+    'last_month',
+    'this_quarter',
+    'last_quarter',
+    'this_year',
+    'last_year',
+    'all_time',
+  ];
+  const withPeriod = analyticsTools.filter((tool) => tool.inputSchema.period);
+
+  it('covers every report that takes a period', () => {
+    assert.equal(withPeriod.length, 10);
+  });
+
+  it('offers each trailing and calendar period on every report', () => {
+    for (const tool of withPeriod) {
+      for (const period of PERIODS) {
+        assert.equal(
+          tool.inputSchema.period.safeParse(period).success,
+          true,
+          `${tool.name} refuses ${period}`,
+        );
+      }
+      assert.equal(tool.inputSchema.period.safeParse('last_decade').success, false);
+    }
+  });
+
+  it('says which periods end now and which are whole calendar periods', () => {
+    for (const tool of withPeriod) {
+      const description = tool.inputSchema.period.description;
+      assert.match(description, /end now/, tool.name);
+      assert.match(description, /whole calendar period before/, tool.name);
+      assert.match(description, /UTC/, tool.name);
+    }
+  });
+});
+
 describe('analyticsTools — get_sales_summary handler', () => {
+  it('reports the dates covered and the change from the period before', async () => {
+    const summary = {
+      ...mockSalesSummary,
+      revenueChangePercent: 12.5,
+      orderCountChangePercent: -4,
+      periodStart: '2026-07-01T00:00:00+00:00',
+      periodEnd: '2026-09-30T23:59:59.999999999+00:00',
+    };
+    const result = await findTool('get_sales_summary').handler({
+      commerce: { analytics: { salesSummary: async () => summary } },
+      params: { period: 'last_quarter' },
+    });
+    assert.equal(result.period, 'last_quarter');
+    assert.equal(result.summary.periodStart, '2026-07-01T00:00:00+00:00');
+    assert.equal(result.summary.periodEnd, '2026-09-30T23:59:59.999999999+00:00');
+    assert.equal(result.summary.revenueChangePercent, 12.5);
+    assert.equal(result.summary.orderCountChangePercent, -4);
+  });
+
   it('returns sales summary with correct shape', async () => {
     const tool = findTool('get_sales_summary');
     const result = await tool.handler({

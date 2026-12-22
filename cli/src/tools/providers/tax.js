@@ -12,6 +12,7 @@ import {
   fromMinorUnits,
   currencyCode,
 } from './money.js';
+import { createProviderState } from './state-store.js';
 
 const DEFAULT_TAX_PROVIDER = 'deterministic-mock';
 
@@ -42,14 +43,37 @@ const TAX_PROVIDERS = Object.freeze([
   },
 ]);
 
-const quotesById = new Map();
-const transactionsById = new Map();
-const providerSequences = new Map();
-const quoteIdempotencyKeys = new Map();
-const commitIdempotencyKeys = new Map();
-const voidIdempotencyKeys = new Map();
-const transactionReferenceIndex = new Map();
-const processedWebhookEvents = new Map();
+const taxState = createProviderState('tax', {
+  quotesById: {},
+  transactionsById: {
+    onEvict: (_txId, tx) => {
+      if (tx?.reference !== undefined && tx?.reference !== null) {
+        transactionReferenceIndex.delete(String(tx.reference));
+      }
+    },
+  },
+  providerSequences: { maxSize: null },
+  quoteIdempotencyKeys: {},
+  commitIdempotencyKeys: {},
+  voidIdempotencyKeys: {},
+  transactionReferenceIndex: {},
+  processedWebhookEvents: {},
+});
+
+const {
+  quotesById,
+  transactionsById,
+  providerSequences,
+  quoteIdempotencyKeys,
+  commitIdempotencyKeys,
+  voidIdempotencyKeys,
+  transactionReferenceIndex,
+  processedWebhookEvents,
+} = taxState.maps;
+
+function setBounded(map, key, value) {
+  map.set(key, value);
+}
 
 const US_STATE_BASE_RATE = {
   CA: 0.0725,
@@ -363,16 +387,19 @@ export function buildTaxProviderRoutingPlan({
 }
 
 export function getTaxQuote(quoteId) {
+  taxState.ensureLoaded();
   const quote = quotesById.get(quoteId);
   return quote ? clone(quote) : null;
 }
 
 export function getTaxTransaction(transactionId) {
+  taxState.ensureLoaded();
   const transaction = transactionsById.get(transactionId);
   return transaction ? clone(transaction) : null;
 }
 
 export function listTaxTransactions({ providerId, status, quoteId, reference, limit = 100 } = {}) {
+  taxState.ensureLoaded();
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let transactions = Array.from(transactionsById.values());
   if (providerId) {
@@ -393,7 +420,11 @@ export function listTaxTransactions({ providerId, status, quoteId, reference, li
   return transactions.slice(0, boundedLimit).map((transaction) => clone(transaction));
 }
 
-export function calculateTaxQuote({
+export function calculateTaxQuote(options = {}) {
+  return taxState.transaction(() => calculateTaxQuoteInner(options));
+}
+
+function calculateTaxQuoteInner({
   providerId = DEFAULT_TAX_PROVIDER,
   lineItems = [],
   shippingAddress = {},
@@ -444,10 +475,12 @@ export function calculateTaxQuote({
     const lineSubtotal = unitPrice.times(String(quantity));
     const category = item.taxCategory || 'standard';
     const itemRate = taxExempt ? 0 : resolveCategoryRate(baseRate, category);
+    const isLineTaxable = decimal(itemRate).gt(0);
+    const lineTaxableAmount = isLineTaxable ? lineSubtotal : decimal('0');
     const lineTax = decimal(normalizeMoney(lineSubtotal.times(itemRate), normalizedCurrency));
 
     subtotal = subtotal.plus(lineSubtotal);
-    taxableAmount = taxableAmount.plus(lineSubtotal);
+    taxableAmount = taxableAmount.plus(lineTaxableAmount);
     totalTax = totalTax.plus(lineTax);
 
     return {
@@ -457,7 +490,7 @@ export function calculateTaxQuote({
       unitPrice: normalizeMoney(unitPrice, normalizedCurrency),
       taxCategory: category,
       taxRate: Number(itemRate),
-      taxableAmount: normalizeMoney(lineSubtotal, normalizedCurrency),
+      taxableAmount: normalizeMoney(lineTaxableAmount, normalizedCurrency),
       taxAmount: normalizeMoney(lineTax, normalizedCurrency),
     };
   });
@@ -532,7 +565,11 @@ export function calculateTaxQuote({
   };
 }
 
-export function calculateTaxQuoteWithFailover({
+export function calculateTaxQuoteWithFailover(options = {}) {
+  return taxState.transaction(() => calculateTaxQuoteWithFailoverInner(options));
+}
+
+function calculateTaxQuoteWithFailoverInner({
   providerId,
   fallbackProviderIds = [],
   allowDeterministicFallback = true,
@@ -665,7 +702,11 @@ export function calculateTaxQuoteWithFailover({
   throw new Error(`Tax quote failover exhausted. Attempts: ${failureSummary}`);
 }
 
-export function commitTaxTransaction({
+export function commitTaxTransaction(options = {}) {
+  return taxState.transaction(() => commitTaxTransactionInner(options));
+}
+
+function commitTaxTransactionInner({
   quoteId,
   providerId,
   transactionReference,
@@ -726,6 +767,7 @@ export function commitTaxTransaction({
 
   transactionsById.set(transaction.id, transaction);
   transactionReferenceIndex.set(String(transaction.reference), transaction.id);
+  taxState.touch('quotesById', quote.id);
   quote.status = 'committed';
   quote.transactionId = transaction.id;
   quote.updatedAt = createdAt;
@@ -741,7 +783,11 @@ export function commitTaxTransaction({
   };
 }
 
-export function ingestTaxProviderWebhook({
+export function ingestTaxProviderWebhook(options = {}) {
+  return taxState.transaction(() => ingestTaxProviderWebhookInner(options));
+}
+
+function ingestTaxProviderWebhookInner({
   providerId = DEFAULT_TAX_PROVIDER,
   eventType,
   eventId,
@@ -795,9 +841,11 @@ export function ingestTaxProviderWebhook({
       action = 'already_committed';
       reason = 'status_unchanged';
     } else {
+      taxState.touch('transactionsById', transaction.id);
       transaction.status = 'committed';
       transaction.updatedAt = nowIso();
       if (quote) {
+        taxState.touch('quotesById', quote.id);
         quote.status = 'committed';
         quote.updatedAt = transaction.updatedAt;
       }
@@ -846,6 +894,7 @@ export function ingestTaxProviderWebhook({
         'amountCents',
       );
 
+      taxState.touch('transactionsById', transaction.id);
       transaction.status = 'adjusted';
       if (newTotalTax !== null && newTotalTax !== undefined) {
         transaction.totalTax = normalizeMoney(newTotalTax, transaction.currency);
@@ -857,6 +906,7 @@ export function ingestTaxProviderWebhook({
       transaction.updatedAt = updatedAt;
 
       if (quote) {
+        taxState.touch('quotesById', quote.id);
         quote.status = 'adjusted';
         if (newTotalTax !== null && newTotalTax !== undefined) {
           quote.totalTax = normalizeMoney(newTotalTax, transaction.currency);
@@ -886,11 +936,15 @@ export function ingestTaxProviderWebhook({
     idempotent: false,
   };
 
-  processedWebhookEvents.set(webhookKey, clone(result));
+  setBounded(processedWebhookEvents, webhookKey, clone(result));
   return result;
 }
 
-export function voidTaxTransaction({ transactionId, reason, idempotencyKey } = {}) {
+export function voidTaxTransaction(options = {}) {
+  return taxState.transaction(() => voidTaxTransactionInner(options));
+}
+
+function voidTaxTransactionInner({ transactionId, reason, idempotencyKey } = {}) {
   const transaction = getTransactionOrThrow(transactionId);
   const quote = getQuoteOrThrow(transaction.quoteId);
 
@@ -915,12 +969,14 @@ export function voidTaxTransaction({ transactionId, reason, idempotencyKey } = {
     };
   }
 
+  taxState.touch('transactionsById', transaction.id);
   const createdAt = nowIso();
   transaction.status = 'voided';
   transaction.voidReason = reason || null;
   transaction.voidedAt = createdAt;
   transaction.updatedAt = createdAt;
 
+  taxState.touch('quotesById', quote.id);
   quote.status = 'voided';
   quote.updatedAt = createdAt;
 
@@ -935,13 +991,22 @@ export function voidTaxTransaction({ transactionId, reason, idempotencyKey } = {
   };
 }
 
+export function configureTaxProviderState(options = {}) {
+  return taxState.configure(options);
+}
+
+export function flushTaxProviderState() {
+  return taxState.flush();
+}
+
+export function reloadTaxProviderState() {
+  return taxState.reload();
+}
+
+export function closeTaxProviderState() {
+  return taxState.close();
+}
+
 export function __resetTaxProviderState() {
-  quotesById.clear();
-  transactionsById.clear();
-  providerSequences.clear();
-  quoteIdempotencyKeys.clear();
-  commitIdempotencyKeys.clear();
-  voidIdempotencyKeys.clear();
-  transactionReferenceIndex.clear();
-  processedWebhookEvents.clear();
+  taxState.reset();
 }

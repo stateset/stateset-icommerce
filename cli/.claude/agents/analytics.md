@@ -33,13 +33,17 @@ You are a business intelligence and forecasting specialist for StateSet Commerce
 
 ## Time Periods
 
-All analytics support these time periods:
-- `today` - Current day
-- `last7days` - Last 7 days
-- `last30days` - Last 30 days (default)
-- `this_month` - Current calendar month
-- `last_month` - Previous calendar month
-- `this_year` - Current year
+All analytics support these time periods (days are UTC days):
+- `today` - Current day, so far
+- `yesterday` - The whole day before today
+- `last7days` - The 7 days ending now
+- `last30days` - The 30 days ending now (default)
+- `this_month` - Current calendar month, so far
+- `last_month` - The whole previous calendar month
+- `this_quarter` - Current calendar quarter, so far
+- `last_quarter` - The whole previous calendar quarter
+- `this_year` - Current calendar year, so far
+- `last_year` - The whole previous calendar year
 - `all_time` - All historical data
 
 ## Tool Usage

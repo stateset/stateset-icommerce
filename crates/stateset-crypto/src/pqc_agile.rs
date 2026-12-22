@@ -2061,21 +2061,27 @@ pub fn decrypt_payload_cnsa2(
             recipient_private_key.algorithm
         )));
     }
-    let kdf = payload_encrypted
+    let hpke = payload_encrypted
         .get("hpke")
-        .and_then(|hpke| hpke.get("kdf"))
-        .and_then(serde_json::Value::as_str);
+        .ok_or_else(|| CryptoError::DecryptionError("Missing hpke metadata".to_string()))?;
+    let kdf = hpke.get("kdf").and_then(serde_json::Value::as_str);
     if kdf != Some("HKDF-SHA384") {
         return Err(CryptoError::DecryptionError(
             "CNSA 2.0 payload decryption requires HKDF-SHA384 envelope".to_string(),
         ));
     }
-    decrypt_payload_agile(
+    if hpke.get("aead").and_then(serde_json::Value::as_str) != Some(WRAP_AEAD_ALGORITHM) {
+        return Err(CryptoError::DecryptionError(
+            "CNSA 2.0 payload decryption requires AES-256-GCM wrap AEAD".to_string(),
+        ));
+    }
+    decrypt_payload_agile_inner(
         payload_encrypted,
         payload_aad,
         recipient_kid,
         recipient_private_key,
         expected_plain_hash,
+        true,
     )
 }
 
@@ -2221,12 +2227,36 @@ pub fn decrypt_payload_agile(
     recipient_private_key: &AgileRecipientPrivateKey,
     expected_plain_hash: &[u8; 32],
 ) -> Result<serde_json::Value, CryptoError> {
+    decrypt_payload_agile_inner(
+        payload_encrypted,
+        payload_aad,
+        recipient_kid,
+        recipient_private_key,
+        expected_plain_hash,
+        false,
+    )
+}
+
+fn decrypt_payload_agile_inner(
+    payload_encrypted: &serde_json::Value,
+    payload_aad: &[u8; 32],
+    recipient_kid: u32,
+    recipient_private_key: &AgileRecipientPrivateKey,
+    expected_plain_hash: &[u8; 32],
+    require_cnsa2: bool,
+) -> Result<serde_json::Value, CryptoError> {
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let enc_version = payload_encrypted
         .get("enc_version")
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| CryptoError::DecryptionError("Missing enc_version".to_string()))?;
-    if !matches!(enc_version, HYBRID_ENC_VERSION | STRICT_ENC_VERSION | AGILE_ENC_VERSION) {
+    if require_cnsa2 {
+        if enc_version != AGILE_ENC_VERSION {
+            return Err(CryptoError::DecryptionError(format!(
+                "CNSA 2.0 payload decryption requires enc_version {AGILE_ENC_VERSION}, got {enc_version}"
+            )));
+        }
+    } else if !matches!(enc_version, HYBRID_ENC_VERSION | STRICT_ENC_VERSION | AGILE_ENC_VERSION) {
         return Err(CryptoError::DecryptionError(format!(
             "Unsupported agile enc_version: {enc_version}"
         )));
@@ -2265,7 +2295,13 @@ pub fn decrypt_payload_agile(
         .ok_or(CryptoError::RecipientNotFound(recipient_kid))
         .and_then(agile_wrapped_dek_from_json)?;
 
-    let dek = unwrap_dek_agile(&wrapped, recipient_private_key, payload_aad)?;
+    // Enforce HKDF-SHA384 recipient wrap scheme on the CNSA 2.0 path so rewriting
+    // the unauthenticated `hpke.kdf` metadata field cannot downgrade to HKDF-SHA256.
+    let dek = if require_cnsa2 {
+        unwrap_dek_cnsa2(&wrapped, recipient_private_key, payload_aad)?
+    } else {
+        unwrap_dek_agile(&wrapped, recipient_private_key, payload_aad)?
+    };
 
     let nonce_bytes = b64
         .decode(
@@ -2834,7 +2870,8 @@ mod tests {
             payload_plain_hash: &[0u8; 32],
         };
         let payload = serde_json::json!({ "order": "ORD-CNSA2", "amount": "499.00" });
-        let enc = encrypt_payload_cnsa2(&payload, &aad, &[recipient.public]).unwrap();
+        let enc =
+            encrypt_payload_cnsa2(&payload, &aad, std::slice::from_ref(&recipient.public)).unwrap();
         assert_eq!(enc.payload_encrypted["hpke"]["kdf"], "HKDF-SHA384");
         assert_eq!(enc.payload_encrypted["profile"], "cnsa-2.0");
         let computed_aad = compute_payload_aad(&PayloadAadParams {
@@ -2851,5 +2888,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dec, payload);
+
+        // Regression: rewriting unauthenticated `hpke.kdf` on an HKDF-SHA256 ML-KEM-1024
+        // envelope must NOT bypass CNSA 2.0 KDF enforcement in `decrypt_payload_cnsa2`.
+        let agile_enc = encrypt_payload_agile(&payload, &aad, &[recipient.public]).unwrap();
+        let agile_aad = compute_payload_aad(&PayloadAadParams {
+            payload_plain_hash: &agile_enc.payload_plain_hash,
+            ..aad
+        })
+        .unwrap();
+        let mut spoofed = agile_enc.payload_encrypted;
+        spoofed["hpke"]["kdf"] = serde_json::json!("HKDF-SHA384");
+        assert!(
+            decrypt_payload_cnsa2(
+                &spoofed,
+                &agile_aad,
+                99,
+                &recipient.private,
+                &agile_enc.payload_plain_hash,
+            )
+            .is_err(),
+            "decrypt_payload_cnsa2 must reject mlkem1024+hkdf-sha256 even when hpke.kdf is spoofed"
+        );
     }
 }

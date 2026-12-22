@@ -31,7 +31,18 @@
  */
 
 import { randomUUID, createHmac } from 'node:crypto';
-import { Agent as HttpsAgent } from 'node:https';
+
+let _undiciAgentCtor = null;
+async function loadUndiciAgentCtor() {
+  if (_undiciAgentCtor !== null) return _undiciAgentCtor;
+  try {
+    const undici = await import('undici');
+    _undiciAgentCtor = typeof undici.Agent === 'function' ? undici.Agent : false;
+  } catch {
+    _undiciAgentCtor = false;
+  }
+  return _undiciAgentCtor;
+}
 
 // Try to import SSRF-safe URL validator; fall back to basic protocol check
 let validateResolvedFetchUrl;
@@ -87,43 +98,59 @@ async function safeValidateUrl(url) {
 }
 
 /**
- * Fetch a validated webhook URL without allowing unchecked redirect targets.
- *
- * @param {string} url
- * @param {RequestInit} options
- * @returns {Promise<Response>}
- */
-async function safeFetchUrl(url, options, allowRedirects = true) {
-  if (allowRedirects && fetchWithValidatedRedirects) {
-    return fetchWithValidatedRedirects(url, options);
-  }
-  await safeValidateUrl(url);
-  return fetch(url, {
-    ...options,
-    redirect: 'error',
-  });
-}
-
-/**
- * Create an HTTPS agent with mTLS client certificate if configured.
- * Returns undefined if no client certificate is configured.
+ * Build undici TLS connect options for mTLS if configured.
  *
  * @param {Object} config - Webhook configuration
  * @param {string} [config.client_cert] - PEM-encoded client certificate
  * @param {string} [config.client_key] - PEM-encoded client private key
  * @param {string} [config.ca_cert] - PEM-encoded CA certificate for verification
- * @returns {HttpsAgent|undefined}
+ * @returns {{ cert: string, key: string, ca?: string, rejectUnauthorized: true } | null}
  */
-function createMtlsAgent(config) {
+function buildMtlsOptions(config) {
   if (!config || !config.client_cert || !config.client_key) {
-    return undefined;
+    return null;
   }
-  return new HttpsAgent({
+  return {
     cert: config.client_cert,
     key: config.client_key,
-    ca: config.ca_cert || undefined,
+    ...(config.ca_cert ? { ca: config.ca_cert } : {}),
     rejectUnauthorized: true,
-  });
+  };
+}
+
+/**
+ * Fetch a validated webhook URL without allowing unchecked redirect targets.
+ *
+ * @param {string} url
+ * @param {RequestInit} options
+ * @param {boolean} [allowRedirects=true]
+ * @param {{ cert: string, key: string, ca?: string, rejectUnauthorized: true } | null} [tlsOptions=null]
+ * @returns {Promise<Response>}
+ */
+async function safeFetchUrl(url, options, allowRedirects = true, tlsOptions = null) {
+  if (allowRedirects && fetchWithValidatedRedirects) {
+    return fetchWithValidatedRedirects(url, options, tlsOptions ? { tls: tlsOptions } : {});
+  }
+  await safeValidateUrl(url);
+  let dispatcher = null;
+  const fetchOptions = {
+    ...options,
+    redirect: 'error',
+  };
+  if (tlsOptions) {
+    const AgentCtor = await loadUndiciAgentCtor();
+    if (AgentCtor) {
+      dispatcher = new AgentCtor({ connect: tlsOptions });
+      fetchOptions.dispatcher = dispatcher;
+    }
+  }
+  try {
+    return await fetch(url, fetchOptions);
+  } finally {
+    if (dispatcher && typeof dispatcher.close === 'function') {
+      Promise.resolve(dispatcher.close()).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -276,11 +303,8 @@ export function createNotificationService(store, { allowRedirects = true } = {})
         body: signatureBody,
         signal: AbortSignal.timeout(10_000),
       };
-      const mtlsAgent = createMtlsAgent(config);
-      if (mtlsAgent) {
-        fetchOptions.agent = mtlsAgent;
-      }
-      const response = await safeFetchUrl(endpointUrl, fetchOptions, allowRedirects);
+      const tlsOptions = buildMtlsOptions(config);
+      const response = await safeFetchUrl(endpointUrl, fetchOptions, allowRedirects, tlsOptions);
 
       if (response.ok) {
         status = 'delivered';
@@ -353,10 +377,20 @@ export function createNotificationService(store, { allowRedirects = true } = {})
       retried++;
 
       // Parse the stored payload
+      let parsedPayload = null;
       let body;
       if (typeof notification.payload === 'string') {
         body = notification.payload;
+        try {
+          parsedPayload = JSON.parse(notification.payload);
+        } catch {
+          parsedPayload = null;
+        }
       } else {
+        parsedPayload =
+          notification.payload && typeof notification.payload === 'object'
+            ? { ...notification.payload }
+            : null;
         body = JSON.stringify(notification.payload);
       }
 
@@ -366,22 +400,46 @@ export function createNotificationService(store, { allowRedirects = true } = {})
       try {
         await safeValidateUrl(notification.endpoint_url);
         const recipientConfig = await store.getWebhookConfig(notification.recipient_address);
+        let signature = notification.signature || '';
+        let headerTimestamp = attemptTime;
+        if (
+          recipientConfig &&
+          recipientConfig.secret &&
+          parsedPayload &&
+          typeof parsedPayload === 'object' &&
+          !Array.isArray(parsedPayload)
+        ) {
+          parsedPayload = { ...parsedPayload, timestamp: attemptTime };
+          body = JSON.stringify(parsedPayload);
+          signature = createHmac('sha256', recipientConfig.secret).update(body).digest('hex');
+        } else if (
+          parsedPayload &&
+          typeof parsedPayload === 'object' &&
+          typeof parsedPayload.timestamp === 'string'
+        ) {
+          headerTimestamp = parsedPayload.timestamp;
+        }
+
         const retryFetchOptions = {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-StateSet-Signature': `sha256=${notification.signature || ''}`,
-            'X-StateSet-Timestamp': attemptTime,
+            'X-StateSet-Signature': `sha256=${signature}`,
+            'X-StateSet-Timestamp': headerTimestamp,
             'X-StateSet-Event': notification.event_type,
+            'X-StateSet-Idempotency-Key': notification.id,
+            'X-StateSet-Delivery-Id': notification.id,
           },
           body,
           signal: AbortSignal.timeout(10_000),
         };
-        const retryMtlsAgent = createMtlsAgent(recipientConfig);
-        if (retryMtlsAgent) {
-          retryFetchOptions.agent = retryMtlsAgent;
-        }
-        const response = await safeFetchUrl(notification.endpoint_url, retryFetchOptions);
+        const retryTlsOptions = buildMtlsOptions(recipientConfig);
+        const response = await safeFetchUrl(
+          notification.endpoint_url,
+          retryFetchOptions,
+          allowRedirects,
+          retryTlsOptions,
+        );
 
         if (response.ok) {
           succeeded++;

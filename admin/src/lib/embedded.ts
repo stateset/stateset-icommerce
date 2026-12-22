@@ -10,7 +10,7 @@
  */
 
 import 'server-only';
-import { addDecimal } from '@/lib/finance/decimal';
+import { addDecimal, multiplyDecimal } from '@/lib/finance/decimal';
 import {
   computeStateProofLeafSha384,
   computeStateProofMerkleRootSha384,
@@ -91,10 +91,7 @@ export interface CommerceEngine {
     listAccounts: () => Promise<GlAccount[]>;
     getTrialBalance: (asOfDate: string) => Promise<TrialBalance>;
     listJournalEntries: () => Promise<JournalEntry[]>;
-    createJournalEntry?: (
-      input: CreateJournalEntryInput,
-      actor?: string,
-    ) => Promise<JournalEntry>;
+    createJournalEntry?: (input: CreateJournalEntryInput, actor?: string) => Promise<JournalEntry>;
     postJournalEntry?: (id: string, postedBy: string) => Promise<JournalEntry>;
     reverseJournalEntry?: (id: string, reversalDate: string) => Promise<JournalEntry>;
     voidJournalEntry?: (id: string) => Promise<JournalEntry>;
@@ -1475,7 +1472,12 @@ function createMockCommerceEngine(): CommerceEngine {
         }
         return asset;
       },
-      dispose: async (id: string, proceeds: string, date?: string | null, notes?: string | null) => {
+      dispose: async (
+        id: string,
+        proceeds: string,
+        date?: string | null,
+        notes?: string | null,
+      ) => {
         const finance = getMockFinanceData();
         const asset = finance.fixedAssets.find((item) => item.id === id);
         if (!asset) {
@@ -1791,6 +1793,82 @@ export const ordersApi = {
   async getAnalytics(params?: { startDate?: string; endDate?: string }): Promise<OrderAnalytics> {
     const commerce = await getCommerceEngine();
     return commerce.orders.getAnalytics(params);
+  },
+};
+
+export interface EmbeddedPayment {
+  id: string;
+  paymentNumber?: string;
+  orderId?: string | null;
+  customerId?: string | null;
+  status: string;
+  paymentMethod?: string;
+  amount: number;
+  amountExact: string;
+  amountRefunded: number;
+  amountRefundedExact: string;
+  currency: string;
+  externalId?: string | null;
+  createdAt: string;
+}
+
+export const paymentsApi = {
+  async list(params?: {
+    orderId?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<EmbeddedPayment[]> {
+    const commerce = (await getCommerceEngine()) as unknown as {
+      payments?: {
+        list?: (filter?: Record<string, unknown>) => Promise<Array<Record<string, unknown>>>;
+      };
+    };
+    if (typeof commerce.payments?.list !== 'function') {
+      return [];
+    }
+    const rows = await commerce.payments.list(params);
+    return (Array.isArray(rows) ? rows : []).map((row) => {
+      const amountExact = String(row.amountExact ?? row.amount_exact ?? row.amount ?? '0');
+      const amountRefundedExact = String(
+        row.amountRefundedExact ?? row.amount_refunded_exact ?? row.amountRefunded ?? '0',
+      );
+      return {
+        id: String(row.id ?? ''),
+        paymentNumber:
+          typeof row.paymentNumber === 'string'
+            ? row.paymentNumber
+            : typeof row.payment_number === 'string'
+              ? row.payment_number
+              : undefined,
+        orderId:
+          typeof row.orderId === 'string'
+            ? row.orderId
+            : typeof row.order_id === 'string'
+              ? row.order_id
+              : null,
+        customerId:
+          typeof row.customerId === 'string'
+            ? row.customerId
+            : typeof row.customer_id === 'string'
+              ? row.customer_id
+              : null,
+        status: String(row.status ?? 'pending').toLowerCase(),
+        paymentMethod: String(row.paymentMethod ?? row.payment_method ?? 'card'),
+        amount: Number(amountExact) || 0,
+        amountExact,
+        amountRefunded: Number(amountRefundedExact) || 0,
+        amountRefundedExact,
+        currency: String(row.currency ?? 'USD'),
+        externalId:
+          typeof row.externalId === 'string'
+            ? row.externalId
+            : typeof row.external_id === 'string'
+              ? row.external_id
+              : null,
+        createdAt: String(row.createdAt ?? row.created_at ?? new Date().toISOString()),
+      };
+    });
   },
 };
 
@@ -2892,7 +2970,7 @@ function buildMockFinanceData(): MockFinanceData {
       index,
     ) => {
       const createdAt = formatMockDate(-400 + index * 30, index % 8);
-      const bookValue = (Number(acquisitionCost) - Number(accumulatedDepreciation)).toFixed(2);
+      const bookValue = addDecimal(acquisitionCost, accumulatedDepreciation, true);
       return {
         id: `fa_${5000 + index}`,
         assetNumber: `FA-${5000 + index}`,
@@ -3116,10 +3194,7 @@ export const generalLedgerApi = {
     return commerce.generalLedger.listJournalEntries();
   },
 
-  async createJournalEntry(
-    input: CreateJournalEntryInput,
-    actor?: string,
-  ): Promise<JournalEntry> {
+  async createJournalEntry(input: CreateJournalEntryInput, actor?: string): Promise<JournalEntry> {
     const commerce = await getCommerceEngine();
     if (typeof commerce.generalLedger.createJournalEntry !== 'function') {
       throw new Error('This engine build does not expose manual journal entry creation');
@@ -4089,10 +4164,11 @@ function createMockOperationsSections(): Pick<
       create: async (input: CreatePurchaseOrderInput) => {
         const data = getMockOperationsData();
         const now = new Date().toISOString();
-        const total = input.items.reduce(
-          (sum, item) => sum + item.quantity * Number(item.unitCostExact),
-          0,
+        const totalExact = input.items.reduce(
+          (sum, item) => addDecimal(sum, multiplyDecimal(item.quantity, item.unitCostExact)),
+          '0.00',
         );
+        const total = Number(totalExact);
         const po: PurchaseOrder = {
           id: `po_${Date.now()}_${data.purchaseOrders.length + 1}`,
           poNumber: `PO-${7100 + data.purchaseOrders.length}`,
@@ -4100,9 +4176,9 @@ function createMockOperationsSections(): Pick<
           currency: input.currency || 'USD',
           status: 'draft',
           subtotal: total,
-          subtotalExact: total.toFixed(2),
+          subtotalExact: totalExact,
           total,
-          totalExact: total.toFixed(2),
+          totalExact,
           createdAt: now,
           updatedAt: now,
         };
@@ -4170,7 +4246,8 @@ function createMockOperationsSections(): Pick<
         const location: WarehouseLocation = {
           id: nextId,
           warehouseId: input.warehouseId,
-          code: codeParts.length > 0 ? `${prefix}-${codeParts.join('-')}` : `${prefix}-LOC-${nextId}`,
+          code:
+            codeParts.length > 0 ? `${prefix}-${codeParts.join('-')}` : `${prefix}-LOC-${nextId}`,
           locationType: input.locationType,
           zone: input.zone,
           aisle: input.aisle,
@@ -4298,7 +4375,9 @@ function createMockOperationsSections(): Pick<
         const order = getMockOperationsData().workOrders.find((item) => item.id === id);
         if (!order) throw new Error(`Work order not found: ${id}`);
         const completedNum = Number(quantityCompleted);
-        order.quantityCompleted = Number.isFinite(completedNum) ? completedNum : order.quantityToBuild;
+        order.quantityCompleted = Number.isFinite(completedNum)
+          ? completedNum
+          : order.quantityToBuild;
         order.quantityCompletedExact = quantityCompleted;
         order.status = 'completed';
         order.updatedAt = new Date().toISOString();
@@ -4371,7 +4450,8 @@ function createMockOperationsSections(): Pick<
         if (input.status) ncr.status = input.status;
         if (input.severity) ncr.severity = input.severity;
         if (input.disposition) ncr.disposition = input.disposition;
-        if (input.dispositionQuantityExact) ncr.dispositionQuantityExact = input.dispositionQuantityExact;
+        if (input.dispositionQuantityExact)
+          ncr.dispositionQuantityExact = input.dispositionQuantityExact;
         if (input.rootCause) ncr.rootCause = input.rootCause;
         if (input.correctiveAction) ncr.correctiveAction = input.correctiveAction;
         return ncr;
@@ -5113,7 +5193,9 @@ interface NativeGovernanceSurface {
   listEconomicBudgetCommitments?: (budgetId: string, limit?: number) => Promise<unknown>;
 }
 
-function resolveKernelAuditHandle(commerce: NativeGovernanceSurface): NativeKernelAuditHandle | null {
+function resolveKernelAuditHandle(
+  commerce: NativeGovernanceSurface,
+): NativeKernelAuditHandle | null {
   const candidate = commerce.kernelAudit;
   if (typeof candidate === 'function') {
     const resolved = candidate();
@@ -5234,8 +5316,7 @@ function mapAnchoredPqFinality(raw: unknown): AnchoredPqFinalityCheckpoint {
     ),
     checkpointSha384: asString(row.checkpoint_sha384 ?? row.checkpointSha384),
     quorumThreshold: asNumber(row.quorum_threshold ?? row.quorumThreshold, 0),
-    requireDualFamily:
-      row.require_dual_family === true || row.requireDualFamily === true,
+    requireDualFamily: row.require_dual_family === true || row.requireDualFamily === true,
     verifiedWitnesses: Array.isArray(row.verified_witnesses ?? row.verifiedWitnesses)
       ? ((row.verified_witnesses ?? row.verifiedWitnesses) as unknown[]).filter(
           (v): v is string => typeof v === 'string',
@@ -5477,10 +5558,7 @@ export const governanceApi = {
     };
   },
 
-  async listBudgetCommitments(
-    budgetId: string,
-    limit = 50,
-  ): Promise<GovernanceBudgetCommitment[]> {
+  async listBudgetCommitments(budgetId: string, limit = 50): Promise<GovernanceBudgetCommitment[]> {
     const commerce = (await getCommerceEngine()) as unknown as NativeGovernanceSurface;
     if (typeof commerce.listEconomicBudgetCommitments !== 'function') {
       return mockGovernanceCommitments.get(budgetId) ?? [];
@@ -5551,7 +5629,8 @@ export const governanceApi = {
             ? parsed.finalized_epoch
             : (latest?.epoch ?? null),
         finalizedSequence: asNumber(parsed.finalized_sequence, latest?.endSequence ?? 0),
-        latestCheckpointSha384: asNullableString(parsed.latest_checkpoint_sha384) ?? latest?.checkpointSha384 ?? null,
+        latestCheckpointSha384:
+          asNullableString(parsed.latest_checkpoint_sha384) ?? latest?.checkpointSha384 ?? null,
         total: list.length,
         checkpoints: list,
       };

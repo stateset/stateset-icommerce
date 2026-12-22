@@ -354,9 +354,15 @@ pub(crate) async fn metrics(
         "metrics access granted"
     );
 
+    let outbox_health = state
+        .run_blocking_default(|commerce| Ok(commerce.outbox().delivery_health().ok()))
+        .await
+        .ok()
+        .flatten();
+
     Ok((
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
-        prometheus_metrics(&state),
+        prometheus_metrics_with_outbox(&state, outbox_health),
     ))
 }
 
@@ -797,7 +803,15 @@ fn bearer_token_from_header(value: &str) -> Option<&str> {
     parse_bearer_token_from_header(value).ok()
 }
 
+#[cfg(test)]
 fn prometheus_metrics(state: &AppState) -> String {
+    prometheus_metrics_with_outbox(state, None)
+}
+
+fn prometheus_metrics_with_outbox(
+    state: &AppState,
+    outbox: Option<stateset_embedded::KernelOutboxHealth>,
+) -> String {
     let mut out = String::new();
     let tenant = state.tenant_cache_metrics();
     let access = state.metrics_access_metrics();
@@ -1178,6 +1192,47 @@ fn prometheus_metrics(state: &AppState) -> String {
         "Sum of recorded order amounts.",
         engine.order_amount_total,
     );
+
+    if let Some(health) = outbox {
+        let pending_total =
+            health.ready.saturating_add(health.leased).saturating_add(health.delayed);
+        write_prometheus_gauge(
+            &mut out,
+            "stateset_kernel_outbox_ready",
+            "Number of durable kernel outbox events ready for delivery.",
+            health.ready as f64,
+        );
+        write_prometheus_gauge(
+            &mut out,
+            "stateset_kernel_outbox_leased",
+            "Number of durable kernel outbox events currently leased by relay workers.",
+            health.leased as f64,
+        );
+        write_prometheus_gauge(
+            &mut out,
+            "stateset_kernel_outbox_delayed",
+            "Number of durable kernel outbox events awaiting backoff retry.",
+            health.delayed as f64,
+        );
+        write_prometheus_gauge(
+            &mut out,
+            "stateset_kernel_outbox_dead_lettered",
+            "Number of durable kernel outbox events in the dead-letter queue.",
+            health.dead_lettered as f64,
+        );
+        write_prometheus_gauge(
+            &mut out,
+            "stateset_kernel_outbox_published",
+            "Number of durable kernel outbox events successfully published.",
+            health.published as f64,
+        );
+        write_prometheus_gauge(
+            &mut out,
+            "stateset_kernel_outbox_pending_total",
+            "Total unpublished non-dead-lettered kernel outbox backlog (ready + leased + delayed).",
+            pending_total as f64,
+        );
+    }
     write_prometheus_gauge(
         &mut out,
         "stateset_engine_payment_amount_total",

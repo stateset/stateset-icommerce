@@ -906,8 +906,8 @@ export function renderPublicStorefront({
         try {
           var cfg = await api('/api/storefront/config');
           config = cfg;
-          document.getElementById('store-title').textContent = cfg.storeName || '${safeName}';
-          document.getElementById('store-tagline').textContent = cfg.tagline || '${safeTagline}';
+          document.getElementById('store-title').textContent = cfg.storeName || ${serializeSafeJsonLd(String(storeName ?? ''))};
+          document.getElementById('store-tagline').textContent = cfg.tagline || ${serializeSafeJsonLd(String(tagline ?? ''))};
           currencyPill.textContent = cfg.currency || 'USD';
           var curSel = document.getElementById('currency-select');
           if (curSel && cfg.displayCurrencies && Object.keys(cfg.displayCurrencies).length > 0) {

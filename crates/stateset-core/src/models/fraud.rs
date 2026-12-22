@@ -193,24 +193,38 @@ pub struct FraudRuleFilter {
 }
 
 impl FraudAssessment {
-    /// Calculate the overall risk score from signals
+    /// Calculate the overall risk score from signals.
+    ///
+    /// Fails closed to `1.0` if any signal score is non-finite (`NaN` / `±Inf`).
     pub fn calculate_risk_score(signals: &[FraudSignal]) -> f64 {
         if signals.is_empty() {
             return 0.0;
+        }
+        if signals.iter().any(|s| !s.score.is_finite()) {
+            return 1.0;
         }
         // Use max signal score as the primary risk indicator
         signals.iter().map(|s| s.score).fold(0.0_f64, f64::max)
     }
 
-    /// Determine the decision based on risk score and rules
+    /// Determine the decision based on risk score and rules.
+    ///
+    /// Fails closed to at least [`FraudDecision::Review`] whenever `risk_score`,
+    /// any signal score, or any enabled rule threshold is non-finite (`NaN`/`±Inf`).
     #[must_use]
     pub fn decide(risk_score: f64, rules: &[FraudRule], signals: &[FraudSignal]) -> FraudDecision {
         let mut decision = FraudDecision::Accept;
+        let has_non_finite = !risk_score.is_finite()
+            || signals.iter().any(|s| !s.score.is_finite())
+            || rules.iter().filter(|r| r.enabled).any(|r| !r.threshold.is_finite());
 
         for rule in rules.iter().filter(|r| r.enabled) {
-            let matching_signal = signals
-                .iter()
-                .find(|s| s.signal_type == rule.signal_type && s.score >= rule.threshold);
+            let matching_signal = signals.iter().find(|s| {
+                s.signal_type == rule.signal_type
+                    && s.score.is_finite()
+                    && rule.threshold.is_finite()
+                    && s.score >= rule.threshold
+            });
 
             if matching_signal.is_some() {
                 match rule.action {
@@ -223,8 +237,8 @@ impl FraudAssessment {
             }
         }
 
-        // Fallback: high risk score triggers review
-        if risk_score >= 0.8 && decision == FraudDecision::Accept {
+        // Fail closed on any non-finite input or high risk score
+        if (has_non_finite || risk_score >= 0.8) && decision == FraudDecision::Accept {
             decision = FraudDecision::Review;
         }
 

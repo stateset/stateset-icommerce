@@ -30,9 +30,17 @@ pub struct TaxLineItemInput {
     pub id: String,
     pub sku: Option<String>,
     pub product_id: Option<String>,
-    pub quantity: f64,
-    pub unit_price: f64,
+    /// Legacy float quantity. Prefer `quantityExact` for exact decimal quantities.
+    pub quantity: Option<f64>,
+    /// Exact base-10 quantity; takes precedence over `quantity`.
+    pub quantity_exact: Option<String>,
+    /// Legacy float unit price. Prefer `unitPriceExact` for money.
+    pub unit_price: Option<f64>,
+    /// Exact base-10 unit price; takes precedence over `unitPrice`.
+    pub unit_price_exact: Option<String>,
     pub discount_amount: Option<f64>,
+    /// Exact base-10 discount amount; takes precedence over `discountAmount`.
+    pub discount_amount_exact: Option<String>,
     #[napi(ts_type = "ProductTaxCategory")]
     pub tax_category: Option<String>,
     pub tax_code: Option<String>,
@@ -47,6 +55,8 @@ pub struct TaxCalculationInput {
     pub billing_address: Option<TaxAddressInput>,
     pub customer_id: Option<String>,
     pub shipping_amount: Option<f64>,
+    /// Exact base-10 shipping amount; takes precedence over `shippingAmount`.
+    pub shipping_amount_exact: Option<String>,
     pub currency: Option<String>,
     pub transaction_date: Option<String>,
     pub prices_include_tax: Option<bool>,
@@ -83,8 +93,14 @@ pub struct CreateTaxRateInput {
     pub is_compound: Option<bool>,
     pub priority: Option<i32>,
     pub threshold_min: Option<f64>,
+    /// Exact base-10 threshold minimum; takes precedence over `thresholdMin`.
+    pub threshold_min_exact: Option<String>,
     pub threshold_max: Option<f64>,
+    /// Exact base-10 threshold maximum; takes precedence over `thresholdMax`.
+    pub threshold_max_exact: Option<String>,
     pub fixed_amount: Option<f64>,
+    /// Exact base-10 fixed tax amount; takes precedence over `fixedAmount`.
+    pub fixed_amount_exact: Option<String>,
     pub effective_from: String,
     pub effective_to: Option<String>,
 }
@@ -828,9 +844,18 @@ impl Tax {
                     sku: item.sku,
                     product_id: parse_optional_id::<uuid::Uuid>(item.product_id, "product")?
                         .map(ProductId::from),
-                    quantity: decimal_from_f64(item.quantity, "tax line item quantity")?,
-                    unit_price: decimal_from_f64(item.unit_price, "tax line item unit price")?,
-                    discount_amount: optional_decimal_from_f64(
+                    quantity: money_input(
+                        item.quantity_exact.as_deref(),
+                        item.quantity,
+                        "tax line item quantity",
+                    )?,
+                    unit_price: money_input(
+                        item.unit_price_exact.as_deref(),
+                        item.unit_price,
+                        "tax line item unit price",
+                    )?,
+                    discount_amount: optional_money_input(
+                        item.discount_amount_exact.as_deref(),
                         item.discount_amount,
                         "tax line item discount amount",
                     )?
@@ -869,7 +894,8 @@ impl Tax {
             shipping_address,
             billing_address,
             customer_id: parse_optional_id::<uuid::Uuid>(input.customer_id, "customer")?,
-            shipping_amount: optional_decimal_from_f64(
+            shipping_amount: optional_money_input(
+                input.shipping_amount_exact.as_deref(),
                 input.shipping_amount,
                 "tax shipping amount",
             )?,
@@ -886,12 +912,12 @@ impl Tax {
         convert_output(result)
     }
 
-    /// Calculate tax for a single item
+    /// Calculate tax for a single item (accepts exact decimal strings or finite numbers)
     #[napi]
     pub async fn calculate_for_item(
         &self,
-        unit_price: f64,
-        quantity: f64,
+        unit_price: Either<String, f64>,
+        quantity: Either<String, f64>,
         category: Option<String>,
         shipping_address: TaxAddressInput,
     ) -> Result<f64> {
@@ -909,14 +935,47 @@ impl Tax {
         let tax = commerce
             .tax()
             .calculate_for_item(
-                decimal_from_f64(unit_price, "tax unit price")?,
-                decimal_from_f64(quantity, "tax quantity")?,
+                decimal_from_either(unit_price, "tax unit price")?,
+                decimal_from_either(quantity, "tax quantity")?,
                 category.map(|s| parse_product_tax_category(&s)).transpose()?.unwrap_or_default(),
                 &address,
             )
             .map_err(|e| wrap(ErrCode::Internal, "Failed to calculate tax", e))?;
 
         to_f64_checked(tax, "tax amount")
+    }
+
+    /// Calculate tax for a single item without any floating-point conversion, returning an exact decimal string.
+    #[napi]
+    pub async fn calculate_for_item_exact(
+        &self,
+        unit_price: String,
+        quantity: String,
+        category: Option<String>,
+        shipping_address: TaxAddressInput,
+    ) -> Result<String> {
+        let commerce = self.commerce.get()?;
+
+        let address = stateset_core::TaxAddress {
+            line1: shipping_address.line1,
+            line2: shipping_address.line2,
+            city: shipping_address.city,
+            state: shipping_address.state,
+            postal_code: shipping_address.postal_code,
+            country: shipping_address.country,
+        };
+
+        let tax = commerce
+            .tax()
+            .calculate_for_item(
+                parse_decimal_str(&unit_price, "tax unit price")?,
+                parse_decimal_str(&quantity, "tax quantity")?,
+                category.map(|s| parse_product_tax_category(&s)).transpose()?.unwrap_or_default(),
+                &address,
+            )
+            .map_err(|e| wrap(ErrCode::Internal, "Failed to calculate tax", e))?;
+
+        Ok(tax.to_string())
     }
 
     /// Get the effective tax rate for an address and category
@@ -1112,9 +1171,21 @@ impl Tax {
             description: input.description,
             is_compound: input.is_compound.unwrap_or(false),
             priority: input.priority.unwrap_or(0),
-            threshold_min: optional_decimal_from_f64(input.threshold_min, "tax threshold min")?,
-            threshold_max: optional_decimal_from_f64(input.threshold_max, "tax threshold max")?,
-            fixed_amount: optional_decimal_from_f64(input.fixed_amount, "tax fixed amount")?,
+            threshold_min: optional_money_input(
+                input.threshold_min_exact.as_deref(),
+                input.threshold_min,
+                "tax threshold min",
+            )?,
+            threshold_max: optional_money_input(
+                input.threshold_max_exact.as_deref(),
+                input.threshold_max,
+                "tax threshold max",
+            )?,
+            fixed_amount: optional_money_input(
+                input.fixed_amount_exact.as_deref(),
+                input.fixed_amount,
+                "tax fixed amount",
+            )?,
             effective_from,
             effective_to: parse_optional_date(input.effective_to, "effective to")?,
         };

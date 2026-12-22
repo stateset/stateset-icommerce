@@ -80,6 +80,8 @@ const READ_ONLY_PREFIXES = new Set([
 const READ_ONLY_OVERRIDES = {
   // Every analytics method is a report, whatever its name.
   'analytics.*': true,
+  // "calculateRollup" persists rolled-up cost records and updates item_costs.
+  'costAccounting.calculateRollup': false,
   // "find" — but creates the customer when missing.
   'customers.findOrCreate': false,
   // Reads phrased without a verb.

@@ -2,7 +2,25 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  isAsymmetricConnectorAlgorithm,
+  isPqConnectorAlgorithm,
+  generatePublisherKeypair,
+  signAttestationAsymmetric,
+  verifyAttestationAsymmetric,
+  loadPublisherKeyRegistrySync,
+  registerTrustedPublisherKey,
+  revokePublisherKey,
+  listTrustedPublisherKeys,
+} from './publisher-keys.js';
+
+export {
+  generatePublisherKeypair,
+  registerTrustedPublisherKey,
+  revokePublisherKey,
+  listTrustedPublisherKeys,
+};
 
 export const CONNECTOR_SCHEMA_VERSION = 'wasm-connector/v1';
 export const CONNECTOR_CATALOG_SCHEMA_VERSION = 'wasm-catalog/v1';
@@ -373,20 +391,42 @@ function buildConnectorAttestation({
   signingKey = null,
   keyId = null,
   signedBy = null,
+  algorithm = null,
+  privateKey = null,
 } = {}) {
   const payload = buildConnectorAttestationPayload(entry);
   const payloadText = stableStringify(payload);
   const payloadHash = sha256Buffer(Buffer.from(payloadText));
+
+  if (algorithm && isAsymmetricConnectorAlgorithm(algorithm)) {
+    const signed = signAttestationAsymmetric({ payloadText, algorithm, privateKey });
+    return {
+      schemaVersion: CONNECTOR_ATTESTATION_SCHEMA_VERSION,
+      algorithm: signed.algorithm,
+      digestAlgorithm: signed.digestAlgorithm,
+      payloadHash,
+      ...(signed.payloadSha384 ? { payloadSha384: signed.payloadSha384 } : {}),
+      signature: signed.signature,
+      ...(signed.ed25519Signature ? { ed25519Signature: signed.ed25519Signature } : {}),
+      ...(signed.pqSignature ? { pqSignature: signed.pqSignature } : {}),
+      keyId: keyId ? String(keyId) : null,
+      signedBy: signedBy ? String(signedBy) : 'publisher-key',
+      signedAt: new Date().toISOString(),
+    };
+  }
+
   const key = resolveConnectorSigningKey(signingKey);
-  const algorithm = key ? CONNECTOR_ATTESTATION_ALGO_HMAC : CONNECTOR_ATTESTATION_ALGO_UNSIGNED;
+  const resolvedAlgorithm = key
+    ? CONNECTOR_ATTESTATION_ALGO_HMAC
+    : CONNECTOR_ATTESTATION_ALGO_UNSIGNED;
   const signature =
-    algorithm === CONNECTOR_ATTESTATION_ALGO_HMAC
+    resolvedAlgorithm === CONNECTOR_ATTESTATION_ALGO_HMAC
       ? createHmac('sha256', key).update(payloadText).digest('hex')
       : payloadHash;
 
   return {
     schemaVersion: CONNECTOR_ATTESTATION_SCHEMA_VERSION,
-    algorithm,
+    algorithm: resolvedAlgorithm,
     payloadHash,
     signature,
     keyId: keyId ? String(keyId) : null,
@@ -395,7 +435,20 @@ function buildConnectorAttestation({
   };
 }
 
-function verifyConnectorEntryAttestation({ entry, signingKey = null } = {}) {
+function constantTimeHexEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function verifyConnectorEntryAttestation({
+  entry,
+  signingKey = null,
+  connectorHome = null,
+  trustedKeys = null,
+  publicKey = null,
+} = {}) {
   const attestation = entry?.attestation;
   if (!attestation || typeof attestation !== 'object') {
     return {
@@ -404,7 +457,7 @@ function verifyConnectorEntryAttestation({ entry, signingKey = null } = {}) {
       hasAttestation: false,
       algorithm: null,
       keyRequired: false,
-      keyAvailable: Boolean(resolveConnectorSigningKey(signingKey)),
+      keyAvailable: Boolean(resolveConnectorSigningKey(signingKey) || publicKey),
       checks: {
         payloadHashMatches: false,
         signatureMatches: false,
@@ -417,8 +470,82 @@ function verifyConnectorEntryAttestation({ entry, signingKey = null } = {}) {
   const payloadHash = sha256Buffer(Buffer.from(payloadText));
   const algorithm = String(attestation.algorithm || '').trim();
   const signature = String(attestation.signature || '').trim();
-  const key = resolveConnectorSigningKey(signingKey);
+  const payloadHashMatches = constantTimeHexEqual(attestation.payloadHash, payloadHash);
 
+  if (isAsymmetricConnectorAlgorithm(algorithm)) {
+    const registryKeys = Array.isArray(trustedKeys)
+      ? trustedKeys
+      : connectorHome
+        ? loadPublisherKeyRegistrySync(connectorHome).keys
+        : [];
+    const matchedKey = attestation.keyId
+      ? registryKeys.find((k) => k.keyId === attestation.keyId)
+      : null;
+
+    if (matchedKey && matchedKey.status === 'revoked') {
+      return {
+        valid: false,
+        reason: 'key_revoked',
+        hasAttestation: true,
+        algorithm,
+        keyRequired: true,
+        keyAvailable: true,
+        keyId: matchedKey.keyId,
+        revokedAt: matchedKey.revokedAt || null,
+        checks: {
+          payloadHashMatches,
+          signatureMatches: false,
+          keyTrusted: false,
+          keyNotRevoked: false,
+        },
+      };
+    }
+
+    const resolvedPubKey =
+      matchedKey && matchedKey.algorithm === algorithm ? matchedKey.publicKey : publicKey;
+    if (!resolvedPubKey) {
+      return {
+        valid: false,
+        reason: 'untrusted_publisher_key',
+        hasAttestation: true,
+        algorithm,
+        keyRequired: true,
+        keyAvailable: false,
+        keyId: attestation.keyId || null,
+        checks: {
+          payloadHashMatches,
+          signatureMatches: false,
+          keyTrusted: false,
+          keyNotRevoked: true,
+        },
+      };
+    }
+
+    const signatureMatches = verifyAttestationAsymmetric({
+      payloadText,
+      attestation,
+      publicKey: resolvedPubKey,
+    });
+    const valid = payloadHashMatches && signatureMatches;
+    return {
+      valid,
+      reason: valid ? null : !payloadHashMatches ? 'payload_hash_mismatch' : 'signature_mismatch',
+      hasAttestation: true,
+      algorithm,
+      keyRequired: true,
+      keyAvailable: true,
+      keyId: attestation.keyId || null,
+      postQuantum: isPqConnectorAlgorithm(algorithm),
+      checks: {
+        payloadHashMatches,
+        signatureMatches,
+        keyTrusted: true,
+        keyNotRevoked: true,
+      },
+    };
+  }
+
+  const key = resolveConnectorSigningKey(signingKey);
   let expectedSignature = null;
   let reason = null;
   let keyRequired = false;
@@ -436,9 +563,10 @@ function verifyConnectorEntryAttestation({ entry, signingKey = null } = {}) {
     reason = 'unsupported_algorithm';
   }
 
-  const payloadHashMatches = String(attestation.payloadHash || '') === payloadHash;
   const signatureMatches =
-    expectedSignature !== null && signature.length > 0 && signature === expectedSignature;
+    expectedSignature !== null &&
+    signature.length > 0 &&
+    constantTimeHexEqual(signature, expectedSignature);
   const valid = reason === null && payloadHashMatches && signatureMatches;
 
   if (!valid && reason === null) {
@@ -591,7 +719,13 @@ function assessConnectorEntrySafety({
   }
 
   if (verification.valid) {
-    score += verification.algorithm === CONNECTOR_ATTESTATION_ALGO_HMAC ? 15 : 8;
+    if (isPqConnectorAlgorithm(verification.algorithm)) {
+      score += 20;
+    } else if (isAsymmetricConnectorAlgorithm(verification.algorithm)) {
+      score += 18;
+    } else {
+      score += verification.algorithm === CONNECTOR_ATTESTATION_ALGO_HMAC ? 15 : 8;
+    }
   } else {
     score -= 20;
     riskFlags.push(`attestation_${verification.reason || 'invalid'}`);
@@ -1040,7 +1174,11 @@ export async function publishConnector({
   entry.attestation = buildConnectorAttestation({ entry, signingKey });
   entry.safetyAssessment = assessConnectorEntrySafety({
     entry,
-    attestationVerification: verifyConnectorEntryAttestation({ entry, signingKey }),
+    attestationVerification: verifyConnectorEntryAttestation({
+      entry,
+      signingKey,
+      connectorHome: resolvedHome,
+    }),
   });
 
   if (existingIndex >= 0) {
@@ -1063,13 +1201,20 @@ export async function signConnectorAttestation({
   keyId = null,
   signedBy = null,
   signingKey = null,
+  algorithm = null,
+  privateKey = null,
+  publicKey = null,
 } = {}) {
   const resolvedHome = getConnectorHome({ connectorHome });
-  const key = resolveConnectorSigningKey(signingKey);
-  if (!key) {
+  const isAsymmetric = Boolean(algorithm && isAsymmetricConnectorAlgorithm(algorithm));
+  const key = isAsymmetric ? null : resolveConnectorSigningKey(signingKey);
+  if (!isAsymmetric && !key) {
     throw new Error(
       'Connector signing key is required. Set STATESET_CONNECTOR_SIGNING_KEY before signing attestations.',
     );
+  }
+  if (isAsymmetric && !privateKey) {
+    throw new Error(`Private key is required when signing with ${algorithm}.`);
   }
 
   const catalog = await loadCatalog(resolvedHome);
@@ -1079,14 +1224,19 @@ export async function signConnectorAttestation({
     signingKey: key,
     keyId,
     signedBy,
+    algorithm: isAsymmetric ? algorithm : null,
+    privateKey: isAsymmetric ? privateKey : null,
   });
   const updated = { ...entry, attestation };
+  const verification = verifyConnectorEntryAttestation({
+    entry: updated,
+    signingKey: key,
+    connectorHome: resolvedHome,
+    publicKey,
+  });
   updated.safetyAssessment = assessConnectorEntrySafety({
     entry: updated,
-    attestationVerification: verifyConnectorEntryAttestation({
-      entry: updated,
-      signingKey: key,
-    }),
+    attestationVerification: verification,
     signingKey: key,
   });
   catalog.connectors[index] = updated;
@@ -1096,7 +1246,7 @@ export async function signConnectorAttestation({
     success: true,
     connectorHome: resolvedHome,
     connector: updated,
-    verification: verifyConnectorEntryAttestation({ entry: updated, signingKey: key }),
+    verification,
   };
 }
 
@@ -1105,11 +1255,19 @@ export async function verifyConnectorAttestation({
   connectorId,
   version = null,
   signingKey = null,
+  trustedKeys = null,
+  publicKey = null,
 } = {}) {
   const resolvedHome = getConnectorHome({ connectorHome });
   const catalog = await loadCatalog(resolvedHome);
   const { entry } = resolveCatalogConnectorEntry(catalog, connectorId, version);
-  const verification = verifyConnectorEntryAttestation({ entry, signingKey });
+  const verification = verifyConnectorEntryAttestation({
+    entry,
+    signingKey,
+    connectorHome: resolvedHome,
+    trustedKeys,
+    publicKey,
+  });
 
   return {
     success: true,
@@ -1136,7 +1294,11 @@ export async function assessConnectorSafety({
   const resolvedHome = getConnectorHome({ connectorHome });
   const catalog = await loadCatalog(resolvedHome);
   const { entry } = resolveCatalogConnectorEntry(catalog, connectorId, version);
-  const verification = verifyConnectorEntryAttestation({ entry, signingKey });
+  const verification = verifyConnectorEntryAttestation({
+    entry,
+    signingKey,
+    connectorHome: resolvedHome,
+  });
   const safetyAssessment = assessConnectorEntrySafety({
     entry,
     attestationVerification: verification,
@@ -1174,7 +1336,11 @@ export async function certifyConnector({
   const resolvedHome = getConnectorHome({ connectorHome });
   const catalog = await loadCatalog(resolvedHome);
   const { entry, index } = resolveCatalogConnectorEntry(catalog, connectorId, version);
-  const verification = verifyConnectorEntryAttestation({ entry, signingKey });
+  const verification = verifyConnectorEntryAttestation({
+    entry,
+    signingKey,
+    connectorHome: resolvedHome,
+  });
   const safetyAssessment = assessConnectorEntrySafety({
     entry,
     attestationVerification: verification,
@@ -1265,7 +1431,11 @@ export async function installConnector({
   const strict = isStrictConnectorVerificationEnabled(verifyStrict);
   const certificationRequired = isConnectorCertificationRequired(requireCertified);
   const requiredMinSafetyScore = resolveConnectorMinSafetyScore(minSafetyScore);
-  const attestationVerification = verifyConnectorEntryAttestation({ entry: selected, signingKey });
+  const attestationVerification = verifyConnectorEntryAttestation({
+    entry: selected,
+    signingKey,
+    connectorHome: resolvedHome,
+  });
   const safetyAssessment = assessConnectorEntrySafety({
     entry: selected,
     attestationVerification,
@@ -1424,6 +1594,139 @@ export async function getInstalledConnector({ connectorHome, connectorId, versio
   };
 }
 
+export async function verifyInstalledConnectorForExecution({
+  connectorHome,
+  connectorId,
+  version = null,
+  verifyStrict = null,
+  requireCertified = null,
+  minSafetyScore = null,
+  signingKey = null,
+} = {}) {
+  const resolvedHome = getConnectorHome({ connectorHome });
+  const manifest = await resolveInstalledManifest(resolvedHome, connectorId, version);
+  const strict = isStrictConnectorVerificationEnabled(verifyStrict);
+  const certificationRequired = isConnectorCertificationRequired(requireCertified);
+  const requiredMinSafetyScore = resolveConnectorMinSafetyScore(minSafetyScore);
+  const attestationVerification = verifyConnectorEntryAttestation({
+    entry: manifest,
+    signingKey,
+    connectorHome: resolvedHome,
+  });
+  const safetyAssessment = assessConnectorEntrySafety({
+    entry: manifest,
+    attestationVerification,
+  });
+  assertConnectorAttestationPolicy({
+    verification: attestationVerification,
+    strict,
+    connectorId: manifest.id,
+    version: manifest.version,
+    operation: 'execute',
+  });
+  assertConnectorCertificationPolicy({
+    entry: manifest,
+    safetyAssessment,
+    requireCertified: certificationRequired,
+    minSafetyScore: requiredMinSafetyScore,
+    connectorId: manifest.id,
+    version: manifest.version,
+    operation: 'execute',
+  });
+  const modulePath =
+    manifest.modulePath || getModulePath(resolvedHome, manifest.id, manifest.version);
+  if (!(await pathExists(modulePath))) {
+    throw new Error(`Installed connector module is missing: ${modulePath}`);
+  }
+  if (strict && (await sha256File(modulePath)) !== manifest.wasmSha256) {
+    throw new Error('Installed module integrity verification failed');
+  }
+
+  return {
+    manifest,
+    modulePath,
+    expectedSha256: manifest.wasmSha256,
+    runtimeKind: normalizeRuntimeKind(manifest?.runtime?.kind || 'native-export'),
+    strict,
+    certificationRequired,
+    requiredMinSafetyScore,
+    attestationVerification,
+    safetyAssessment,
+  };
+}
+
+/**
+ * Execute an installed connector module inside an isolated worker after the
+ * parent process has already verified attestation and certification using the
+ * signing key (so the signing key never enters worker memory).
+ */
+export async function executePreverifiedConnectorAction({
+  connectorHome,
+  connectorId,
+  version = null,
+  action,
+  params = {},
+  context = {},
+  timeoutMs = null,
+  isolatedWorkspace = true,
+  expectedSha256,
+} = {}) {
+  if (typeof expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedSha256)) {
+    throw new Error('Verified module digest is required for isolated connector execution');
+  }
+  const resolvedHome = getConnectorHome({ connectorHome });
+  const manifest = await resolveInstalledManifest(resolvedHome, connectorId, version);
+  const actionName = normalizeActionName(action);
+  const actionDef = (manifest.actions || []).find((entry) => entry?.name === actionName);
+  if (!actionDef) {
+    throw new Error(
+      `Connector "${manifest.id}@${manifest.version}" does not expose action "${actionName}".`,
+    );
+  }
+
+  const runtimeKind = normalizeRuntimeKind(manifest?.runtime?.kind || 'native-export');
+  const effectiveTimeoutMs =
+    timeoutMs === null || timeoutMs === undefined ? actionDef.timeoutMs || null : Number(timeoutMs);
+  const modulePath =
+    manifest.modulePath || getModulePath(resolvedHome, manifest.id, manifest.version);
+  if (!(await pathExists(modulePath))) {
+    throw new Error(`Installed connector module is missing: ${modulePath}`);
+  }
+  if ((await sha256File(modulePath)) !== expectedSha256) {
+    throw new Error('Installed module integrity verification failed');
+  }
+
+  const result =
+    runtimeKind === 'wasi-command'
+      ? await executeWasiCommandAction({
+          modulePath,
+          connectorId: manifest.id,
+          connectorVersion: manifest.version,
+          action: actionDef,
+          params: params || {},
+          context: context || {},
+          timeoutMs: effectiveTimeoutMs,
+          workingDirectory: isolatedWorkspace ? null : path.dirname(modulePath),
+        })
+      : await executeNativeExportAction({
+          modulePath,
+          action: actionDef,
+          params: params || {},
+          timeoutMs: effectiveTimeoutMs,
+        });
+
+  return {
+    action: actionDef.name,
+    output: result.output,
+    execution: {
+      requestId: randomUUID(),
+      runtime: runtimeKind,
+      timeoutMs: effectiveTimeoutMs,
+      ...result.execution,
+    },
+  };
+}
+
 export async function executeInstalledConnectorAction({
   connectorHome,
   connectorId,
@@ -1443,7 +1746,11 @@ export async function executeInstalledConnectorAction({
   const strict = isStrictConnectorVerificationEnabled(verifyStrict);
   const certificationRequired = isConnectorCertificationRequired(requireCertified);
   const requiredMinSafetyScore = resolveConnectorMinSafetyScore(minSafetyScore);
-  const attestationVerification = verifyConnectorEntryAttestation({ entry: manifest, signingKey });
+  const attestationVerification = verifyConnectorEntryAttestation({
+    entry: manifest,
+    signingKey,
+    connectorHome: resolvedHome,
+  });
   const safetyAssessment = assessConnectorEntrySafety({
     entry: manifest,
     attestationVerification,

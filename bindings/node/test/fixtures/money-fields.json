@@ -119,6 +119,7 @@
     "ReturnMetricsOutput": ["returnRatePercent"],
     "RevenueForecastOutput": ["confidenceLevel"],
     "ReviewSummaryOutput": ["averageRating"],
+    "SalesSummaryOutput": ["orderCountChangePercent", "revenueChangePercent"],
     "SearchFieldOutput": ["weight"],
     "SkuBackorderSummaryOutput": ["totalQuantity"],
     "SubscriptionOutput": ["discountPercent"],

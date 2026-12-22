@@ -1821,14 +1821,46 @@ impl CreditRepository for SqliteCreditRepository {
         match account {
             Some(acc) => {
                 let holds = self.get_active_holds(customer_id)?;
+                let conn =
+                    self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT due_date, balance_due
+                         FROM invoices
+                         WHERE customer_id = ?1
+                           AND status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')",
+                    )
+                    .map_err(map_db_error)?;
+                let rows = stmt
+                    .query_map([customer_id.to_string()], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(map_db_error)?;
+
+                let mut open_invoices = Vec::new();
+                for row in rows {
+                    let (due_str, balance_str) = row.map_err(map_db_error)?;
+                    let due_date =
+                        super::parse_helpers::parse_datetime(&due_str, "invoice", "due_date")?;
+                    let balance = super::parse_helpers::parse_decimal(
+                        &balance_str,
+                        "invoice",
+                        "balance_due",
+                    )?;
+                    if balance > Decimal::ZERO {
+                        open_invoices.push((due_date, balance));
+                    }
+                }
+                let (oldest_due_date, days_past_due) =
+                    crate::rules::credit::delinquency_from_invoices(&open_invoices, Utc::now());
 
                 Ok(Some(CustomerCreditSummary {
                     customer_id,
                     credit_limit: acc.credit_limit,
                     current_balance: acc.current_balance,
                     available_credit: acc.available_credit,
-                    oldest_due_date: None, // Would need AR data to calculate
-                    days_past_due: 0,
+                    oldest_due_date,
+                    days_past_due,
                     hold_count: holds.len() as i32,
                 }))
             }
@@ -1837,22 +1869,50 @@ impl CreditRepository for SqliteCreditRepository {
     }
 
     fn get_aging_report(&self) -> Result<Vec<(CustomerId, CreditAgingBucket)>> {
-        // Simplified aging report - returns customers with their current balance bucketed
         let accounts = self.list_credit_accounts(CreditAccountFilter::default())?;
-        let mut report = Vec::new();
+        if accounts.is_empty() {
+            return Ok(Vec::new());
+        }
 
+        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT customer_id, due_date, balance_due
+                 FROM invoices
+                 WHERE status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')",
+            )
+            .map_err(map_db_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })
+            .map_err(map_db_error)?;
+
+        let mut invoices_by_customer =
+            std::collections::HashMap::<CustomerId, Vec<(chrono::DateTime<Utc>, Decimal)>>::new();
+        for row in rows {
+            let (cust_str, due_str, balance_str) = row.map_err(map_db_error)?;
+            let cust_id: CustomerId =
+                super::parse_helpers::parse_uuid(&cust_str, "invoice", "customer_id")?.into();
+            let due_date = super::parse_helpers::parse_datetime(&due_str, "invoice", "due_date")?;
+            let balance =
+                super::parse_helpers::parse_decimal(&balance_str, "invoice", "balance_due")?;
+            if balance > Decimal::ZERO {
+                invoices_by_customer.entry(cust_id).or_default().push((due_date, balance));
+            }
+        }
+
+        let now = Utc::now();
+        let mut report = Vec::with_capacity(accounts.len());
         for acc in accounts {
-            report.push((
-                acc.customer_id,
-                CreditAgingBucket {
-                    current: acc.current_balance,
-                    days_1_30: Decimal::ZERO,
-                    days_31_60: Decimal::ZERO,
-                    days_61_90: Decimal::ZERO,
-                    days_over_90: Decimal::ZERO,
-                    total: acc.current_balance,
-                },
-            ));
+            let open_invoices =
+                invoices_by_customer.get(&acc.customer_id).map(Vec::as_slice).unwrap_or(&[]);
+            let bucket = crate::rules::credit::aging_bucket_from_invoices(
+                acc.current_balance,
+                open_invoices,
+                now,
+            );
+            report.push((acc.customer_id, bucket));
         }
 
         Ok(report)

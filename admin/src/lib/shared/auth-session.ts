@@ -11,7 +11,6 @@ import { getServerStateSetApiUrl } from '@/lib/stateset-api-url';
 
 export const ADMIN_SESSION_COOKIE = 'stateset_admin_session';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 12;
-const API_URL = getServerStateSetApiUrl();
 
 function normalizeToken(token: string | null | undefined): string | null {
   if (typeof token !== 'string') return null;
@@ -64,12 +63,12 @@ export async function requireServerSessionToken(
 }
 
 /**
- * Auth guard for server actions. Requires the admin session cookie and
- * throws `AppError.unauthorized` when it is missing — except in the
- * auth-disabled dev mode, where it is skipped exactly like the middleware
- * bypass (`isAdminAuthDisabled()` is ignored in production).
+ * Auth guard for server actions. Requires a valid, upstream-verified admin
+ * session cookie and throws `AppError.unauthorized` when missing, expired, or
+ * forged — except in the auth-disabled dev mode, where it is skipped exactly
+ * like the middleware bypass (`isAdminAuthDisabled()` is ignored in production).
  *
- * Returns the session token, or `null` when auth is disabled.
+ * Returns the verified session token, or `null` when auth is disabled.
  */
 export async function requireAdminSession(
   message: string = 'Authentication required',
@@ -77,7 +76,12 @@ export async function requireAdminSession(
   if (isAdminAuthDisabled()) {
     return null;
   }
-  return requireServerSessionToken(message);
+  const token = await requireServerSessionToken(message);
+  const valid = await validateSessionToken(token);
+  if (!valid) {
+    throw AppError.unauthorized('Session expired or invalid');
+  }
+  return token;
 }
 
 export function setSessionCookie(response: NextResponse, token: string): NextResponse {
@@ -108,26 +112,75 @@ export function isAuthenticatedRequest(request: NextRequest): boolean {
   );
 }
 
+const ALLOWED_ADMIN_ROLES = new Set(['admin', 'owner']);
+
+function hasDisallowedRole(candidate: Record<string, unknown>): boolean {
+  if (!('role' in candidate) || candidate.role === undefined || candidate.role === null) {
+    return false;
+  }
+  if (typeof candidate.role !== 'string') {
+    return true;
+  }
+  return !ALLOWED_ADMIN_ROLES.has(candidate.role.trim().toLowerCase());
+}
+
+function isAuthenticatedSessionPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return false;
+  }
+  const record = payload as Record<string, unknown>;
+  if (record.authenticated === false) {
+    return false;
+  }
+  const data =
+    record.data && typeof record.data === 'object' && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>)
+      : null;
+  const candidate = record.user ?? data?.user ?? data ?? record;
+  if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+    if (hasDisallowedRole(candidate as Record<string, unknown>)) {
+      return false;
+    }
+  }
+  if (hasDisallowedRole(record)) {
+    return false;
+  }
+  if (record.authenticated === true) {
+    return true;
+  }
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return false;
+  }
+  const id = (candidate as Record<string, unknown>).id;
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
 export async function validateSessionToken(token: string): Promise<boolean> {
   if (isAdminAuthDisabled()) {
     return true;
   }
 
-  if (!normalizeToken(token)) {
+  const normalized = normalizeToken(token);
+  if (!normalized) {
     return false;
   }
 
   try {
-    const response = await fetch(`${API_URL}/api/auth/me`, {
+    const response = await fetch(`${getServerStateSetApiUrl()}/api/auth/me`, {
       method: 'GET',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${normalized}`,
       },
       cache: 'no-store',
+      redirect: 'error',
       signal: AbortSignal.timeout(5_000),
     });
-    return response.ok;
+    if (!response.ok || typeof response.json !== 'function') {
+      return false;
+    }
+    const payload: unknown = await response.json();
+    return isAuthenticatedSessionPayload(payload);
   } catch {
     return false;
   }

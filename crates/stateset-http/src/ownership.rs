@@ -95,15 +95,22 @@ fn customer_for_request(config: &OwnershipConfig, request: &Request<Body>) -> Op
     config.customer_principals.get(actor).copied()
 }
 
+/// Extension attached by [`enforce_ownership`] when a request is authenticated
+/// as a customer-scoped principal. Handlers inspect `Option<Extension<CustomerPrincipal>>`
+/// to forbid operator-only fields (arbitrary prices, discounts, account status, etc.).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CustomerPrincipal(pub CustomerId);
+
 /// Axum middleware enforcing customer ownership on `/api/v1`.
 pub(crate) async fn enforce_ownership(
     State(config): State<OwnershipConfig>,
-    request: Request<Body>,
+    mut request: Request<Body>,
     next: Next,
 ) -> Response {
     let Some(customer) = customer_for_request(&config, &request) else {
         return next.run(request).await;
     };
+    request.extensions_mut().insert(CustomerPrincipal(customer));
     if !request.uri().path().starts_with("/api/v1") {
         return next.run(request).await;
     }

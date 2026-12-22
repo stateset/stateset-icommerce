@@ -19,7 +19,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Commerce getters | 68 |
 | Mapped getters | 68 |
 | Audited classes | 32 |
-| Audited methods | 808 |
+| Audited methods | 809 |
 | Mapped audited methods | 668 |
 | Fully covered | no |
 
@@ -127,7 +127,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Serials` | 30 | 15 | 15 | 0 | 0 |
 | `Shipments` | 23 | 22 | 1 | 0 | 0 |
 | `Subscriptions` | 30 | 30 | 0 | 0 | 0 |
-| `Tax` | 21 | 21 | 0 | 0 | 0 |
+| `Tax` | 22 | 21 | 1 | 0 | 0 |
 | `Warehouse` | 39 | 28 | 11 | 0 | 0 |
 | `Warranties` | 24 | 18 | 6 | 0 | 0 |
 | `WorkOrders` | 23 | 14 | 9 | 0 | 0 |
@@ -244,6 +244,7 @@ None.
 - `Serials.update`
 - `Serials.validate`
 - `Shipments.addEvent`
+- `Tax.calculateForItemExact`
 - `Warehouse.adjustBinLevel`
 - `Warehouse.adjustInventory`
 - `Warehouse.createBin`

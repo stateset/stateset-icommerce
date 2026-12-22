@@ -164,7 +164,7 @@ export async function importTaxRatesCsv(commerce, csvText, options = {}) {
       jurisdictionId: jurisdiction.id,
       taxType: item.taxType,
       productCategory: item.productCategory,
-      rate: Number(item.rate),
+      rateExact: String(item.rate),
       name: item.name,
       effectiveFrom: item.effectiveFrom,
     });

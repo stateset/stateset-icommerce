@@ -1084,7 +1084,9 @@ impl ServerBuilder {
         // create endpoints.
         let idempotency_layer = crate::idempotency::IdempotencyLayer::new()
             .with_required_keys(self.require_idempotency_keys)
+            .with_max_body_bytes(self.max_request_body_bytes)
             .with_app_state(self.state.clone());
+        let require_tenant_header = self.state.tenant_db_dir().is_some();
         let mut router = routes::api_router_with_options(
             self.max_request_body_bytes,
             idempotency_layer,
@@ -1095,7 +1097,7 @@ impl ServerBuilder {
             router = router.layer(from_fn_with_state(ownership, enforce_ownership));
         }
         router = router.layer(axum::middleware::map_response(crate::error::json_client_errors));
-        middleware::apply_middleware(
+        middleware::apply_middleware_with_tenant_requirement(
             router,
             self.enable_cors,
             self.enable_request_id,
@@ -1103,6 +1105,7 @@ impl ServerBuilder {
             authz_config,
             misconfigured_auth_message,
             self.rate_limit,
+            require_tenant_header,
         )
     }
 
@@ -1166,6 +1169,21 @@ impl ServerBuilder {
         if let Some(message) = self.api_auth_error() {
             return Err(HttpError::BadRequest(format!("Refusing to start: {message}")));
         }
+
+        let strict_cnsa2 = crate::routes::kernel::is_http_cnsa2_strict_enabled();
+        let pq_policy_env = std::env::var(crate::routes::kernel::PQ_FINALITY_POLICY_ENV).ok();
+        let cors_origins_env = std::env::var("STATESET_HTTP_ALLOWED_ORIGINS").ok();
+        validate_startup_security_from_values(
+            addr.ip().is_loopback(),
+            strict_cnsa2,
+            self.allow_unauthenticated,
+            self.require_idempotency_keys,
+            metrics_token.is_some() || self.state.has_metrics_ip_allowlist(),
+            self.trusted_gateway_controls,
+            self.enable_cors,
+            pq_policy_env.as_deref(),
+            cors_origins_env.as_deref(),
+        )?;
 
         if !addr.ip().is_loopback() && !self.trusted_gateway_controls {
             if trust_actor_headers_for_authz {
@@ -1330,6 +1348,72 @@ impl ServerBuilder {
 
         Ok(())
     }
+}
+
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+fn validate_startup_security_from_values(
+    is_loopback: bool,
+    strict_cnsa2: bool,
+    allow_unauthenticated: bool,
+    require_idempotency_keys: bool,
+    has_metrics_protection: bool,
+    trusted_gateway_controls: bool,
+    enable_cors: bool,
+    pq_policy_env: Option<&str>,
+    cors_origins_env: Option<&str>,
+) -> Result<(), HttpError> {
+    let trimmed_pq = pq_policy_env.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(raw) = trimmed_pq {
+        crate::routes::kernel::validate_operator_pq_finality_policy_json(raw, strict_cnsa2)
+            .map_err(|err| HttpError::BadRequest(format!("Refusing to start: {err}")))?;
+    }
+
+    if !is_loopback && strict_cnsa2 {
+        if trimmed_pq.is_none() {
+            return Err(HttpError::BadRequest(format!(
+                "Refusing to start on a non-loopback address in CNSA 2.0 strict mode without \
+                 operator-configured {} witness policy.",
+                crate::routes::kernel::PQ_FINALITY_POLICY_ENV
+            )));
+        }
+        if allow_unauthenticated {
+            return Err(HttpError::BadRequest(
+                "Refusing to start with allow_unauthenticated on a non-loopback address in CNSA \
+                 2.0 strict mode."
+                    .to_string(),
+            ));
+        }
+        if !require_idempotency_keys {
+            return Err(HttpError::BadRequest(
+                "Refusing to disable required idempotency keys on a non-loopback address in CNSA \
+                 2.0 strict mode."
+                    .to_string(),
+            ));
+        }
+    }
+
+    if !is_loopback && !has_metrics_protection && !trusted_gateway_controls {
+        return Err(HttpError::BadRequest(
+            "Refusing to expose /metrics without authentication or an IP/CIDR allowlist on a \
+             non-loopback address. Configure metrics auth, a metrics IP allowlist, or acknowledge \
+             upstream gateway controls with ServerBuilder::with_trusted_gateway_controls."
+                .to_string(),
+        ));
+    }
+
+    if !is_loopback
+        && enable_cors
+        && let Some(raw_origins) = cors_origins_env
+        && raw_origins.split(',').any(|origin| origin.trim() == "*")
+    {
+        return Err(HttpError::BadRequest(
+            "Refusing to start on a non-loopback address with wildcard '*' in \
+             STATESET_HTTP_ALLOWED_ORIGINS. List explicit allowed origins instead."
+                .to_string(),
+        ));
+    }
+
+    Ok(())
 }
 
 async fn os_shutdown_signal() {
@@ -2433,5 +2517,120 @@ mod tests {
             .expect("graceful shutdown must complete promptly")
             .expect("server task should not panic");
         assert!(result.is_ok(), "serve_with_shutdown returned error: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn built_router_single_tenant_bearer_auth_works_without_tenant_header() {
+        let builder = ServerBuilder::new(test_commerce());
+        let token =
+            builder.bearer_auth_token().expect("default auth token should be present").to_string();
+        let router = builder.build();
+
+        let resp = router
+            .oneshot(
+                Request::get("/api/v1/orders")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn built_router_idempotency_enforces_configured_max_body_bytes() {
+        let router = ServerBuilder::new(test_commerce())
+            .without_auth()
+            .with_max_request_body_bytes(64)
+            .build();
+        let oversized = serde_json::json!({ "padding": "x".repeat(256) }).to_string();
+        let resp = router
+            .oneshot(
+                Request::post("/api/v1/orders")
+                    .header("content-type", "application/json")
+                    .header("idempotency-key", "oversized-body-test")
+                    .body(Body::from(oversized))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(resp.status(), StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE),
+            "expected 400 or 413 for body exceeding configured max_request_body_bytes, got {}",
+            resp.status()
+        );
+    }
+
+    #[test]
+    fn startup_security_enforces_cnsa2_strict_metrics_and_cors_guards() {
+        let golden_raw =
+            include_str!("../../../bindings/test-vectors/pq-finality-dual-family-v1.json");
+        let golden: serde_json::Value = serde_json::from_str(golden_raw).unwrap();
+        let valid_pq_policy = golden["policy"].to_string();
+
+        // Valid non-loopback CNSA 2.0 strict startup succeeds.
+        assert!(
+            validate_startup_security_from_values(
+                false,
+                true,
+                false,
+                true,
+                true,
+                false,
+                true,
+                Some(&valid_pq_policy),
+                Some("https://admin.example.com"),
+            )
+            .is_ok()
+        );
+
+        // Missing PQ finality policy in non-loopback CNSA 2.0 strict mode fails closed.
+        assert!(
+            validate_startup_security_from_values(
+                false, true, false, true, true, false, false, None, None,
+            )
+            .is_err()
+        );
+
+        // Malformed PQ finality policy fails closed even on loopback.
+        assert!(
+            validate_startup_security_from_values(
+                true,
+                false,
+                false,
+                true,
+                true,
+                false,
+                false,
+                Some("{bad"),
+                None,
+            )
+            .is_err()
+        );
+
+        // Unauthenticated /metrics on non-loopback without gateway controls fails closed.
+        assert!(
+            validate_startup_security_from_values(
+                false, false, false, true, false, false, false, None, None,
+            )
+            .is_err()
+        );
+
+        // Wildcard CORS origin on non-loopback fails closed.
+        assert!(
+            validate_startup_security_from_values(
+                false,
+                false,
+                false,
+                true,
+                true,
+                false,
+                true,
+                None,
+                Some("https://app.example.com, *"),
+            )
+            .is_err()
+        );
     }
 }

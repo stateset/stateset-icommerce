@@ -420,14 +420,21 @@ impl WorkOrders {
     }
 
     #[napi]
-    pub async fn complete(&self, id: String, quantity_completed: f64) -> Result<WorkOrderOutput> {
+    pub async fn complete(
+        &self,
+        id: String,
+        quantity_completed: Either<String, f64>,
+    ) -> Result<WorkOrderOutput> {
         let commerce = self.commerce.get()?;
         let uuid: uuid::Uuid =
             id.parse().map_err(|_| coded(ErrCode::Validation, "Invalid UUID"))?;
 
         let wo = commerce
             .work_orders()
-            .complete(uuid, decimal_from_f64(quantity_completed, "work order quantity completed")?)
+            .complete(
+                uuid,
+                decimal_from_either(quantity_completed, "work order quantity completed")?,
+            )
             .map_err(|e| wrap(ErrCode::Internal, "Failed to complete work order", e))?;
 
         convert_output(wo)

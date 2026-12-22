@@ -291,6 +291,15 @@ impl JobRunner {
                 .complete_at(job_id, output.clone(), finished_at)
                 .map(|()| output)
                 .map_err(|err| err.to_string()),
+            Err(JobError::Timeout(timeout)) => {
+                let message = JobError::Timeout(timeout).to_string();
+                match self.scheduler.timeout_at(job_id, timeout, finished_at) {
+                    Ok(_) => Err(message),
+                    Err(store_err) => {
+                        Err(format!("{message}; failed to persist timeout: {store_err}"))
+                    }
+                }
+            }
             Err(err) => {
                 let message = err.to_string();
                 match self.scheduler.fail_at(job_id, &message, finished_at) {
@@ -314,7 +323,7 @@ impl JobRunner {
     /// if the tick did not pick the job up because the concurrency limit was
     /// saturated).
     pub async fn run_now(&mut self, name: &str, now: DateTime<Utc>) -> Result<JobOutput, JobError> {
-        let job_id = self.scheduler.schedule(name, now)?;
+        let job_id = self.scheduler.schedule_once(name, now)?;
         for outcome in self.tick_once(now).await {
             if outcome.job_id == job_id {
                 return outcome.result.map_err(JobError::ExecutionFailed);
@@ -355,7 +364,7 @@ impl JobRunner {
                 command = commands.recv(), if commands_open => {
                     match command {
                         Some(RunnerCommand::Trigger { name, reply }) => {
-                            match self.scheduler.schedule(&name, Utc::now()) {
+                            match self.scheduler.schedule_once(&name, Utc::now()) {
                                 Ok(job_id) => {
                                     replies.insert(job_id, reply);
                                     self.start_ready(Utc::now(), &executions, &mut active);
@@ -935,5 +944,16 @@ mod tests {
         handle.trigger("sweep").await.expect("triggered");
         assert!(runs.load(Ordering::SeqCst) >= 1);
         handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn manual_run_now_does_not_multiply_recurring_schedule_chains() {
+        let runs = Arc::new(AtomicU32::new(0));
+        let mut runner = runner_with("sweep", false, Arc::clone(&runs));
+        let now = Utc::now();
+        runner.bootstrap(now).expect("bootstrap");
+        runner.run_now("sweep", now).await.expect("manual run");
+        // Only the single bootstrapped recurring chain should be queued for the next interval.
+        assert_eq!(runner.scheduler().status().queued_jobs, 1);
     }
 }

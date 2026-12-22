@@ -73,7 +73,15 @@ function getPaymentNetwork(payment) {
 }
 
 function getPaymentAmount(payment) {
-  return typeof payment?.amount_decimal === 'number' ? payment.amount_decimal : 0;
+  const raw = payment?.amount_decimal;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw.trim());
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
 }
 
 function createReportBucket() {
@@ -268,7 +276,14 @@ function redactRecords(records, addressFields = [], amountFields = []) {
       if (copy[field]) copy[field] = maskAddress(copy[field]);
     }
     for (const field of amountFields) {
-      if (typeof copy[field] === 'number') copy[field] = roundAmount(copy[field]);
+      if (typeof copy[field] === 'number') {
+        copy[field] = roundAmount(copy[field]);
+      } else if (typeof copy[field] === 'string' && copy[field].trim() !== '') {
+        const parsed = Number(copy[field].trim());
+        if (Number.isFinite(parsed)) {
+          copy[field] = roundAmount(parsed).toFixed(2);
+        }
+      }
     }
     return copy;
   });
@@ -312,9 +327,15 @@ function toCSV(records) {
     const values = headers.map((h) => {
       const val = record[h];
       if (val === null || val === undefined) return '';
-      const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
-      // Escape commas and quotes
-      if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      const rawStr = typeof val === 'object' ? JSON.stringify(val) : String(val);
+      // Neutralize spreadsheet formula injection (=, +, @, tab, CR, or non-numeric leading -)
+      const isFormulaPrefix =
+        rawStr.length > 0 &&
+        (['=', '+', '@', '\t', '\r'].includes(rawStr[0]) ||
+          (rawStr[0] === '-' && !/^-\d+(\.\d+)?$/.test(rawStr)));
+      const str = isFormulaPrefix ? `'${rawStr}` : rawStr;
+      // Escape commas, quotes, and newlines
+      if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
         return `"${str.replace(/"/g, '""')}"`;
       }
       return str;
@@ -338,6 +359,8 @@ const ADDR_FIELDS = [
   'agent_address',
   'filed_by',
   'filed_against',
+  'claimant_address',
+  'respondent_address',
   'platform_fee_address',
 ];
 
@@ -408,20 +431,53 @@ export function createDataExportService(store) {
   }
 
   /**
-   * Safely call a store method — returns empty array if method doesn't exist.
+   * Safely call a store list method with pagination so exports are not silently
+   * truncated at a store's default page size (e.g. 50 rows), while staying
+   * compatible with mock stores that match every key in `filter`.
    * @param {string} method
    * @param {Object} [filter]
-   * @returns {Array}
+   * @returns {Promise<Array>}
    */
-  function safeList(method, filter = {}) {
+  async function safeList(method, filter = {}) {
     if (typeof store[method] !== 'function') return [];
+    const DEFAULT_STORE_LIMIT = 50;
+    const PAGE_SIZE = 500;
+    const MAX_PAGES = 200;
+
     try {
-      const result = store[method](filter);
-      // Handle both sync and async store implementations
-      if (result && typeof result.then === 'function') {
-        return result;
+      let initial = store[method](filter);
+      if (initial && typeof initial.then === 'function') {
+        initial = await initial;
       }
-      return result || [];
+      if (!Array.isArray(initial) || initial.length < DEFAULT_STORE_LIMIT) {
+        return Array.isArray(initial) ? initial : [];
+      }
+
+      const all = [];
+      const seenIds = new Set();
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const pageFilter = { ...filter, limit: PAGE_SIZE, offset: page * PAGE_SIZE };
+        let rows = store[method](pageFilter);
+        if (rows && typeof rows.then === 'function') {
+          rows = await rows;
+        }
+        if (!Array.isArray(rows) || rows.length === 0) {
+          break;
+        }
+        let added = 0;
+        for (const row of rows) {
+          if (row && row.id !== undefined && row.id !== null) {
+            if (seenIds.has(row.id)) continue;
+            seenIds.add(row.id);
+          }
+          all.push(row);
+          added++;
+        }
+        if (rows.length < PAGE_SIZE || added === 0) {
+          break;
+        }
+      }
+      return all.length > 0 ? all : initial;
     } catch {
       return [];
     }

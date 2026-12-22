@@ -25,8 +25,12 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use stateset_core::{CurrencyCode, EconomicBudget, EconomicBudgetFilter, MoneyWire};
+use stateset_core::{
+    ApprovalDecisionInput, ApprovalFilter, ApprovalRequest, ApprovalRequestStatus,
+    CreateApprovalRequest, CurrencyCode, EconomicBudget, EconomicBudgetFilter, MoneyWire,
+};
 use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
 
 use crate::error::{ErrorBody, HttpError};
 use crate::state::{AppState, tenant_id_from_headers};
@@ -205,6 +209,234 @@ pub struct ListBudgetCommitmentsQuery {
     pub limit: Option<u32>,
 }
 
+/// Live delivery health snapshot of the durable `kernel_outbox`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct KernelOutboxHealthResponse {
+    pub ready: u64,
+    pub leased: u64,
+    pub delayed: u64,
+    pub dead_lettered: u64,
+    pub published: u64,
+    /// Total unpublished, non-dead-lettered backlog (`ready + leased + delayed`).
+    pub pending_total: u64,
+}
+
+impl From<stateset_embedded::KernelOutboxHealth> for KernelOutboxHealthResponse {
+    fn from(h: stateset_embedded::KernelOutboxHealth) -> Self {
+        Self {
+            ready: h.ready,
+            leased: h.leased,
+            delayed: h.delayed,
+            dead_lettered: h.dead_lettered,
+            published: h.published,
+            pending_total: h.ready.saturating_add(h.leased).saturating_add(h.delayed),
+        }
+    }
+}
+
+/// Serialized durable outbox event returned by operator inspection endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct KernelOutboxEventResponse {
+    pub id: String,
+    pub event_type: String,
+    pub aggregate_type: String,
+    pub aggregate_id: String,
+    #[schema(value_type = Object)]
+    pub payload: serde_json::Value,
+    pub command_id: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub created_at: String,
+    pub next_attempt_at: Option<String>,
+    pub dead_lettered_at: Option<String>,
+    pub tier: String,
+}
+
+impl From<stateset_embedded::KernelOutboxEvent> for KernelOutboxEventResponse {
+    fn from(event: stateset_embedded::KernelOutboxEvent) -> Self {
+        Self {
+            id: event.id.to_string(),
+            event_type: event.event_type,
+            aggregate_type: event.aggregate_type,
+            aggregate_id: event.aggregate_id,
+            payload: event.payload,
+            command_id: event.command_id.map(|id| id.to_string()),
+            idempotency_key: event.idempotency_key,
+            attempts: event.attempts,
+            last_error: event.last_error,
+            created_at: event.created_at.to_rfc3339(),
+            next_attempt_at: event.next_attempt_at.map(|ts| ts.to_rfc3339()),
+            dead_lettered_at: event.dead_lettered_at.map(|ts| ts.to_rfc3339()),
+            tier: event.tier,
+        }
+    }
+}
+
+/// Query parameters for `GET /api/v1/kernel/outbox/dead-letters`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListOutboxDeadLettersQuery {
+    pub limit: Option<u32>,
+}
+
+/// List response for `GET /api/v1/kernel/outbox/dead-letters`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OutboxDeadLetterListResponse {
+    pub dead_letters: Vec<KernelOutboxEventResponse>,
+    pub total: usize,
+}
+
+/// Request body for `POST /api/v1/kernel/outbox/dead-letters/{id}/redrive`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct RedriveDeadLetterRequest {
+    /// Reset attempt count back to 0 when returning the event to ready (default `true`).
+    #[serde(default)]
+    pub reset_attempts: Option<bool>,
+}
+
+/// Response body for `POST /api/v1/kernel/outbox/dead-letters/{id}/redrive`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RedriveDeadLetterResponse {
+    pub id: String,
+    pub redriven: bool,
+    pub reset_attempts: bool,
+}
+
+/// Ready-to-attach approval evidence minted from an approved queue request.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalEvidenceResponse {
+    pub approval_id: String,
+    pub approved_by: String,
+    pub scope: String,
+    pub tenant_id: Option<String>,
+    pub store_id: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub approved_at: String,
+    pub expires_at: Option<String>,
+}
+
+impl From<stateset_core::ApprovalEvidence> for ApprovalEvidenceResponse {
+    fn from(ev: stateset_core::ApprovalEvidence) -> Self {
+        Self {
+            approval_id: ev.approval_id,
+            approved_by: ev.approved_by,
+            scope: ev.scope,
+            tenant_id: ev.tenant_id,
+            store_id: ev.store_id,
+            idempotency_key: ev.idempotency_key,
+            approved_at: ev.approved_at.to_rfc3339(),
+            expires_at: ev.expires_at.map(|ts| ts.to_rfc3339()),
+        }
+    }
+}
+
+/// Persisted multi-agent approval queue entry.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalRequestResponse {
+    pub id: String,
+    pub command_type: String,
+    pub idempotency_key: String,
+    pub requested_by: String,
+    pub tenant_id: Option<String>,
+    pub store_id: Option<String>,
+    pub scope: String,
+    pub reason: Option<String>,
+    pub amount: Option<MoneyWireDto>,
+    #[schema(value_type = Object)]
+    pub payload_summary: serde_json::Value,
+    pub status: String,
+    pub decided_by: Option<String>,
+    pub decision_note: Option<String>,
+    pub decided_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<ApprovalRequest> for ApprovalRequestResponse {
+    fn from(req: ApprovalRequest) -> Self {
+        Self {
+            id: req.id.to_string(),
+            command_type: req.command_type,
+            idempotency_key: req.idempotency_key,
+            requested_by: req.requested_by,
+            tenant_id: req.tenant_id,
+            store_id: req.store_id,
+            scope: req.scope,
+            reason: req.reason,
+            amount: req.amount.map(Into::into),
+            payload_summary: req.payload_summary,
+            status: req.status.as_str().to_string(),
+            decided_by: req.decided_by,
+            decision_note: req.decision_note,
+            decided_at: req.decided_at.map(|ts| ts.to_rfc3339()),
+            expires_at: req.expires_at.map(|ts| ts.to_rfc3339()),
+            created_at: req.created_at.to_rfc3339(),
+            updated_at: req.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+/// List response for `GET /api/v1/kernel/approvals`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalRequestListResponse {
+    pub approvals: Vec<ApprovalRequestResponse>,
+    pub total: usize,
+}
+
+/// Request body for `POST /api/v1/kernel/approvals`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateApprovalRequestDto {
+    pub command_type: String,
+    pub idempotency_key: String,
+    pub requested_by: String,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub store_id: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub amount: Option<MoneyWireDto>,
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    pub payload_summary: serde_json::Value,
+    /// Optional RFC3339 expiry timestamp after which the request can no longer be approved.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+/// Request body for `POST /api/v1/kernel/approvals/{id}/approve` and `/deny`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalDecisionRequestDto {
+    pub decided_by: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Response returned after approving or denying a queued approval request.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalDecisionResponse {
+    pub approval: ApprovalRequestResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_evidence: Option<ApprovalEvidenceResponse>,
+}
+
+/// Query filters for `GET /api/v1/kernel/approvals`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListApprovalsQuery {
+    pub status: Option<String>,
+    pub requested_by: Option<String>,
+    pub tenant_id: Option<String>,
+    pub store_id: Option<String>,
+    pub command_type: Option<String>,
+    pub limit: Option<u32>,
+}
+
 /// Build the kernel sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -221,6 +453,13 @@ pub fn router() -> Router<AppState> {
         .route("/kernel/budgets", get(list_economic_budgets).post(provision_economic_budget))
         .route("/kernel/budgets/{budget_id}", get(get_economic_budget))
         .route("/kernel/budgets/{budget_id}/commitments", get(list_economic_budget_commitments))
+        .route("/kernel/outbox/health", get(outbox_health))
+        .route("/kernel/outbox/dead-letters", get(list_outbox_dead_letters))
+        .route("/kernel/outbox/dead-letters/{id}/redrive", post(redrive_outbox_dead_letter))
+        .route("/kernel/approvals", get(list_approval_requests).post(create_approval_request))
+        .route("/kernel/approvals/{id}", get(get_approval_request))
+        .route("/kernel/approvals/{id}/approve", post(approve_approval_request))
+        .route("/kernel/approvals/{id}/deny", post(deny_approval_request))
 }
 
 /// Query parameters for `GET /api/v1/kernel/state-proof`.
@@ -236,17 +475,57 @@ pub struct ExportStateProofQuery {
     pub sign: Option<String>,
 }
 
-fn is_http_cnsa2_strict_enabled() -> bool {
-    let profile_strict = std::env::var("STATESET_SECURITY_PROFILE")
-        .map(|v| {
-            let norm = v.trim().to_ascii_lowercase();
-            norm == "cnsa-2.0" || norm == "cnsa2" || norm == "cnsa2_strict"
+fn parse_cnsa2_strict_from_values(
+    profile: Option<&str>,
+    kernel_flag: Option<&str>,
+    global_flag: Option<&str>,
+) -> bool {
+    let profile_strict = profile.is_some_and(|v| {
+        let norm = v.trim().to_ascii_lowercase();
+        norm == "cnsa-2.0" || norm == "cnsa2" || norm == "cnsa2_strict"
+    });
+    let flag_truthy = |v: Option<&str>| {
+        v.is_some_and(|raw| {
+            matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
         })
-        .unwrap_or(false);
-    let flag_strict = std::env::var("STATESET_KERNEL_CNSA2_STRICT")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false);
-    profile_strict || flag_strict
+    };
+    profile_strict || flag_truthy(kernel_flag) || flag_truthy(global_flag)
+}
+
+pub(crate) fn is_http_cnsa2_strict_enabled() -> bool {
+    let profile = std::env::var("STATESET_SECURITY_PROFILE").ok();
+    let kernel_flag = std::env::var("STATESET_KERNEL_CNSA2_STRICT").ok();
+    let global_flag = std::env::var("STATESET_CNSA2_STRICT").ok();
+    parse_cnsa2_strict_from_values(
+        profile.as_deref(),
+        kernel_flag.as_deref(),
+        global_flag.as_deref(),
+    )
+}
+
+fn resolve_quorum_security_policy(
+    requested: Option<&str>,
+    strict_cnsa2: bool,
+) -> Result<stateset_embedded::StateProofSecurityPolicy, HttpError> {
+    let parsed = match requested {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            raw.parse::<stateset_embedded::StateProofSecurityPolicy>()
+                .map_err(|err| HttpError::BadRequest(err.to_string()))?,
+        ),
+        _ => None,
+    };
+    if strict_cnsa2 {
+        if let Some(policy) = parsed
+            && policy != stateset_embedded::StateProofSecurityPolicy::Cnsa2Strict
+        {
+            return Err(HttpError::BadRequest(
+                "CNSA 2.0 strict mode forbids downgrading quorum verification security_policy below cnsa2_strict"
+                    .to_string(),
+            ));
+        }
+        return Ok(stateset_embedded::StateProofSecurityPolicy::Cnsa2Strict);
+    }
+    Ok(parsed.unwrap_or(stateset_embedded::StateProofSecurityPolicy::LegacyCompatible))
 }
 
 /// `GET /api/v1/kernel/state-proof` — export an offline-verifiable CNSA 2.0
@@ -320,15 +599,10 @@ pub(crate) async fn verify_quorum_state_proof(
     let quorum = serde_json::from_value(req.quorum_state_proof)
         .map_err(|err| HttpError::BadRequest(format!("invalid quorum_state_proof JSON: {err}")))?;
     let required_threshold = req.required_threshold.unwrap_or(2);
-    let policy = match req.security_policy.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => raw
-            .parse::<stateset_embedded::StateProofSecurityPolicy>()
-            .map_err(|err| HttpError::BadRequest(err.to_string()))?,
-        _ if is_http_cnsa2_strict_enabled() => {
-            stateset_embedded::StateProofSecurityPolicy::Cnsa2Strict
-        }
-        _ => stateset_embedded::StateProofSecurityPolicy::LegacyCompatible,
-    };
+    let policy = resolve_quorum_security_policy(
+        req.security_policy.as_deref(),
+        is_http_cnsa2_strict_enabled(),
+    )?;
 
     let mut trusted: std::collections::BTreeMap<String, stateset_embedded::QuorumTrustedKey> = req
         .trusted_keys
@@ -499,6 +773,80 @@ pub(crate) async fn list_pq_finality_checkpoints(
     }))
 }
 
+/// Operator-configured trusted PQ finality witness policy JSON.
+/// When set, `POST /api/v1/kernel/pq-finality/checkpoints` enforces this
+/// server-owned policy instead of trusting a caller-supplied witness list.
+pub(crate) const PQ_FINALITY_POLICY_ENV: &str = "STATESET_PQ_FINALITY_POLICY_JSON";
+
+pub(crate) fn validate_operator_pq_finality_policy_json(
+    raw: &str,
+    strict_cnsa2: bool,
+) -> Result<serde_json::Value, String> {
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|err| format!("invalid {PQ_FINALITY_POLICY_ENV} JSON: {err}"))?;
+    let parsed: stateset_crypto::pq_finality::PqFinalityPolicy =
+        serde_json::from_value(value.clone())
+            .map_err(|err| format!("invalid {PQ_FINALITY_POLICY_ENV} schema: {err}"))?;
+    if parsed.quorum_threshold == 0 {
+        return Err(format!("{PQ_FINALITY_POLICY_ENV} quorum_threshold must be >= 1"));
+    }
+    if parsed.witnesses.is_empty() {
+        return Err(format!(
+            "{PQ_FINALITY_POLICY_ENV} must configure at least one trusted witness"
+        ));
+    }
+    if strict_cnsa2 {
+        if !parsed.require_dual_family {
+            return Err(format!(
+                "{PQ_FINALITY_POLICY_ENV} must set require_dual_family = true under CNSA 2.0 strict mode"
+            ));
+        }
+        if parsed.quorum_threshold < 2 {
+            return Err(format!(
+                "{PQ_FINALITY_POLICY_ENV} must set quorum_threshold >= 2 under CNSA 2.0 strict mode"
+            ));
+        }
+        let has_lattice = parsed
+            .witnesses
+            .values()
+            .any(|w| w.family() == stateset_crypto::pq_finality::PqWitnessFamily::ModuleLattice);
+        let has_hash = parsed
+            .witnesses
+            .values()
+            .any(|w| w.family() == stateset_crypto::pq_finality::PqWitnessFamily::HashBased);
+        if !has_lattice || !has_hash {
+            return Err(format!(
+                "{PQ_FINALITY_POLICY_ENV} must include both module-lattice and hash-based witnesses under CNSA 2.0 strict mode"
+            ));
+        }
+    }
+    Ok(value)
+}
+
+fn resolve_anchor_pq_finality_policy_with_mode(
+    req_policy: serde_json::Value,
+    operator_policy_env: Option<&str>,
+    strict_cnsa2: bool,
+) -> Result<serde_json::Value, HttpError> {
+    match operator_policy_env.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => validate_operator_pq_finality_policy_json(raw, strict_cnsa2).map_err(|err| {
+            HttpError::InternalError(format!("invalid operator configuration: {err}"))
+        }),
+        None if strict_cnsa2 => Err(HttpError::InternalError(format!(
+            "CNSA 2.0 strict mode requires operator-configured {PQ_FINALITY_POLICY_ENV} to anchor PQ finality checkpoints"
+        ))),
+        None => Ok(req_policy),
+    }
+}
+
+#[cfg(test)]
+fn resolve_anchor_pq_finality_policy(
+    req_policy: serde_json::Value,
+    operator_policy_env: Option<&str>,
+) -> Result<serde_json::Value, HttpError> {
+    resolve_anchor_pq_finality_policy_with_mode(req_policy, operator_policy_env, false)
+}
+
 /// `POST /api/v1/kernel/pq-finality/checkpoints` — verify a dual-family post-quantum
 /// hard-finality checkpoint (`VES_PQ_FINALITY_SHA384_V1`) and durably anchor it into the
 /// store database, enforcing epoch monotonicity, SHA-384 chain continuity, idempotent
@@ -508,6 +856,7 @@ pub(crate) async fn list_pq_finality_checkpoints(
     responses((status = 201, description = "Dual-family PQ hard-finality checkpoint verified and anchored", body = AnchorPqFinalityResponse),
         (status = 200, description = "Identical checkpoint already anchored (idempotent replay)", body = AnchorPqFinalityResponse),
         (status = 400, body = ErrorBody),
+        (status = 403, description = "Checkpoint tenant_id does not match authenticated tenant", body = ErrorBody),
         (status = 409, description = "Equivocation, scope mismatch, epoch regression, or chain mismatch", body = ErrorBody),
         (status = 422, description = "Checkpoint did not achieve PQ hard finality", body = AnchorPqFinalityResponse),
         (status = 500, body = ErrorBody)))]
@@ -515,11 +864,17 @@ pub(crate) async fn list_pq_finality_checkpoints(
 pub(crate) async fn anchor_pq_finality_checkpoint(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<VerifyPqFinalityRequest>,
+    Json(mut req): Json<VerifyPqFinalityRequest>,
 ) -> Result<(StatusCode, Json<AnchorPqFinalityResponse>), HttpError> {
     let tenant_id = tenant_id_from_headers(&headers);
-    let checkpoint_raw = req.checkpoint.clone();
     let strict_cnsa2 = is_http_cnsa2_strict_enabled();
+    let operator_policy_env = std::env::var(PQ_FINALITY_POLICY_ENV).ok();
+    req.policy = resolve_anchor_pq_finality_policy_with_mode(
+        req.policy,
+        operator_policy_env.as_deref(),
+        strict_cnsa2,
+    )?;
+    let checkpoint_raw = req.checkpoint.clone();
     let (verify_status, Json(verification)) = verify_pq_finality_with_opts(req, strict_cnsa2)?;
     if !verification.finalized {
         return Ok((
@@ -536,6 +891,14 @@ pub(crate) async fn anchor_pq_finality_checkpoint(
     let checkpoint: stateset_crypto::pq_finality::PqFinalityCheckpoint =
         serde_json::from_value(checkpoint_raw.clone())
             .map_err(|err| HttpError::BadRequest(format!("invalid checkpoint JSON: {err}")))?;
+    if state.tenant_db_dir().is_some()
+        && let Some(tid) = tenant_id.as_deref()
+        && checkpoint.tenant_id != tid
+    {
+        return Err(HttpError::Forbidden(
+            "checkpoint tenant_id does not match authenticated tenant".to_string(),
+        ));
+    }
     let merkle_root_sha384 = hex::encode(&checkpoint.merkle_root_sha384);
     let previous_checkpoint_sha384 =
         checkpoint.previous_checkpoint_sha384.as_deref().map(hex::encode);
@@ -1264,6 +1627,252 @@ pub(crate) async fn provision_economic_budget(
         })
         .await?;
     Ok((StatusCode::CREATED, Json(status.into())))
+}
+
+/// `GET /api/v1/kernel/outbox/health` — inspect live delivery counts for the durable outbox.
+#[utoipa::path(get, operation_id = "kernel_outbox_health", path = "/api/v1/kernel/outbox/health", tag = "kernel",
+    responses((status = 200, description = "Durable kernel outbox delivery health", body = KernelOutboxHealthResponse),
+        (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn outbox_health(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<KernelOutboxHealthResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let health = state
+        .run_blocking(tenant_id.as_deref(), |commerce| Ok(commerce.outbox().delivery_health()?))
+        .await?;
+    Ok(Json(health.into()))
+}
+
+/// `GET /api/v1/kernel/outbox/dead-letters` — list dead-lettered outbox events.
+#[utoipa::path(get, operation_id = "kernel_list_outbox_dead_letters", path = "/api/v1/kernel/outbox/dead-letters", tag = "kernel",
+    params(ListOutboxDeadLettersQuery),
+    responses((status = 200, description = "Dead-lettered outbox events", body = OutboxDeadLetterListResponse),
+        (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn list_outbox_dead_letters(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ListOutboxDeadLettersQuery>,
+) -> Result<Json<OutboxDeadLetterListResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let limit = query.limit.unwrap_or(100).clamp(1, 1000);
+    let events = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.outbox().dead_letters(limit)?)
+        })
+        .await?;
+    let total = events.len();
+    Ok(Json(OutboxDeadLetterListResponse {
+        dead_letters: events.into_iter().map(Into::into).collect(),
+        total,
+    }))
+}
+
+/// `POST /api/v1/kernel/outbox/dead-letters/{id}/redrive` — return a dead-lettered event to ready (Admin / `ManageFinance` only).
+#[utoipa::path(post, operation_id = "kernel_redrive_outbox_dead_letter", path = "/api/v1/kernel/outbox/dead-letters/{id}/redrive", tag = "kernel",
+    params(("id" = String, Path, description = "Dead-lettered outbox event UUID")),
+    request_body = RedriveDeadLetterRequest,
+    responses((status = 200, description = "Dead-letter redriven to ready queue", body = RedriveDeadLetterResponse),
+        (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn redrive_outbox_dead_letter(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    req: Option<Json<RedriveDeadLetterRequest>>,
+) -> Result<Json<RedriveDeadLetterResponse>, HttpError> {
+    let event_id = Uuid::parse_str(id.trim())
+        .map_err(|e| HttpError::BadRequest(format!("Invalid outbox event UUID '{id}': {e}")))?;
+    let reset_attempts = req.and_then(|Json(body)| body.reset_attempts).unwrap_or(true);
+    let tenant_id = tenant_id_from_headers(&headers);
+    let redriven = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.outbox().redrive_dead_letter(event_id, reset_attempts)?)
+        })
+        .await?;
+    if !redriven {
+        return Err(HttpError::NotFound(format!(
+            "Dead-lettered outbox event '{event_id}' not found"
+        )));
+    }
+    Ok(Json(RedriveDeadLetterResponse { id: event_id.to_string(), redriven, reset_attempts }))
+}
+
+/// `POST /api/v1/kernel/approvals` — enqueue a durable approval request for a policy-gated command.
+#[utoipa::path(post, operation_id = "kernel_create_approval_request", path = "/api/v1/kernel/approvals", tag = "kernel",
+    request_body = CreateApprovalRequestDto,
+    responses((status = 201, description = "Created pending approval request", body = ApprovalRequestResponse),
+        (status = 400, body = ErrorBody), (status = 409, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn create_approval_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateApprovalRequestDto>,
+) -> Result<(StatusCode, Json<ApprovalRequestResponse>), HttpError> {
+    let amount = match req.amount {
+        Some(money) => {
+            let currency: CurrencyCode = money.currency.parse().map_err(|e| {
+                HttpError::BadRequest(format!(
+                    "Invalid ISO 4217 currency code '{}': {e}",
+                    money.currency
+                ))
+            })?;
+            Some(MoneyWire { amount: money.amount, currency })
+        }
+        None => None,
+    };
+    let expires_at = match req.expires_at {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            DateTime::parse_from_rfc3339(raw.trim())
+                .map_err(|e| {
+                    HttpError::BadRequest(format!("Invalid expires_at RFC3339 timestamp: {e}"))
+                })?
+                .with_timezone(&Utc),
+        ),
+        _ => None,
+    };
+    let scope = req
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| req.command_type.clone(), ToOwned::to_owned);
+    let input = CreateApprovalRequest {
+        command_type: req.command_type,
+        idempotency_key: req.idempotency_key,
+        requested_by: req.requested_by,
+        tenant_id: req.tenant_id,
+        store_id: req.store_id,
+        scope,
+        reason: req.reason,
+        amount,
+        payload_summary: req.payload_summary,
+        expires_at,
+    };
+    let tenant_id = tenant_id_from_headers(&headers);
+    let created = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.approvals().create(&input)?)
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(created.into())))
+}
+
+/// `GET /api/v1/kernel/approvals` — list persisted multi-agent approval requests.
+#[utoipa::path(get, operation_id = "kernel_list_approval_requests", path = "/api/v1/kernel/approvals", tag = "kernel",
+    params(ListApprovalsQuery),
+    responses((status = 200, description = "List of approval requests", body = ApprovalRequestListResponse),
+        (status = 400, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn list_approval_requests(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ListApprovalsQuery>,
+) -> Result<Json<ApprovalRequestListResponse>, HttpError> {
+    let status = match query.status.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => Some(
+            raw.parse::<ApprovalRequestStatus>()
+                .map_err(|e| HttpError::BadRequest(format!("Invalid approval status: {e}")))?,
+        ),
+        None => None,
+    };
+    let filter = ApprovalFilter {
+        status,
+        requested_by: query.requested_by,
+        tenant_id: query.tenant_id,
+        store_id: query.store_id,
+        command_type: query.command_type,
+        limit: query.limit,
+    };
+    let tenant_id = tenant_id_from_headers(&headers);
+    let approvals = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.approvals().list(&filter)?)
+        })
+        .await?;
+    let total = approvals.len();
+    Ok(Json(ApprovalRequestListResponse {
+        approvals: approvals.into_iter().map(Into::into).collect(),
+        total,
+    }))
+}
+
+/// `GET /api/v1/kernel/approvals/{id}` — inspect a single persisted approval request.
+#[utoipa::path(get, operation_id = "kernel_get_approval_request", path = "/api/v1/kernel/approvals/{id}", tag = "kernel",
+    params(("id" = String, Path, description = "Approval request UUID")),
+    responses((status = 200, description = "Approval request details", body = ApprovalRequestResponse),
+        (status = 400, body = ErrorBody), (status = 404, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn get_approval_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ApprovalRequestResponse>, HttpError> {
+    let approval_id = Uuid::parse_str(id.trim())
+        .map_err(|e| HttpError::BadRequest(format!("Invalid approval UUID '{id}': {e}")))?;
+    let tenant_id = tenant_id_from_headers(&headers);
+    let record = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.approvals().get(approval_id)?)
+        })
+        .await?
+        .ok_or_else(|| {
+            HttpError::NotFound(format!("Approval request '{approval_id}' not found"))
+        })?;
+    Ok(Json(record.into()))
+}
+
+/// `POST /api/v1/kernel/approvals/{id}/approve` — approve a pending request and mint `ApprovalEvidence` (Admin / `ManageFinance` only).
+#[utoipa::path(post, operation_id = "kernel_approve_approval_request", path = "/api/v1/kernel/approvals/{id}/approve", tag = "kernel",
+    params(("id" = String, Path, description = "Approval request UUID")),
+    request_body = ApprovalDecisionRequestDto,
+    responses((status = 200, description = "Approval granted with minted ApprovalEvidence", body = ApprovalDecisionResponse),
+        (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn approve_approval_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<ApprovalDecisionRequestDto>,
+) -> Result<Json<ApprovalDecisionResponse>, HttpError> {
+    let approval_id = Uuid::parse_str(id.trim())
+        .map_err(|e| HttpError::BadRequest(format!("Invalid approval UUID '{id}': {e}")))?;
+    let decision = ApprovalDecisionInput { decided_by: req.decided_by, note: req.note };
+    let tenant_id = tenant_id_from_headers(&headers);
+    let approved = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.approvals().approve(approval_id, &decision)?)
+        })
+        .await?;
+    let evidence = approved.to_evidence(Utc::now()).ok().map(Into::into);
+    Ok(Json(ApprovalDecisionResponse { approval: approved.into(), approval_evidence: evidence }))
+}
+
+/// `POST /api/v1/kernel/approvals/{id}/deny` — deny a pending approval request (Admin / `ManageFinance` only).
+#[utoipa::path(post, operation_id = "kernel_deny_approval_request", path = "/api/v1/kernel/approvals/{id}/deny", tag = "kernel",
+    params(("id" = String, Path, description = "Approval request UUID")),
+    request_body = ApprovalDecisionRequestDto,
+    responses((status = 200, description = "Approval denied", body = ApprovalDecisionResponse),
+        (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody), (status = 500, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn deny_approval_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<ApprovalDecisionRequestDto>,
+) -> Result<Json<ApprovalDecisionResponse>, HttpError> {
+    let approval_id = Uuid::parse_str(id.trim())
+        .map_err(|e| HttpError::BadRequest(format!("Invalid approval UUID '{id}': {e}")))?;
+    let decision = ApprovalDecisionInput { decided_by: req.decided_by, note: req.note };
+    let tenant_id = tenant_id_from_headers(&headers);
+    let denied = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.approvals().deny(approval_id, &decision)?)
+        })
+        .await?;
+    Ok(Json(ApprovalDecisionResponse { approval: denied.into(), approval_evidence: None }))
 }
 
 #[cfg(test)]
@@ -2012,5 +2621,269 @@ mod tests {
         assert_eq!(e2_status, StatusCode::CREATED, "epoch 2 anchor: {e2}");
         assert_eq!(e2["record"]["epoch"], 2);
         assert_eq!(e2["record"]["end_sequence"], 200);
+    }
+
+    #[test]
+    fn operator_pq_finality_policy_overrides_caller_policy_and_fails_closed() {
+        let vector_raw =
+            include_str!("../../../../bindings/test-vectors/pq-finality-dual-family-v1.json");
+        let vector: serde_json::Value = serde_json::from_str(vector_raw).expect("parse vector");
+        let valid_operator_policy = vector["policy"].to_string();
+
+        let caller_policy = json!({ "quorum_threshold": 1, "witnesses": {} });
+        let passthrough = resolve_anchor_pq_finality_policy(caller_policy.clone(), None)
+            .expect("unset operator policy falls back to request in non-strict mode");
+        assert_eq!(passthrough, caller_policy);
+
+        let overridden =
+            resolve_anchor_pq_finality_policy(caller_policy.clone(), Some(&valid_operator_policy))
+                .expect("valid operator policy parses");
+        assert_eq!(overridden["quorum_threshold"], 2);
+        assert_eq!(overridden["require_dual_family"], true);
+
+        let invalid = resolve_anchor_pq_finality_policy(caller_policy.clone(), Some("{not valid"))
+            .expect_err("malformed operator policy must fail closed");
+        assert!(matches!(invalid, HttpError::InternalError(_)));
+
+        // CNSA 2.0 strict mode requires operator policy (no caller fallback) and dual-family quorum
+        let missing_strict =
+            resolve_anchor_pq_finality_policy_with_mode(caller_policy.clone(), None, true)
+                .expect_err("strict mode must reject missing operator policy");
+        assert!(matches!(missing_strict, HttpError::InternalError(_)));
+
+        let strict_ok = resolve_anchor_pq_finality_policy_with_mode(
+            caller_policy,
+            Some(&valid_operator_policy),
+            true,
+        )
+        .expect("dual-family operator policy passes strict mode");
+        assert_eq!(strict_ok["quorum_threshold"], 2);
+
+        // CNSA 2.0 strict mode forbids caller downgrade on quorum state-proof verification
+        assert!(resolve_quorum_security_policy(Some("legacy_compatible"), true).is_err());
+        assert_eq!(
+            resolve_quorum_security_policy(None, true).expect("default strict"),
+            stateset_embedded::StateProofSecurityPolicy::Cnsa2Strict
+        );
+        assert!(parse_cnsa2_strict_from_values(None, None, Some("true")));
+    }
+
+    #[tokio::test]
+    async fn kernel_outbox_and_approval_queue_http_round_trip() {
+        let commerce = Commerce::new(":memory:").expect("in-memory commerce");
+        // Seed one dead-lettered outbox event so we can test health, dead-letters & redrive
+        commerce
+            .customers()
+            .create(stateset_core::CreateCustomer {
+                email: "http-outbox-test@example.com".into(),
+                first_name: "Outbox".into(),
+                last_name: "Tester".into(),
+                ..Default::default()
+            })
+            .expect("seed customer");
+        let outcome = commerce
+            .outbox()
+            .deliver_batch_with_backoff("http-test-worker", 10, 30, 0, 60, 1, |_| {
+                Err("simulated downstream 503".into())
+            })
+            .expect("dead-letter batch");
+        assert_eq!(outcome.dead_lettered, 1);
+
+        let authz = AuthzEngineBuilder::new()
+            .add_role(Role::admin())
+            .add_role(Role::operator())
+            .add_role(Role::viewer())
+            .assign_role("op-admin", "admin")
+            .assign_role("op-operator", "operator")
+            .assign_role("op-viewer", "viewer")
+            .build();
+        let router = ServerBuilder::new(commerce)
+            .without_auth()
+            .without_background_sweeps()
+            .with_ignore_tenant_header()
+            .with_metrics_bearer_auth("metrics-key")
+            .add_bearer_auth_for_actor("admin-key", "op-admin")
+            .add_bearer_auth_for_actor("operator-key", "op-operator")
+            .add_bearer_auth_for_actor("viewer-key", "op-viewer")
+            .with_authz_engine(authz)
+            .build();
+
+        // 1. Outbox health & dead-letters inspection
+        let (health_status, health_body) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/outbox/health")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(health_status, StatusCode::OK, "outbox health: {health_body}");
+        assert_eq!(health_body["dead_lettered"], 1);
+
+        let (dl_status, dl_body) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/outbox/dead-letters?limit=10")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(dl_status, StatusCode::OK);
+        assert_eq!(dl_body["total"], 1);
+        let dead_id = dl_body["dead_letters"][0]["id"].as_str().expect("dead id");
+
+        // Operator cannot redrive (ManageFinance -> Admin only)
+        let (op_redrive_status, _) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/kernel/outbox/dead-letters/{dead_id}/redrive"))
+                .header("authorization", "Bearer operator-key")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "reset_attempts": true }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(op_redrive_status, StatusCode::FORBIDDEN);
+
+        // Admin redrives cleanly
+        let (admin_redrive_status, redrive_body) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/kernel/outbox/dead-letters/{dead_id}/redrive"))
+                .header("authorization", "Bearer admin-key")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "reset_attempts": true }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(admin_redrive_status, StatusCode::OK, "redrive: {redrive_body}");
+        assert_eq!(redrive_body["redriven"], true);
+
+        // /metrics exposes durable outbox Prometheus lag gauges
+        let metrics_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/metrics")
+                    .header("authorization", "Bearer metrics-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("metrics");
+        assert_eq!(metrics_resp.status(), StatusCode::OK);
+        let metrics_text = String::from_utf8(
+            axum::body::to_bytes(metrics_resp.into_body(), 1024 * 1024).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(metrics_text.contains("stateset_kernel_outbox_ready "));
+        assert!(metrics_text.contains("stateset_kernel_outbox_dead_lettered 0"));
+
+        // 2. Persistent approval queue lifecycle
+        let create_body = json!({
+            "command_type": "payments.create_refund",
+            "idempotency_key": "http-approval-1",
+            "requested_by": "agent:cx-bot",
+            "tenant_id": "tenant:acme",
+            "store_id": "store:prod",
+            "reason": "High-value refund over $100",
+            "amount": { "amount": "249.50", "currency": "USD" },
+            "payload_summary": { "order_id": "ord-999" }
+        });
+        let (c_status, created) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/kernel/approvals")
+                .header("authorization", "Bearer operator-key")
+                .header("content-type", "application/json")
+                .body(Body::from(create_body.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(c_status, StatusCode::CREATED, "create approval: {created}");
+        let approval_id = created["id"].as_str().expect("approval id");
+        assert_eq!(created["status"], "pending");
+
+        // Self-approval fails closed with 403 Forbidden
+        let (self_status, _) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/kernel/approvals/{approval_id}/approve"))
+                .header("authorization", "Bearer admin-key")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "decided_by": "agent:cx-bot" }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(self_status, StatusCode::FORBIDDEN);
+
+        // Non-admin operator cannot approve (ManageFinance)
+        let (op_approve_status, _) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/kernel/approvals/{approval_id}/approve"))
+                .header("authorization", "Bearer operator-key")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "decided_by": "op-operator" }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(op_approve_status, StatusCode::FORBIDDEN);
+
+        // Admin approves -> returns minted ApprovalEvidence
+        let (approve_status, approved) = json_response(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/kernel/approvals/{approval_id}/approve"))
+                .header("authorization", "Bearer admin-key")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "decided_by": "op-admin", "note": "Verified invoice" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(approve_status, StatusCode::OK, "approve: {approved}");
+        assert_eq!(approved["approval"]["status"], "approved");
+        assert_eq!(approved["approval_evidence"]["approval_id"], approval_id);
+        assert_eq!(approved["approval_evidence"]["approved_by"], "op-admin");
+
+        // List & get return the approved record
+        let (list_status, list_body) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/kernel/approvals?status=approved")
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(list_status, StatusCode::OK);
+        assert_eq!(list_body["total"], 1);
+
+        let (get_status, get_body) = json_response(
+            &router,
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/kernel/approvals/{approval_id}"))
+                .header("authorization", "Bearer viewer-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(get_status, StatusCode::OK);
+        assert_eq!(get_body["decided_by"], "op-admin");
     }
 }

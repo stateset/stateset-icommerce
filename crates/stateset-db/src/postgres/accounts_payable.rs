@@ -460,6 +460,21 @@ impl PgAccountsPayableRepository {
         let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
+        let existing_row =
+            sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_bill(existing_row)?;
+        if matches!(existing.status, BillStatus::Paid | BillStatus::Cancelled) {
+            return Err(CommerceError::Conflict(format!(
+                "Cannot update bill in {} status",
+                existing.status
+            )));
+        }
+
         let updated = sqlx::query(
             r#"
             UPDATE ap_bills SET

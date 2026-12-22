@@ -161,6 +161,7 @@ pub struct IdempotencyLayer {
     write_count: Arc<AtomicU64>,
     /// Reject guarded money-moving creates that omit `Idempotency-Key` (428).
     require_keys: bool,
+    max_body_bytes: usize,
     ttl: Duration,
 }
 
@@ -169,6 +170,7 @@ impl std::fmt::Debug for IdempotencyLayer {
         f.debug_struct("IdempotencyLayer")
             .field("durable", &(self.durable.is_some() || self.routing_state.is_some()))
             .field("require_keys", &self.require_keys)
+            .field("max_body_bytes", &self.max_body_bytes)
             .field("ttl", &self.ttl)
             .finish_non_exhaustive()
     }
@@ -193,6 +195,7 @@ impl IdempotencyLayer {
             routing_state: None,
             write_count: Arc::new(AtomicU64::new(0)),
             require_keys: false,
+            max_body_bytes: MAX_BODY_BYTES,
             ttl,
         }
     }
@@ -218,6 +221,13 @@ impl IdempotencyLayer {
     #[must_use]
     pub const fn with_required_keys(mut self, require: bool) -> Self {
         self.require_keys = require;
+        self
+    }
+
+    /// Configure the maximum request body size buffered for idempotency hashing.
+    #[must_use]
+    pub const fn with_max_body_bytes(mut self, max_body_bytes: usize) -> Self {
+        self.max_body_bytes = if max_body_bytes == 0 { 1 } else { max_body_bytes };
         self
     }
 
@@ -586,7 +596,7 @@ pub(crate) async fn idempotency(
 
     // Buffer the request body so we can hash it and replay the handler with it.
     let (parts, body) = request.into_parts();
-    let body_bytes = match to_bytes(body, MAX_BODY_BYTES).await {
+    let body_bytes = match to_bytes(body, layer.max_body_bytes).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return HttpError::BadRequest("request body too large for idempotency".to_string())

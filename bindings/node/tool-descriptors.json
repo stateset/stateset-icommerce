@@ -289,7 +289,7 @@
         "className": "X402"
       }
     ],
-    "toolCount": 1242,
+    "toolCount": 1243,
     "readOnlyCount": 585,
     "readOnlyPrefixes": [
       "calculate",
@@ -320,6 +320,7 @@
     "readOnlyOverrides": {
       "analytics.*": true,
       "carts.forCustomer": true,
+      "costAccounting.calculateRollup": false,
       "customers.findOrCreate": false,
       "erc8004.agentValidations": true,
       "erc8004.feedbackClients": true,
@@ -472,7 +473,14 @@
           "description": "Exact base-10 original price. Takes precedence over `original_price` when present."
         },
         "weight": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `weightExact` string for exact amounts."
+        },
+        "weightExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 item weight. Takes precedence over `weight` when present."
         },
         "requiresShipping": {
           "type": "boolean"
@@ -946,7 +954,7 @@
             "alltime",
             "all"
           ],
-          "description": "Reporting window. Defaults to the last 30 days."
+          "description": "Reporting window. Defaults to the last 30 days.\n\n`last_7_days` and `last_30_days` end now. `today`, `this_month`, `this_quarter` and `this_year` run from the start of the calendar period to now. `yesterday`, `last_month`, `last_quarter` and `last_year` are the whole calendar period before the current one. Days are UTC days."
         },
         "granularity": {
           "type": "string",
@@ -1081,10 +1089,24 @@
           }
         },
         "subtotal": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Legacy float subtotal. Prefer `subtotalExact` for money. Float money field; prefer the `subtotalExact` string for exact amounts."
+        },
+        "subtotalExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 subtotal; takes precedence over `subtotal`."
         },
         "shippingAmount": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Legacy float shipping amount. Prefer `shippingAmountExact` for money. Float money field; prefer the `shippingAmountExact` string for exact amounts."
+        },
+        "shippingAmountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 shipping amount; takes precedence over `shippingAmount`."
         },
         "shippingCountry": {
           "type": "string"
@@ -1097,8 +1119,7 @@
         }
       },
       "required": [
-        "lineItems",
-        "subtotal"
+        "lineItems"
       ],
       "additionalProperties": false,
       "description": "Input for applying promotions"
@@ -2051,13 +2072,18 @@
         },
         "amount": {
           "type": "number",
-          "description": "Amount to convert"
+          "x-money": "float",
+          "description": "Legacy float amount. Prefer `amountExact` for exact decimal money. Float money field; prefer the `amountExact` string for exact amounts."
+        },
+        "amountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 decimal amount. Takes precedence over `amount` when present."
         }
       },
       "required": [
         "from",
-        "to",
-        "amount"
+        "to"
       ],
       "additionalProperties": false
     },
@@ -3812,11 +3838,29 @@
         "description": {
           "type": "string"
         },
+        "unitOfMeasure": {
+          "type": "string"
+        },
         "initialQuantity": {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "locationId": {
           "type": "number"
         },
         "reorderPoint": {
-          "type": "number"
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "safetyStock": {
+          "type": [
+            "string",
+            "number"
+          ]
         }
       },
       "required": [
@@ -5017,7 +5061,13 @@
         },
         "getDiscountPercent": {
           "type": "number",
-          "description": "Discount on \"get\" items (1.0 = free, 0.5 = 50% off)"
+          "x-money": "float",
+          "description": "Discount on \"get\" items (1.0 = free, 0.5 = 50% off) Float money field; prefer the `getDiscountPercentExact` string for exact amounts."
+        },
+        "getDiscountPercentExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 discount percent on \"get\" items. Takes precedence over `getDiscountPercent`."
         },
         "tiers": {
           "type": "string",
@@ -5032,7 +5082,13 @@
         },
         "bundleDiscount": {
           "type": "number",
-          "description": "Bundle discount"
+          "x-money": "float",
+          "description": "Bundle discount Float money field; prefer the `bundleDiscountExact` string for exact amounts."
+        },
+        "bundleDiscountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 bundle discount. Takes precedence over `bundleDiscount`."
         },
         "startsAt": {
           "type": "string",
@@ -5161,7 +5217,14 @@
           "type": "string"
         },
         "quantity": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Legacy float quantity. Prefer `quantityExact` for exact decimal quantities. Float money field; prefer the `quantityExact` string for exact amounts."
+        },
+        "quantityExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 quantity; takes precedence over `quantity`."
         },
         "unitCost": {
           "type": "number",
@@ -5176,8 +5239,7 @@
       },
       "required": [
         "sku",
-        "name",
-        "quantity"
+        "name"
       ],
       "additionalProperties": false
     },
@@ -5797,6 +5859,10 @@
         "recipientPhone": {
           "type": "string"
         },
+        "estimatedDelivery": {
+          "type": "string",
+          "description": "When the shipment is expected to arrive, as an RFC 3339 timestamp. On-time delivery is measured against it."
+        },
         "items": {
           "type": "array",
           "items": {
@@ -5832,12 +5898,16 @@
           "minimum": 1,
           "maximum": 2147483647,
           "description": "Positive integer, at most 2147483647; fractional values are refused."
+        },
+        "quantityExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact integer quantity string; takes precedence over `quantity`."
         }
       },
       "required": [
         "sku",
-        "name",
-        "quantity"
+        "name"
       ],
       "additionalProperties": false
     },
@@ -5935,7 +6005,14 @@
           "type": "boolean"
         },
         "price": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `priceExact` string for exact amounts."
+        },
+        "priceExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 subscription price; takes precedence over `price`."
         },
         "couponCode": {
           "type": "string"
@@ -6013,10 +6090,24 @@
           "type": "number"
         },
         "discountPercent": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `discountPercentExact` string for exact amounts."
+        },
+        "discountPercentExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 discount percent; takes precedence over `discountPercent`."
         },
         "discountAmount": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `discountAmountExact` string for exact amounts."
+        },
+        "discountAmountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 discount amount; takes precedence over `discountAmount`."
         }
       },
       "required": [
@@ -6145,13 +6236,34 @@
           "type": "number"
         },
         "thresholdMin": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `thresholdMinExact` string for exact amounts."
+        },
+        "thresholdMinExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 threshold minimum; takes precedence over `thresholdMin`."
         },
         "thresholdMax": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `thresholdMaxExact` string for exact amounts."
+        },
+        "thresholdMaxExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 threshold maximum; takes precedence over `thresholdMax`."
         },
         "fixedAmount": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `fixedAmountExact` string for exact amounts."
+        },
+        "fixedAmountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 fixed tax amount; takes precedence over `fixedAmount`."
         },
         "effectiveFrom": {
           "type": "string"
@@ -9079,17 +9191,29 @@
           "type": "number"
         },
         "unitPrice": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Legacy float unit price. Prefer `unitPriceExact` for money. Float money field; prefer the `unitPriceExact` string for exact amounts."
+        },
+        "unitPriceExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 unit price; takes precedence over `unitPrice`."
         },
         "lineTotal": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Legacy float line total. Prefer `lineTotalExact` for money. Float money field; prefer the `lineTotalExact` string for exact amounts."
+        },
+        "lineTotalExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 line total; takes precedence over `lineTotal`."
         }
       },
       "required": [
         "id",
-        "quantity",
-        "unitPrice",
-        "lineTotal"
+        "quantity"
       ],
       "additionalProperties": false,
       "description": "Line item input for promotion calculation"
@@ -10779,7 +10903,14 @@
           "type": "string"
         },
         "shippingAmount": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `shippingAmountExact` string for exact amounts."
+        },
+        "shippingAmountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 shipping amount; takes precedence over `shippingAmount`."
         },
         "currency": {
           "type": "string"
@@ -10810,13 +10941,34 @@
           "type": "string"
         },
         "quantity": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Legacy float quantity. Prefer `quantityExact` for exact decimal quantities. Float money field; prefer the `quantityExact` string for exact amounts."
+        },
+        "quantityExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 quantity; takes precedence over `quantity`."
         },
         "unitPrice": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Legacy float unit price. Prefer `unitPriceExact` for money. Float money field; prefer the `unitPriceExact` string for exact amounts."
+        },
+        "unitPriceExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 unit price; takes precedence over `unitPrice`."
         },
         "discountAmount": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `discountAmountExact` string for exact amounts."
+        },
+        "discountAmountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 discount amount; takes precedence over `discountAmount`."
         },
         "taxCategory": {
           "type": "string",
@@ -10844,9 +10996,7 @@
         }
       },
       "required": [
-        "id",
-        "quantity",
-        "unitPrice"
+        "id"
       ],
       "additionalProperties": false
     },
@@ -12496,6 +12646,10 @@
         "shippingAddress": {
           "type": "string"
         },
+        "estimatedDelivery": {
+          "type": "string",
+          "description": "When the shipment is expected to arrive, as an RFC 3339 timestamp."
+        },
         "notes": {
           "type": "string"
         }
@@ -12553,7 +12707,14 @@
           "description": "Subscription status, shared by `SubscriptionOutput.status` and the update/filter inputs (case-insensitive on input)."
         },
         "price": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `priceExact` string for exact amounts."
+        },
+        "priceExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 subscription price; takes precedence over `price`."
         },
         "paymentMethodId": {
           "type": "string"
@@ -12562,10 +12723,24 @@
           "type": "string"
         },
         "discountPercent": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `discountPercentExact` string for exact amounts."
+        },
+        "discountPercentExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 discount percent; takes precedence over `discountPercent`."
         },
         "discountAmount": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `discountAmountExact` string for exact amounts."
+        },
+        "discountAmountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 discount amount; takes precedence over `discountAmount`."
         },
         "couponCode": {
           "type": "string"
@@ -12583,10 +12758,24 @@
           "type": "string"
         },
         "price": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `priceExact` string for exact amounts."
+        },
+        "priceExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 price; takes precedence over `price`."
         },
         "setupFee": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `setupFeeExact` string for exact amounts."
+        },
+        "setupFeeExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 setup fee; takes precedence over `setupFee`."
         },
         "trialDays": {
           "type": "number"
@@ -12601,10 +12790,24 @@
           "type": "number"
         },
         "discountPercent": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `discountPercentExact` string for exact amounts."
+        },
+        "discountPercentExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 discount percent; takes precedence over `discountPercent`."
         },
         "discountAmount": {
-          "type": "number"
+          "type": "number",
+          "x-money": "float",
+          "description": "Float money field; prefer the `discountAmountExact` string for exact amounts."
+        },
+        "discountAmountExact": {
+          "type": "string",
+          "x-money": "exact",
+          "description": "Exact base-10 discount amount; takes precedence over `discountAmount`."
         }
       },
       "additionalProperties": false
@@ -16900,7 +17103,7 @@
       "className": "Analytics",
       "method": "lowStockItems",
       "description": "Get low stock items",
-      "signature": "lowStockItems(threshold?: number | undefined | null): Promise<Array<LowStockItemOutput>>",
+      "signature": "lowStockItems(threshold?: string | number | undefined | null): Promise<Array<LowStockItemOutput>>",
       "returnType": "Promise<Array<LowStockItemOutput>>",
       "readOnly": true,
       "permission": "read",
@@ -16912,6 +17115,7 @@
         "properties": {
           "threshold": {
             "type": [
+              "string",
               "number",
               "null"
             ]
@@ -20083,8 +20287,8 @@
       "description": "Calculate rollup (CostAccounting.calculateRollup). Returns CostRollupOutput.",
       "signature": "calculateRollup(sku: string, bomId?: string | undefined | null): Promise<CostRollupOutput>",
       "returnType": "Promise<CostRollupOutput>",
-      "readOnly": true,
-      "permission": "read",
+      "readOnly": false,
+      "permission": "write",
       "positional": [
         "sku",
         "bomId"
@@ -21785,8 +21989,8 @@
       "module": "currency",
       "className": "CurrencyOperations",
       "method": "format",
-      "description": "Format an amount with currency symbol",
-      "signature": "format(amount: number, currencyCode: string): Promise<string>",
+      "description": "Format an amount with currency symbol (accepts exact decimal string or finite number)",
+      "signature": "format(amount: string | number, currencyCode: string): Promise<string>",
       "returnType": "Promise<string>",
       "readOnly": false,
       "permission": "write",
@@ -21798,7 +22002,10 @@
         "type": "object",
         "properties": {
           "amount": {
-            "type": "number"
+            "type": [
+              "string",
+              "number"
+            ]
           },
           "currencyCode": {
             "type": "string"
@@ -28658,7 +28865,7 @@
       "className": "Inventory",
       "method": "adjust",
       "description": "Adjust (Inventory.adjust). Returns void.",
-      "signature": "adjust(sku: string, quantity: number, reason: string): Promise<void>",
+      "signature": "adjust(sku: string, quantity: string | number, reason: string): Promise<void>",
       "returnType": "Promise<void>",
       "readOnly": false,
       "permission": "write",
@@ -28674,7 +28881,10 @@
             "type": "string"
           },
           "quantity": {
-            "type": "number"
+            "type": [
+              "string",
+              "number"
+            ]
           },
           "reason": {
             "type": "string"
@@ -29118,7 +29328,7 @@
       "className": "Inventory",
       "method": "reserve",
       "description": "Reserve (Inventory.reserve). Returns ReservationOutput.",
-      "signature": "reserve(sku: string, quantity: number, referenceType: string, referenceId: string, expiresInSeconds?: number | undefined | null): Promise<ReservationOutput>",
+      "signature": "reserve(sku: string, quantity: string | number, referenceType: string, referenceId: string, expiresInSeconds?: number | undefined | null): Promise<ReservationOutput>",
       "returnType": "Promise<ReservationOutput>",
       "readOnly": false,
       "permission": "write",
@@ -29136,7 +29346,10 @@
             "type": "string"
           },
           "quantity": {
-            "type": "number"
+            "type": [
+              "string",
+              "number"
+            ]
           },
           "referenceType": {
             "type": "string"
@@ -42670,8 +42883,8 @@
       "module": "tax",
       "className": "Tax",
       "method": "calculateForItem",
-      "description": "Calculate tax for a single item",
-      "signature": "calculateForItem(unitPrice: number, quantity: number, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<number>",
+      "description": "Calculate tax for a single item (accepts exact decimal strings or finite numbers)",
+      "signature": "calculateForItem(unitPrice: string | number, quantity: string | number, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<number>",
       "returnType": "Promise<number>",
       "readOnly": true,
       "permission": "read",
@@ -42685,10 +42898,59 @@
         "type": "object",
         "properties": {
           "unitPrice": {
-            "type": "number"
+            "type": [
+              "string",
+              "number"
+            ]
           },
           "quantity": {
-            "type": "number"
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shippingAddress": {
+            "$ref": "#/definitions/TaxAddressInput"
+          }
+        },
+        "required": [
+          "unitPrice",
+          "quantity",
+          "shippingAddress"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "tax.calculateForItemExact",
+      "module": "tax",
+      "className": "Tax",
+      "method": "calculateForItemExact",
+      "description": "Calculate tax for a single item without any floating-point conversion, returning an exact decimal string.",
+      "signature": "calculateForItemExact(unitPrice: string, quantity: string, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<string>",
+      "returnType": "Promise<string>",
+      "readOnly": true,
+      "permission": "read",
+      "positional": [
+        "unitPrice",
+        "quantity",
+        "category",
+        "shippingAddress"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "unitPrice": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "string"
           },
           "category": {
             "type": [
@@ -46493,7 +46755,7 @@
       "className": "WorkOrders",
       "method": "complete",
       "description": "Complete (WorkOrders.complete). Returns WorkOrderOutput.",
-      "signature": "complete(id: string, quantityCompleted: number): Promise<WorkOrderOutput>",
+      "signature": "complete(id: string, quantityCompleted: string | number): Promise<WorkOrderOutput>",
       "returnType": "Promise<WorkOrderOutput>",
       "readOnly": false,
       "permission": "write",
@@ -46508,7 +46770,10 @@
             "type": "string"
           },
           "quantityCompleted": {
-            "type": "number"
+            "type": [
+              "string",
+              "number"
+            ]
           }
         },
         "required": [

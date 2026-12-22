@@ -112,9 +112,13 @@ impl RateLimitState {
     }
 
     /// Removes timestamps outside the window and returns the count within the window.
+    ///
+    /// When `now.checked_sub(window)` underflows (e.g. a window longer than system uptime),
+    /// every recorded timestamp is still within the window and must be retained.
     fn cleanup_and_count(&mut self, window: Duration, now: Instant) -> usize {
-        let cutoff = now.checked_sub(window).unwrap_or(now);
-        self.requests.retain(|&t| t > cutoff);
+        if let Some(cutoff) = now.checked_sub(window) {
+            self.requests.retain(|&t| t > cutoff);
+        }
         self.requests.len()
     }
 
@@ -173,6 +177,8 @@ pub struct RateLimiter {
 impl RateLimiter {
     /// Run global stale-entry cleanup every N operations.
     const AUTO_CLEANUP_INTERVAL_OPS: u16 = 1024;
+    /// Maximum distinct `(actor_id, resource_type)` buckets retained to bound memory.
+    const MAX_STATE_KEYS: usize = 100_000;
 
     /// Creates an empty rate limiter with no rules.
     #[must_use]
@@ -245,13 +251,20 @@ impl RateLimiter {
         };
 
         let key = state_key(actor_id, resource_type);
-        let state = self.state.entry(key).or_insert_with(RateLimitState::new);
+        let state = match self.state.get_mut(&key) {
+            Some(existing) => existing,
+            None => {
+                // Avoid inserting empty state entries on read-only check when not yet tracked.
+                return RateLimitDecision::Allowed { remaining: rule.max_requests };
+            }
+        };
         let count = state.cleanup_and_count(rule.window, now) as u32;
 
         if count >= rule.max_requests {
             let retry_after = state.oldest().map_or(rule.window, |oldest| {
-                let window_end = oldest + rule.window;
-                window_end.saturating_duration_since(now)
+                oldest
+                    .checked_add(rule.window)
+                    .map_or(rule.window, |window_end| window_end.saturating_duration_since(now))
             });
 
             RateLimitDecision::Exceeded { retry_after }
@@ -266,6 +279,9 @@ impl RateLimiter {
         resource_type: &str,
         now: Instant,
     ) -> RateLimitDecision {
+        if !self.rules.contains_key(resource_type) {
+            return RateLimitDecision::Allowed { remaining: u32::MAX };
+        }
         let decision = self.check_at(actor_id, resource_type, now);
         if decision.is_allowed() {
             self.record_at(actor_id, resource_type, now);
@@ -278,7 +294,19 @@ impl RateLimiter {
     }
 
     fn record_at(&mut self, actor_id: &str, resource_type: &str, now: Instant) {
+        if !self.rules.contains_key(resource_type) {
+            return;
+        }
         let key = state_key(actor_id, resource_type);
+        if !self.state.contains_key(&key) && self.state.len() >= Self::MAX_STATE_KEYS {
+            self.cleanup();
+            if self.state.len() >= Self::MAX_STATE_KEYS {
+                // Evict one entry to enforce strict upper bound on state cardinality.
+                if let Some(evict_key) = self.state.keys().next().cloned() {
+                    self.state.remove(&evict_key);
+                }
+            }
+        }
         let state = self.state.entry(key).or_insert_with(RateLimitState::new);
         state.record(now);
     }

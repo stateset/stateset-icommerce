@@ -311,6 +311,20 @@ fn optional_decimal_from_f64(value: Option<f64>, field: &str) -> Result<Option<D
     value.map(|value| decimal_from_f64(value, field)).transpose()
 }
 
+fn decimal_from_either(value: Either<String, f64>, field: &str) -> Result<Decimal> {
+    match value {
+        Either::A(exact) => parse_decimal_str(&exact, field),
+        Either::B(num) => decimal_from_f64(num, field),
+    }
+}
+
+fn optional_decimal_from_either(
+    value: Option<Either<String, f64>>,
+    field: &str,
+) -> Result<Option<Decimal>> {
+    value.map(|value| decimal_from_either(value, field)).transpose()
+}
+
 /// Resolves a money input that accepts either an exact base-10 string or an
 /// `f64`, preferring the string.
 ///

@@ -33,12 +33,13 @@ export const GET = withErrorHandler(
       throw AppError.unauthorized('Authentication required');
     }
 
-    const response = await fetch(`${API_URL}/api/admin/agent-sessions/${id}`, {
+    const response = await fetch(`${API_URL}/api/admin/agent-sessions/${encodeURIComponent(id)}`, {
       method: 'GET',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
@@ -85,21 +86,28 @@ export const POST = withErrorHandler(
     }
 
     if (!token) {
-      throw new AppError(
-        'Session control requires STATESET_API_TOKEN when admin auth is disabled',
-        503,
-        'AUTH_DISABLED_NO_SERVICE_TOKEN',
-      );
+      if (isAdminAuthDisabled()) {
+        throw new AppError(
+          'Session control requires STATESET_API_TOKEN when admin auth is disabled',
+          503,
+          'AUTH_DISABLED_NO_SERVICE_TOKEN',
+        );
+      }
+      throw AppError.unauthorized('Authentication required');
     }
 
-    const response = await fetch(`${API_URL}/api/admin/agent-sessions/${id}/cancel`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+    const response = await fetch(
+      `${API_URL}/api/admin/agent-sessions/${encodeURIComponent(id)}/cancel`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       },
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
+    );
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {

@@ -321,7 +321,7 @@ export class TreasuryStore {
       payload.chain_id,
       payload.token_symbol,
       payload.token_address || null,
-      payload.token_decimals || null,
+      payload.token_decimals ?? null,
       payload.direction,
       payload.amount_smallest,
       payload.amount_display,
@@ -338,6 +338,39 @@ export class TreasuryStore {
     );
 
     return payload;
+  }
+
+  /**
+   * Run a synchronous multi-step ledger operation inside an IMMEDIATE SQLite transaction.
+   * @param {Function} fn
+   */
+  transaction(fn) {
+    if (!this.db) {
+      this.init();
+    }
+    if (this._fallbackState) {
+      const snapshot = structuredClone(this._fallbackState);
+      try {
+        return fn();
+      } catch (err) {
+        this._fallbackState = snapshot;
+        persistFallbackDatabaseState(this._fallbackState);
+        throw err;
+      }
+    }
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT;');
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback errors if transaction already closed.
+      }
+      throw err;
+    }
   }
 
   /**

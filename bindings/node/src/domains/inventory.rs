@@ -12,13 +12,15 @@ use super::*;
 // ============================================================================
 
 #[napi(object)]
-#[derive(Serialize, Deserialize, Clone)]
 pub struct CreateInventoryItemInput {
     pub sku: String,
     pub name: String,
     pub description: Option<String>,
-    pub initial_quantity: Option<f64>,
-    pub reorder_point: Option<f64>,
+    pub unit_of_measure: Option<String>,
+    pub initial_quantity: Option<Either<String, f64>>,
+    pub location_id: Option<i32>,
+    pub reorder_point: Option<Either<String, f64>>,
+    pub safety_stock: Option<Either<String, f64>>,
 }
 
 #[napi(object)]
@@ -156,15 +158,20 @@ impl Inventory {
                 sku: input.sku,
                 name: input.name,
                 description: input.description,
-                initial_quantity: optional_decimal_from_f64(
+                unit_of_measure: input.unit_of_measure,
+                initial_quantity: optional_decimal_from_either(
                     input.initial_quantity,
                     "inventory initial quantity",
                 )?,
-                reorder_point: optional_decimal_from_f64(
+                location_id: input.location_id,
+                reorder_point: optional_decimal_from_either(
                     input.reorder_point,
                     "inventory reorder point",
                 )?,
-                ..Default::default()
+                safety_stock: optional_decimal_from_either(
+                    input.safety_stock,
+                    "inventory safety stock",
+                )?,
             })
             .map_err(|e| wrap(ErrCode::Internal, "Failed to create inventory item", e))?;
 
@@ -183,10 +190,14 @@ impl Inventory {
     }
 
     #[napi]
-    pub async fn adjust(&self, sku: String, quantity: f64, reason: String) -> Result<()> {
+    pub async fn adjust(
+        &self,
+        sku: String,
+        quantity: Either<String, f64>,
+        reason: String,
+    ) -> Result<()> {
         let commerce = self.commerce.get()?;
-        let qty = Decimal::from_f64(quantity)
-            .ok_or_else(|| coded(ErrCode::Validation, "Invalid quantity"))?;
+        let qty = decimal_from_either(quantity, "inventory adjustment quantity")?;
 
         commerce
             .inventory()
@@ -200,14 +211,13 @@ impl Inventory {
     pub async fn reserve(
         &self,
         sku: String,
-        quantity: f64,
+        quantity: Either<String, f64>,
         reference_type: String,
         reference_id: String,
         expires_in_seconds: Option<i64>,
     ) -> Result<ReservationOutput> {
         let commerce = self.commerce.get()?;
-        let qty = Decimal::from_f64(quantity)
-            .ok_or_else(|| coded(ErrCode::Validation, "Invalid quantity"))?;
+        let qty = decimal_from_either(quantity, "inventory reservation quantity")?;
 
         let reservation = commerce
             .inventory()

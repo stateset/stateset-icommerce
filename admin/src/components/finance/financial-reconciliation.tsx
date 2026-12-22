@@ -56,7 +56,10 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
     );
   }
 
-  const { summary, cashFlow, discrepancies, transactions, reconciliationRate } = data;
+  const { summary, cashFlow, discrepancies, transactions, reconciliationRate, dataSource } = data;
+  const isLiveLedger = dataSource === 'live-ledger';
+  const SourceBadge = () =>
+    isLiveLedger ? <Badge variant="success">Live Ledger</Badge> : <SimulatedDataBadge />;
 
   return (
     <motion.div
@@ -64,23 +67,19 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
       animate={{ opacity: 1, y: 0 }}
       className="space-y-6"
     >
-      {/* Key Metrics.
-          Reconciled/pending/discrepancy amounts are fixed ratios of real
-          revenue, not actual processor reconciliation — there is no payment
-          processor feed wired up yet. Net Cash (revenue minus refunds) is
-          computed from real engine data. */}
+      {/* Key Metrics */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <Card className="border-t-2 border-t-ds-status-ok">
           <CardContent>
             <div className="flex items-center justify-between">
               <p className="text-sm text-ds-muted-foreground">Total Reconciled</p>
-              <SimulatedDataBadge />
+              <SourceBadge />
             </div>
             <p className="ds-instrument-number text-3xl text-ds-foreground">
-              {formatCurrency(summary?.totalReconciled || 458000)}
+              {formatCurrency(summary?.totalReconciled ?? 0)}
             </p>
             <p className="text-xs text-ds-status-ok mt-1">
-              {formatPercentage(summary?.reconciledRate || 0.982)} of transactions
+              {formatPercentage(summary?.reconciledRate ?? 0)} of transactions
             </p>
           </CardContent>
         </Card>
@@ -88,13 +87,13 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
           <CardContent>
             <div className="flex items-center justify-between">
               <p className="text-sm text-ds-muted-foreground">Pending Review</p>
-              <SimulatedDataBadge />
+              <SourceBadge />
             </div>
             <p className="ds-instrument-number text-3xl text-ds-foreground">
-              {formatCurrency(summary?.pendingAmount || 12500)}
+              {formatCurrency(summary?.pendingAmount ?? 0)}
             </p>
             <p className="text-xs text-ds-status-warn mt-1">
-              {summary?.pendingCount || 23} transactions
+              {summary?.pendingCount ?? 0} transactions
             </p>
           </CardContent>
         </Card>
@@ -102,13 +101,13 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
           <CardContent>
             <div className="flex items-center justify-between">
               <p className="text-sm text-ds-muted-foreground">Discrepancies</p>
-              <SimulatedDataBadge />
+              <SourceBadge />
             </div>
             <p className="ds-instrument-number text-3xl text-ds-foreground">
-              {formatCurrency(summary?.discrepancyAmount || 3200)}
+              {formatCurrency(summary?.discrepancyAmount ?? 0)}
             </p>
             <p className="text-xs text-ds-status-fail mt-1">
-              {summary?.discrepancyCount || 8} items flagged
+              {summary?.discrepancyCount ?? 0} items flagged
             </p>
           </CardContent>
         </Card>
@@ -116,15 +115,13 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
           <CardContent>
             <p className="text-sm text-ds-muted-foreground">Net Cash Position</p>
             <p className="ds-instrument-number text-3xl text-ds-foreground">
-              {formatCurrency(summary?.netCash || 125000)}
+              {formatCurrency(summary?.netCash ?? 0)}
             </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Reconciliation Progress.
-          Per-category rates are hard-coded demo ratios applied to real
-          revenue totals (see getFinancialReconciliationData). */}
+      {/* Reconciliation Progress */}
       <Card>
         <CardContent>
           <div className="flex items-center justify-between mb-4">
@@ -133,12 +130,12 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
                 <h3 className="font-ds-display text-base font-semibold text-ds-foreground">
                   Reconciliation Progress
                 </h3>
-                <SimulatedDataBadge />
+                <SourceBadge />
               </div>
               <p className="text-sm text-ds-muted-foreground">Current period status</p>
             </div>
             <Badge variant="success">
-              {formatPercentage(reconciliationRate?.overall || 0.94)} Complete
+              {formatPercentage(reconciliationRate?.overall ?? 0)} Complete
             </Badge>
           </div>
           <div className="space-y-4">
@@ -208,7 +205,7 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
               <h3 className="font-ds-display text-base font-semibold text-ds-foreground">
                 Transaction Status Distribution
               </h3>
-              <SimulatedDataBadge />
+              <SourceBadge />
             </div>
             <p className="text-sm text-ds-muted-foreground mb-4">
               Breakdown by reconciliation status
@@ -234,7 +231,7 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
               <h3 className="font-ds-display text-base font-semibold text-ds-foreground">
                 Discrepancy Analysis
               </h3>
-              <SimulatedDataBadge />
+              <SourceBadge />
             </div>
             <p className="text-sm text-ds-muted-foreground mb-4">Common discrepancy types</p>
             <BarChart
@@ -260,11 +257,11 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
                 <h3 className="font-ds-display text-base font-semibold text-ds-foreground">
                   Flagged Discrepancies
                 </h3>
-                <SimulatedDataBadge />
+                <SourceBadge />
               </div>
               <p className="text-sm text-ds-muted-foreground">Items requiring attention</p>
             </div>
-            <Badge variant="danger">{discrepancies?.items?.length || 5} items</Badge>
+            <Badge variant="danger">{discrepancies?.items?.length ?? 0} items</Badge>
           </div>
           <div className="space-y-3">
             {(discrepancies?.items || generateDemoDiscrepancies()).map(
@@ -317,7 +314,7 @@ function FinancialReconciliationInner({ data: propData }: FinancialReconciliatio
             <h3 className="font-ds-display text-base font-semibold text-ds-foreground">
               Recent Transactions
             </h3>
-            <SimulatedDataBadge />
+            <SourceBadge />
           </div>
           <p className="text-sm text-ds-muted-foreground mb-4">Latest reconciled transactions</p>
           <div className="overflow-x-auto">

@@ -287,7 +287,7 @@ impl InventoryBalance {
     /// Check if requested quantity can be allocated
     #[must_use]
     pub fn can_allocate(&self, quantity: Decimal) -> bool {
-        self.quantity_available >= quantity
+        quantity > Decimal::ZERO && self.quantity_available >= quantity
     }
 }
 

@@ -283,7 +283,23 @@ export function createOAuthBroker({
     };
   }
 
+  const MAX_PENDING_CONSENTS = 1024;
+
+  function pruneExpiredConsents(nowMs = Date.now()) {
+    for (const [k, rec] of pendingConsents.entries()) {
+      if (!rec || nowMs > rec.expiresAtMs) {
+        pendingConsents.delete(k);
+      }
+    }
+    while (pendingConsents.size >= MAX_PENDING_CONSENTS) {
+      const oldestKey = pendingConsents.keys().next().value;
+      if (oldestKey === undefined) break;
+      pendingConsents.delete(oldestKey);
+    }
+  }
+
   function createConsentChallenge(validated, nowMs = Date.now()) {
+    pruneExpiredConsents(nowMs);
     const csrfToken = b64uEncode(randomBytes(24));
     pendingConsents.set(csrfToken, {
       ...validated,

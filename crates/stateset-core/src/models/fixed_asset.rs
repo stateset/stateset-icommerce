@@ -279,14 +279,17 @@ pub struct DepreciationSchedule {
 // Schedule Generation
 // ============================================================================
 
+/// Maximum schedule length (100 years of monthly periods) to bound allocations.
+const MAX_DEPRECIATION_MONTHS: u32 = 1200;
+
 /// Generate a monthly depreciation schedule for the given method.
 ///
 /// Amounts are rounded to 2 decimal places; the final period is plugged so
 /// that accumulated depreciation equals exactly `cost - salvage`.
 ///
-/// Returns an empty vector when `useful_life_months` is zero or the
-/// depreciable base is not positive. `UnitsOfProduction` cannot be scheduled
-/// by time alone and returns an empty vector.
+/// Returns an empty vector when `useful_life_months` is zero, exceeds
+/// [`MAX_DEPRECIATION_MONTHS`], or the depreciable base is not positive.
+/// `UnitsOfProduction` cannot be scheduled by time alone and returns an empty vector.
 #[must_use]
 pub fn generate_depreciation_schedule(
     method: DepreciationMethod,
@@ -295,7 +298,10 @@ pub fn generate_depreciation_schedule(
     useful_life_months: u32,
 ) -> Vec<DepreciationEntry> {
     let base = cost - salvage;
-    if useful_life_months == 0 || base <= Decimal::ZERO {
+    if useful_life_months == 0
+        || useful_life_months > MAX_DEPRECIATION_MONTHS
+        || base <= Decimal::ZERO
+    {
         return Vec::new();
     }
 

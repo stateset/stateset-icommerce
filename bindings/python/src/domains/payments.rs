@@ -253,7 +253,7 @@ impl Payments {
     #[pyo3(signature = (amount, currency=None, order_id=None, customer_id=None, payment_method=None, idempotency_key=None, external_id=None))]
     fn create(
         &self,
-        amount: f64,
+        amount: &Bound<'_, PyAny>,
         currency: Option<String>,
         order_id: Option<String>,
         customer_id: Option<String>,
@@ -300,7 +300,7 @@ impl Payments {
                 customer_id: customer_uuid,
                 idempotency_key,
                 external_id,
-                amount: decimal_from_f64(amount, "amount")?,
+                amount: parse_decimal_any(amount, "amount")?,
                 currency: parse_optional_currency(currency.as_deref(), "currency")?,
                 payment_method: method,
                 ..Default::default()
@@ -439,7 +439,7 @@ impl Payments {
     fn create_refund(
         &self,
         payment_id: String,
-        amount: f64,
+        amount: &Bound<'_, PyAny>,
         reason: Option<String>,
         idempotency_key: Option<String>,
     ) -> PyResult<Refund> {
@@ -455,7 +455,7 @@ impl Payments {
             .payments()
             .create_refund(stateset_core::CreateRefund {
                 payment_id: uuid.into(),
-                amount: Some(decimal_from_f64(amount, "amount")?),
+                amount: Some(parse_decimal_any(amount, "amount")?),
                 reason,
                 idempotency_key,
                 ..Default::default()

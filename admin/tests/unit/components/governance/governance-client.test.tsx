@@ -27,6 +27,11 @@ const verifyGovernancePqFinality = vi.fn();
 const verifyGovernanceCnsa2Payload = vi.fn();
 const listGovernancePqFinalityCheckpoints = vi.fn();
 const anchorGovernancePqFinalityCheckpoint = vi.fn();
+const listGovernanceApprovals = vi.fn();
+const decideGovernanceApproval = vi.fn();
+const getGovernanceOutboxHealth = vi.fn();
+const listGovernanceOutboxDeadLetters = vi.fn();
+const redriveGovernanceOutboxDeadLetter = vi.fn();
 
 vi.mock('@/app/actions/governance', () => ({
   getGovernanceOverview: vi.fn(),
@@ -45,6 +50,12 @@ vi.mock('@/app/actions/governance', () => ({
     listGovernancePqFinalityCheckpoints(...args),
   anchorGovernancePqFinalityCheckpoint: (...args: unknown[]) =>
     anchorGovernancePqFinalityCheckpoint(...args),
+  listGovernanceApprovals: (...args: unknown[]) => listGovernanceApprovals(...args),
+  decideGovernanceApproval: (...args: unknown[]) => decideGovernanceApproval(...args),
+  getGovernanceOutboxHealth: (...args: unknown[]) => getGovernanceOutboxHealth(...args),
+  listGovernanceOutboxDeadLetters: (...args: unknown[]) => listGovernanceOutboxDeadLetters(...args),
+  redriveGovernanceOutboxDeadLetter: (...args: unknown[]) =>
+    redriveGovernanceOutboxDeadLetter(...args),
 }));
 
 import GovernanceClient from '@/components/governance/governance-client';
@@ -297,7 +308,9 @@ describe('GovernanceClient', () => {
       );
       expect(screen.getByText(/Proof Valid/i)).toBeInTheDocument();
       expect(
-        screen.getByText(/Verified signers \(2\/2\): cfo@stateset\.example, auditor@stateset\.example/i),
+        screen.getByText(
+          /Verified signers \(2\/2\): cfo@stateset\.example, auditor@stateset\.example/i,
+        ),
       ).toBeInTheDocument();
     });
   });
@@ -418,7 +431,9 @@ describe('GovernanceClient', () => {
     render(<GovernanceClient />);
 
     await waitFor(() => {
-      expect(screen.getByRole('tab', { name: /Dual-Family PQ Hard Finality/i })).toBeInTheDocument();
+      expect(
+        screen.getByRole('tab', { name: /Dual-Family PQ Hard Finality/i }),
+      ).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('tab', { name: /Dual-Family PQ Hard Finality/i }));

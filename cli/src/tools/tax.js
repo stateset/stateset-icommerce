@@ -177,7 +177,11 @@ export const taxTools = [
           postalCode: z.string().optional().describe('Postal/ZIP code'),
         })
         .describe('Shipping address for tax jurisdiction determination'),
-      shippingAmount: z.number().optional().describe('Shipping amount (may be taxable)'),
+      shippingAmount: z
+        .number()
+        .nonnegative()
+        .optional()
+        .describe('Shipping amount (may be taxable)'),
       customerId: z.string().optional().describe('Customer ID for exemption lookup'),
     },
     permission: 'read',

@@ -51,6 +51,7 @@
 //! against backend-loaded rows; only their static payload plans are shared.
 //! Extracting those state machines into `plans::` is the remaining work.
 
+pub mod approval;
 pub mod audit;
 pub mod budget;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -63,6 +64,7 @@ pub mod replay;
 pub mod run;
 pub mod state_proof;
 
+pub use approval::KernelApprovalRepository;
 pub use audit::KernelAuditChain;
 pub use budget::{BudgetDebit, BudgetSnapshot, budget_at_storage_precision, plan_budget};
 pub use envelope::{EnvelopeGuard, GuardRejection, VersionExpectation};

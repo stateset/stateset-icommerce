@@ -1371,6 +1371,13 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 .optional()?
                 .ok_or_else(|| super::bins::smuggle(CommerceError::NotFound))?;
 
+            if matches!(existing.status, BillStatus::Paid | BillStatus::Cancelled) {
+                return Err(super::bins::smuggle(CommerceError::Conflict(format!(
+                    "Cannot update bill in {} status",
+                    existing.status
+                ))));
+            }
+
             let due_date = ap_date_rfc3339(input.due_date.unwrap_or(existing.due_date));
             let payment_terms = input.payment_terms.clone().or(existing.payment_terms);
             let rows = tx.execute(

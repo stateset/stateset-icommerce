@@ -123,7 +123,9 @@ impl InboundShipment {
         let received = self.total_received();
         if received <= Decimal::ZERO {
             self.status
-        } else if received >= self.total_expected() {
+        } else if !self.items.is_empty()
+            && self.items.iter().all(|i| i.quantity_received >= i.quantity_expected)
+        {
             InboundShipmentStatus::Received
         } else {
             InboundShipmentStatus::PartiallyReceived

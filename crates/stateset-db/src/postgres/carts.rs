@@ -1425,8 +1425,100 @@ impl PgCartRepository {
         }
     }
 
-    async fn finalize_x402_checkout_async(&self, cart_id: Uuid) -> Result<X402CheckoutResult> {
+    async fn finalize_x402_checkout_async(
+        &self,
+        cart_id: Uuid,
+        intent_id: Uuid,
+        payee_address: &str,
+    ) -> Result<X402CheckoutResult> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let cart_row =
+            sqlx::query_as::<_, CartRow>("SELECT * FROM carts WHERE id = $1 FOR NO KEY UPDATE")
+                .bind(cart_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let cart = cart_row.into_cart(Vec::new())?;
+        if cart.status == CartStatus::Completed
+            && let (Some(order_id), Some(order_number)) = (cart.order_id, cart.order_number.clone())
+        {
+            tx.commit().await.map_err(map_db_error)?;
+            return Ok(X402CheckoutResult::Completed(CheckoutResult {
+                cart_id: cart_id.into(),
+                order_id,
+                order_number,
+                payment_id: None,
+                total_charged: cart.grand_total,
+                currency: cart.currency,
+            }));
+        }
+        if !cart.is_checkoutable_status() {
+            return Err(CommerceError::Conflict(format!(
+                "Cart cannot be checked out in status: {}",
+                cart.status
+            )));
+        }
+        let x402_payment = cart.x402_payment.as_ref().ok_or_else(|| {
+            CommerceError::ValidationError(
+                "x402 payment not configured. Call set_x402_payment first".to_string(),
+            )
+        })?;
+        let expected_amount =
+            crate::rules::x402::cart_expected_amount(cart.grand_total, x402_payment.asset)?;
+
+        type VerifyIntentRow = (String, i64, String, String, String, Option<Uuid>);
+        let intent_row: VerifyIntentRow = sqlx::query_as(
+            "SELECT status, amount, asset, network, payee_address, cart_id FROM x402_payment_intents WHERE id = $1 FOR UPDATE",
+        )
+        .bind(intent_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+
+        let (status_str, amount_i64, asset_str, network_str, intent_payee, intent_cart_id) =
+            intent_row;
+        let status: X402IntentStatus = status_str.parse().map_err(|_| {
+            CommerceError::DatabaseError(format!(
+                "Invalid x402_payment_intents.status '{status_str}'"
+            ))
+        })?;
+        if status != X402IntentStatus::Settled {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {intent_id} is {status}, not settled"
+            )));
+        }
+        let intent_asset: X402Asset = asset_str.parse().map_err(|_| {
+            CommerceError::DatabaseError(format!(
+                "Invalid x402_payment_intents.asset '{asset_str}'"
+            ))
+        })?;
+        let intent_network: X402Network = network_str.parse().map_err(|_| {
+            CommerceError::DatabaseError(format!(
+                "Invalid x402_payment_intents.network '{network_str}'"
+            ))
+        })?;
+        let intent_amount = u64::try_from(amount_i64).map_err(|_| {
+            CommerceError::DatabaseError(format!(
+                "Invalid negative x402_payment_intents.amount {amount_i64}"
+            ))
+        })?;
+        if intent_cart_id != Some(cart_id) {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {intent_id} is not bound to cart {cart_id}"
+            )));
+        }
+        if intent_amount != expected_amount
+            || intent_asset != x402_payment.asset
+            || intent_network != x402_payment.network
+            || !intent_payee.trim().eq_ignore_ascii_case(payee_address.trim())
+        {
+            return Err(CommerceError::Conflict(format!(
+                "Settled x402 payment intent {intent_id} does not match locked cart total/asset/network/payee"
+            )));
+        }
+
         let result = self.complete_checkout_in_tx(&mut tx, cart_id, true, true).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(X402CheckoutResult::Completed(result))
@@ -1811,8 +1903,6 @@ impl PgCartRepository {
         id: Uuid,
         payee_address: &str,
     ) -> Result<X402CheckoutResult> {
-        use rust_decimal::prelude::ToPrimitive;
-
         let cart = self.get_cart_with_items(id).await?.ok_or(CommerceError::NotFound)?;
 
         if cart.status == CartStatus::Completed
@@ -1848,27 +1938,65 @@ impl PgCartRepository {
             )
         })?;
 
-        let decimals = x402_payment.asset.decimals();
-        let multiplier = Decimal::from(10u64.pow(decimals as u32));
-        let amount_scaled = cart.grand_total * multiplier;
-        let amount = amount_scaled.to_u64().unwrap_or(0);
+        let amount =
+            crate::rules::x402::cart_expected_amount(cart.grand_total, x402_payment.asset)?;
         let amount_display = format!("{:.6} {}", cart.grand_total, x402_payment.asset);
 
-        if let Some(intent_id) = x402_payment.intent_id {
-            type IntentStatusRow = (String, Option<String>, Option<i64>, Option<Uuid>);
+        let linked_intent_id = match x402_payment.intent_id {
+            Some(intent_id) => Some(intent_id),
+            None => sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM x402_payment_intents WHERE cart_claim_key = $1 LIMIT 1",
+            )
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_db_error)?,
+        };
+
+        if let Some(intent_id) = linked_intent_id {
+            type IntentStatusRow = (
+                String,
+                Option<String>,
+                Option<i64>,
+                Option<Uuid>,
+                i64,
+                i64,
+                i64,
+                String,
+                String,
+                String,
+            );
             let row: Option<IntentStatusRow> = sqlx::query_as(
-                "SELECT status, signing_hash, sequence_number, batch_id FROM x402_payment_intents WHERE id = $1",
+                "SELECT status, signing_hash, sequence_number, batch_id, valid_until, nonce, amount, asset, network, payee_address FROM x402_payment_intents WHERE id = $1",
             )
             .bind(intent_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(map_db_error)?;
 
-            if let Some((status_str, signing_hash, seq_num, batch_id)) = row {
-                let status: X402IntentStatus = status_str.parse().unwrap_or_default();
+            if let Some((
+                status_str,
+                signing_hash,
+                seq_num,
+                batch_id,
+                valid_until,
+                nonce,
+                intent_amount_i64,
+                intent_asset_str,
+                intent_network_str,
+                intent_payee,
+            )) = row
+            {
+                let status: X402IntentStatus = status_str.parse().map_err(|_| {
+                    CommerceError::DatabaseError(format!(
+                        "Invalid x402_payment_intents.status '{status_str}'"
+                    ))
+                })?;
                 match status {
                     X402IntentStatus::Settled => {
-                        return self.finalize_x402_checkout_async(id).await;
+                        return self
+                            .finalize_x402_checkout_async(id, intent_id, payee_address)
+                            .await;
                     }
                     X402IntentStatus::Signed
                     | X402IntentStatus::Sequenced
@@ -1884,17 +2012,28 @@ impl PgCartRepository {
                         ));
                     }
                     X402IntentStatus::Created => {
+                        let intent_asset: X402Asset = intent_asset_str.parse().map_err(|_| {
+                            CommerceError::DatabaseError(format!(
+                                "Invalid x402_payment_intents.asset '{intent_asset_str}'"
+                            ))
+                        })?;
+                        let intent_network: X402Network =
+                            intent_network_str.parse().map_err(|_| {
+                                CommerceError::DatabaseError(format!(
+                                    "Invalid x402_payment_intents.network '{intent_network_str}'"
+                                ))
+                            })?;
                         return Ok(X402CheckoutResult::IntentCreated(X402IntentCreatedData {
                             cart_id: id.into(),
                             intent_id,
                             signing_hash: signing_hash.unwrap_or_default(),
-                            amount,
+                            amount: u64::try_from(intent_amount_i64).unwrap_or(amount),
                             amount_display,
-                            asset: x402_payment.asset,
-                            network: x402_payment.network,
-                            payee_address: payee_address.to_string(),
-                            valid_until: 0,
-                            nonce: 0,
+                            asset: intent_asset,
+                            network: intent_network,
+                            payee_address: intent_payee,
+                            valid_until: u64::try_from(valid_until).unwrap_or(0),
+                            nonce: u64::try_from(nonce).unwrap_or(0),
                         }));
                     }
                     X402IntentStatus::Expired

@@ -8,12 +8,21 @@ use std::time::Duration;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 
 /// Embedding service for generating vector embeddings
-#[derive(Debug)]
 pub struct EmbeddingService {
     client: reqwest::blocking::Client,
     api_key: String,
     model: String,
     dimensions: usize,
+}
+
+impl std::fmt::Debug for EmbeddingService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbeddingService")
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .field("dimensions", &self.dimensions)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Serialize)]

@@ -275,7 +275,7 @@ Tier: **core**
 
 | Tool | Tier | Permission | Description |
 | --- | --- | --- | --- |
-| `get_sales_summary` | core | read | Get sales summary for a time period. Returns total revenue, order count, average order value, items sold, and unique customers. |
+| `get_sales_summary` | core | read | Get sales summary for a time period. Returns total revenue, order count, average order value, items sold and unique customers, the dates the period covers, and the percentage change in revenue and orders from the period of the same length before it. |
 | `get_revenue_by_period` | core | read | Get revenue broken down by day, week, or month for a selected period. |
 | `get_top_products` | core | read | Get top selling products by revenue or units sold. |
 | `get_product_performance` | core | read | Get units sold and revenue for the top-selling products in a time period. |
@@ -287,7 +287,7 @@ Tier: **core**
 | `get_demand_forecast` | core | read | Get demand forecast for inventory items based on historical sales. Predicts future demand and days until stockout. |
 | `get_revenue_forecast` | core | read | Get revenue forecast based on historical trends. |
 | `get_order_status_breakdown` | core | read | Get breakdown of orders by status. |
-| `get_fulfillment_metrics` | core | read | Get fulfillment performance metrics for a selected period. |
+| `get_fulfillment_metrics` | core | read | Get fulfillment performance for a period: average time to ship (order placed to handed to the carrier) and to deliver, in hours, and on-time delivery percent against each shipment's estimated delivery. A figure is absent when nothing shipped or was delivered in the period. shippedToday and awaitingShipment are current counts, whatever the period. |
 | `get_return_metrics` | core | read | Get return metrics including return rate and total refunds. |
 
 ## currency

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { middleware } from '@/middleware';
+import { middleware, config } from '@/middleware';
+import { safeIdSchema } from '@/lib/shared/schemas';
 import { apiRateLimiter, authRateLimiter } from '@/lib/shared/rate-limit';
 
 describe('admin middleware', () => {
@@ -211,6 +212,22 @@ describe('admin middleware', () => {
       } finally {
         spy.mockRestore();
       }
+    });
+  });
+
+  describe('matcher and path ID hardening', () => {
+    it('matches all /api routes unconditionally without prefetch header bypasses', () => {
+      expect(config.matcher).toContain('/api/:path*');
+      for (const entry of config.matcher) {
+        expect(typeof entry).toBe('string');
+      }
+    });
+
+    it('rejects dot-segment path traversal IDs in safeIdSchema', () => {
+      expect(safeIdSchema.safeParse('.').success).toBe(false);
+      expect(safeIdSchema.safeParse('..').success).toBe(false);
+      expect(safeIdSchema.safeParse('foo..bar').success).toBe(false);
+      expect(safeIdSchema.safeParse('cred-42_v1.2').success).toBe(true);
     });
   });
 });

@@ -383,3 +383,142 @@ async fn customer_reads_back_a_warranty_created_on_their_own_order() {
         call(&app, "b-token", "GET", &format!("/api/v1/warranties/{id}"), None, &[]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn customer_cannot_mutate_another_customers_cart_item_or_override_prices() {
+    let (app, a, _b, _a_orders, _b_orders, product) = app(world());
+
+    let (status, cart_a) =
+        call(&app, "a-token", "POST", "/api/v1/carts", Some(json!({})), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{cart_a}");
+    let cart_a_id = cart_a["id"].as_str().unwrap().to_string();
+
+    let (status, cart_b) =
+        call(&app, "b-token", "POST", "/api/v1/carts", Some(json!({})), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{cart_b}");
+    let cart_b_id = cart_b["id"].as_str().unwrap().to_string();
+
+    // Customer B adds an item to cart B.
+    let (status, item_b) = call(
+        &app,
+        "b-token",
+        "POST",
+        &format!("/api/v1/carts/{cart_b_id}/items"),
+        Some(json!({
+            "product_id": product,
+            "sku": "SKU-B",
+            "name": "Widget",
+            "quantity": 1,
+            "unit_price": "25.00"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{item_b}");
+    let item_b_id = item_b["id"].as_str().unwrap().to_string();
+
+    // Cross-cart IDOR: Customer A attempts to update or delete B's cart item via A's cart URL.
+    let (status, _) = call(
+        &app,
+        "a-token",
+        "PUT",
+        &format!("/api/v1/carts/{cart_a_id}/items/{item_b_id}"),
+        Some(json!({ "quantity": 5 })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = call(
+        &app,
+        "a-token",
+        "DELETE",
+        &format!("/api/v1/carts/{cart_a_id}/items/{item_b_id}"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Customer A adds an item to their own cart, then attempts to override unit_price / discount.
+    let (status, item_a) = call(
+        &app,
+        "a-token",
+        "POST",
+        &format!("/api/v1/carts/{cart_a_id}/items"),
+        Some(json!({
+            "product_id": product,
+            "sku": "SKU-A",
+            "name": "Widget",
+            "quantity": 1,
+            "unit_price": "25.00"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{item_a}");
+    let item_a_id = item_a["id"].as_str().unwrap().to_string();
+
+    let (status, _) = call(
+        &app,
+        "a-token",
+        "PUT",
+        &format!("/api/v1/carts/{cart_a_id}/items/{item_a_id}"),
+        Some(json!({ "unit_price": "0.01" })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        &app,
+        "a-token",
+        "POST",
+        &format!("/api/v1/carts/{cart_a_id}/shipping"),
+        Some(json!({
+            "shipping_address": {
+                "line1": "123 Main St",
+                "city": "Metropolis",
+                "postal_code": "10001",
+                "country": "US"
+            },
+            "shipping_amount": "0.00"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Customer A cannot self-unsuspend or modify tags/metadata on their own customer record.
+    let (status, _) = call(
+        &app,
+        "a-token",
+        "PATCH",
+        &format!("/api/v1/customers/{a}"),
+        Some(json!({ "status": "active" })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Customer A cannot forge discounts on order creation.
+    let (status, _) = call(
+        &app,
+        "a-token",
+        "POST",
+        "/api/v1/orders",
+        Some(json!({
+            "items": [{
+                "product_id": product,
+                "sku": "SKU-ORD",
+                "name": "Widget",
+                "quantity": 1,
+                "unit_price": "10.00",
+                "discount": "9.99"
+            }]
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

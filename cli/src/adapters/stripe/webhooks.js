@@ -49,9 +49,12 @@ export function createStripeWebhookHandlers(commerce, idMapStore) {
   /**
    * Helper: update if exists, create otherwise.
    */
-  async function upsert(entityType, mapped, createFn) {
+  async function upsert(entityType, mapped, createFn, updateFn = null) {
     const existing = idMapStore.lookup(platform, entityType, mapped.externalId);
     if (existing) {
+      if (typeof updateFn === 'function') {
+        await updateFn(existing.statesetId, mapped.data);
+      }
       idMapStore.store(platform, entityType, mapped.externalId, existing.statesetId, mapped.raw);
       return {
         action: 'updated',
@@ -79,6 +82,13 @@ export function createStripeWebhookHandlers(commerce, idMapStore) {
       const mapped = mapPaymentIntentToStateSet(intent);
       const existing = idMapStore.lookup(platform, 'payments', mapped.externalId);
       if (existing) {
+        if (typeof commerce.payments?.markFailed === 'function') {
+          const reason =
+            intent.last_payment_error?.message ||
+            intent.cancellation_reason ||
+            'Stripe payment intent failed';
+          await commerce.payments.markFailed(existing.statesetId, reason);
+        }
         idMapStore.store(platform, 'payments', mapped.externalId, existing.statesetId, mapped.raw);
         return {
           action: 'updated',
@@ -94,6 +104,9 @@ export function createStripeWebhookHandlers(commerce, idMapStore) {
       const mapped = mapPaymentIntentToStateSet(intent);
       const existing = idMapStore.lookup(platform, 'payments', mapped.externalId);
       if (existing) {
+        if (typeof commerce.payments?.cancel === 'function') {
+          await commerce.payments.cancel(existing.statesetId);
+        }
         idMapStore.store(platform, 'payments', mapped.externalId, existing.statesetId, mapped.raw);
         return {
           action: 'cancelled',
@@ -117,17 +130,36 @@ export function createStripeWebhookHandlers(commerce, idMapStore) {
 
     'charge.refunded': async (payload) => {
       const charge = payload.data?.object || payload;
-      // Extract the refund from the charge's refunds list
-      const latestRefund = charge.refunds?.data?.[0];
-      if (!latestRefund) {
+      const refundsList = Array.isArray(charge.refunds?.data) ? charge.refunds.data : [];
+      if (refundsList.length === 0) {
         return { action: 'skipped', externalId: charge.id, reason: 'No refund data in charge' };
       }
 
-      const mapped = mapRefundToStateSet(latestRefund);
-      if (!commerce.payments?.refund) {
+      const refundFn =
+        typeof commerce.payments?.createRefundExact === 'function'
+          ? (data) =>
+              commerce.payments.createRefundExact({
+                ...data,
+                amount: data.amount !== undefined ? String(data.amount) : undefined,
+              })
+          : typeof commerce.payments?.createRefund === 'function'
+            ? (data) => commerce.payments.createRefund(data)
+            : typeof commerce.payments?.refund === 'function'
+              ? (data) => commerce.payments.refund(data)
+              : null;
+
+      if (!refundFn) {
+        const mapped = mapRefundToStateSet(refundsList[0]);
         return { action: 'skipped', externalId: mapped.externalId, reason: 'No refund handler' };
       }
-      return createOrSkip('refunds', mapped, (data) => commerce.payments.refund(data));
+
+      let primaryResult = null;
+      for (const refundObj of refundsList) {
+        const mapped = mapRefundToStateSet(refundObj);
+        const res = await createOrSkip('refunds', mapped, refundFn);
+        if (!primaryResult) primaryResult = res;
+      }
+      return primaryResult;
     },
 
     'charge.dispute.created': async (payload) => {
@@ -155,7 +187,11 @@ export function createStripeWebhookHandlers(commerce, idMapStore) {
       if (!commerce.customers?.create) {
         return { action: 'skipped', externalId: mapped.externalId, reason: 'No customers handler' };
       }
-      return upsert('customers', mapped, (data) => commerce.customers.create(data));
+      const updateCustomer =
+        typeof commerce.customers?.update === 'function'
+          ? (id, data) => commerce.customers.update(id, data)
+          : null;
+      return upsert('customers', mapped, (data) => commerce.customers.create(data), updateCustomer);
     },
 
     // --- Subscriptions ---
@@ -183,7 +219,16 @@ export function createStripeWebhookHandlers(commerce, idMapStore) {
           reason: 'No subscriptions handler',
         };
       }
-      return upsert('subscriptions', mapped, (data) => commerce.subscriptions.create(data));
+      const updateSub =
+        typeof commerce.subscriptions?.update === 'function'
+          ? (id, data) => commerce.subscriptions.update(id, data)
+          : null;
+      return upsert(
+        'subscriptions',
+        mapped,
+        (data) => commerce.subscriptions.create(data),
+        updateSub,
+      );
     },
 
     'customer.subscription.deleted': async (payload) => {
@@ -205,7 +250,11 @@ export function createStripeWebhookHandlers(commerce, idMapStore) {
       if (!commerce.invoices?.create) {
         return { action: 'skipped', externalId: mapped.externalId, reason: 'No invoices handler' };
       }
-      return upsert('invoices', mapped, (data) => commerce.invoices.create(data));
+      const updateInvoice =
+        typeof commerce.invoices?.update === 'function'
+          ? (id, data) => commerce.invoices.update(id, data)
+          : null;
+      return upsert('invoices', mapped, (data) => commerce.invoices.create(data), updateInvoice);
     },
 
     'invoice.payment_failed': async (payload) => {
@@ -213,6 +262,9 @@ export function createStripeWebhookHandlers(commerce, idMapStore) {
       const mapped = mapInvoiceToStateSet(invoice);
       const existing = idMapStore.lookup(platform, 'invoices', mapped.externalId);
       if (existing) {
+        if (typeof commerce.invoices?.update === 'function') {
+          await commerce.invoices.update(existing.statesetId, { status: 'overdue' });
+        }
         idMapStore.store(platform, 'invoices', mapped.externalId, existing.statesetId, mapped.raw);
         return {
           action: 'updated',

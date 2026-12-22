@@ -1919,11 +1919,15 @@ export async function handleCommerceRoutes(req, res, pathname, method, url, ctx)
         return sendJson(res, 503, { error: 'Commerce analytics engine unavailable' });
       const validPeriods = new Set([
         'today',
+        'yesterday',
         'last7days',
         'last30days',
         'this_month',
         'last_month',
+        'this_quarter',
+        'last_quarter',
         'this_year',
+        'last_year',
         'all_time',
       ]);
       const rawPeriod = String(url.searchParams.get('period') || 'last30days')

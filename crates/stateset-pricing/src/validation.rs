@@ -57,16 +57,19 @@ pub(crate) fn validate_line_discount(
     }
 }
 
-pub(crate) fn validate_base_discount(discount: &LineDiscount, base: Decimal) -> PricingResult<()> {
+pub(crate) fn validate_discount_definition(discount: &LineDiscount) -> PricingResult<()> {
     match discount {
         LineDiscount::Percentage(rate) => validate_discount_rate(*rate),
-        LineDiscount::FixedAmount(amount) => {
-            validate_non_negative("discount amount", *amount)?;
-            validate_maximum("discount amount", *amount, base)
-        }
-        LineDiscount::FixedPrice(price) => {
-            validate_non_negative("fixed price", *price)?;
-            validate_maximum("fixed price", *price, base)
-        }
+        LineDiscount::FixedAmount(amount) => validate_non_negative("discount amount", *amount),
+        LineDiscount::FixedPrice(price) => validate_non_negative("fixed price", *price),
+    }
+}
+
+pub(crate) fn validate_base_discount(discount: &LineDiscount, base: Decimal) -> PricingResult<()> {
+    validate_discount_definition(discount)?;
+    match discount {
+        LineDiscount::Percentage(_) => Ok(()),
+        LineDiscount::FixedAmount(amount) => validate_maximum("discount amount", *amount, base),
+        LineDiscount::FixedPrice(price) => validate_maximum("fixed price", *price, base),
     }
 }

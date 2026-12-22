@@ -26,6 +26,9 @@ pub struct CreateShipmentInput {
     pub tracking_number: Option<String>,
     pub recipient_email: Option<String>,
     pub recipient_phone: Option<String>,
+    /// When the shipment is expected to arrive, as an RFC 3339 timestamp.
+    /// On-time delivery is measured against it.
+    pub estimated_delivery: Option<String>,
     /// Order-linked manifest items, validated atomically with shipment creation.
     pub items: Option<Vec<CreateShipmentItemInput>>,
 }
@@ -38,23 +41,44 @@ pub struct CreateShipmentItemInput {
     pub sku: String,
     pub name: String,
     /// Positive integer, at most 2147483647; fractional values are refused.
-    pub quantity: f64,
+    pub quantity: Option<f64>,
+    /// Exact integer quantity string; takes precedence over `quantity`.
+    pub quantity_exact: Option<String>,
 }
 
 impl TryFrom<CreateShipmentItemInput> for stateset_core::CreateShipmentItem {
     type Error = napi::Error;
 
     fn try_from(input: CreateShipmentItemInput) -> Result<Self> {
-        if !input.quantity.is_finite()
-            || input.quantity.fract() != 0.0
-            || input.quantity < 1.0
-            || input.quantity > f64::from(i32::MAX)
-        {
+        let quantity: i32 = if let Some(exact) = input.quantity_exact.as_deref() {
+            let trimmed = exact.trim();
+            let parsed = trimmed.parse::<i32>().map_err(|_| {
+                coded(
+                    ErrCode::Validation,
+                    "Shipment quantity must be a positive integer at most 2147483647",
+                )
+            })?;
+            if parsed < 1 {
+                return Err(coded(
+                    ErrCode::Validation,
+                    "Shipment quantity must be a positive integer at most 2147483647",
+                ));
+            }
+            parsed
+        } else if let Some(q) = input.quantity {
+            if !q.is_finite() || q.fract() != 0.0 || q < 1.0 || q > f64::from(i32::MAX) {
+                return Err(coded(
+                    ErrCode::Validation,
+                    "Shipment quantity must be a positive integer at most 2147483647",
+                ));
+            }
+            q as i32
+        } else {
             return Err(coded(
                 ErrCode::Validation,
                 "Shipment quantity must be a positive integer at most 2147483647",
             ));
-        }
+        };
         Ok(Self {
             order_item_id: input
                 .order_item_id
@@ -70,8 +94,7 @@ impl TryFrom<CreateShipmentItemInput> for stateset_core::CreateShipmentItem {
                 .transpose()?,
             sku: input.sku,
             name: input.name,
-            // Bounds and integrality were checked before conversion.
-            quantity: input.quantity as i32,
+            quantity,
         })
     }
 }
@@ -121,6 +144,12 @@ pub struct ShipmentOutput {
     pub recipient_phone: Option<String>,
     pub shipping_address: String,
     pub notes: Option<String>,
+    /// When the shipment was handed to the carrier, as an RFC 3339 timestamp.
+    pub shipped_at: Option<String>,
+    /// When the shipment is expected to arrive, as an RFC 3339 timestamp.
+    pub estimated_delivery: Option<String>,
+    /// When the shipment was delivered, as an RFC 3339 timestamp.
+    pub delivered_at: Option<String>,
     /// Persisted tracking contents; does not reserve inventory or fulfill order lines.
     pub items: Vec<ShipmentItemOutput>,
     pub version: i32,
@@ -144,6 +173,9 @@ impl From<stateset_core::Shipment> for ShipmentOutput {
             recipient_phone: s.recipient_phone,
             shipping_address: s.shipping_address,
             notes: s.notes,
+            shipped_at: s.shipped_at.map(|at| at.to_rfc3339()),
+            estimated_delivery: s.estimated_delivery.map(|at| at.to_rfc3339()),
+            delivered_at: s.delivered_at.map(|at| at.to_rfc3339()),
             items: s.items.into_iter().map(Into::into).collect(),
             version: s.version,
             created_at: s.created_at.to_rfc3339(),
@@ -167,6 +199,8 @@ pub struct UpdateShipmentInput {
     pub recipient_email: Option<String>,
     pub recipient_phone: Option<String>,
     pub shipping_address: Option<String>,
+    /// When the shipment is expected to arrive, as an RFC 3339 timestamp.
+    pub estimated_delivery: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -285,6 +319,8 @@ impl Shipments {
             })
             .transpose()?;
 
+        let estimated_delivery = parse_rfc3339_opt(input.estimated_delivery, "estimatedDelivery")?;
+
         let shipment = commerce
             .shipments()
             .create(stateset_core::CreateShipment {
@@ -296,6 +332,7 @@ impl Shipments {
                 recipient_email: input.recipient_email,
                 recipient_phone: input.recipient_phone,
                 shipping_address: input.shipping_address,
+                estimated_delivery,
                 items: input
                     .items
                     .map(|items| {
@@ -376,6 +413,7 @@ impl Shipments {
             recipient_email: input.recipient_email,
             recipient_phone: input.recipient_phone,
             shipping_address: input.shipping_address,
+            estimated_delivery: parse_rfc3339_opt(input.estimated_delivery, "estimatedDelivery")?,
             notes: input.notes,
             ..Default::default()
         };

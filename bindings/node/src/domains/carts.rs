@@ -45,6 +45,8 @@ pub struct AddCartItemInput {
     /// Exact base-10 original price. Takes precedence over `original_price` when present.
     pub original_price_exact: Option<String>,
     pub weight: Option<f64>,
+    /// Exact base-10 item weight. Takes precedence over `weight` when present.
+    pub weight_exact: Option<String>,
     pub requires_shipping: Option<bool>,
 }
 
@@ -577,7 +579,11 @@ impl Carts {
                         item.original_price,
                         "cart item original price",
                     )?,
-                    weight: optional_decimal_from_f64(item.weight, "cart item weight")?,
+                    weight: optional_money_input(
+                        item.weight_exact.as_deref(),
+                        item.weight,
+                        "cart item weight",
+                    )?,
                     requires_shipping: item.requires_shipping,
                     ..Default::default()
                 },

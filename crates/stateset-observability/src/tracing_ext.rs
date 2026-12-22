@@ -119,6 +119,18 @@ pub fn init_tracing_otel(config: &TracingConfig) -> Result<()> {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
+    if config.service_name.trim().is_empty() {
+        return Err(ObservabilityError::InvalidConfig(
+            "service_name must be non-empty".to_string(),
+        ));
+    }
+    if config.environment.trim().is_empty() {
+        return Err(ObservabilityError::InvalidConfig("environment must be non-empty".to_string()));
+    }
+    if config.region.trim().is_empty() {
+        return Err(ObservabilityError::InvalidConfig("region must be non-empty".to_string()));
+    }
+
     if tracing::dispatcher::has_been_set() {
         return Ok(());
     }
@@ -148,19 +160,20 @@ pub fn init_tracing_otel(config: &TracingConfig) -> Result<()> {
         .with_resource(resource)
         .build();
     let tracer = provider.tracer(config.service_name.clone());
-    opentelemetry::global::set_tracer_provider(provider.clone());
-    let _ = OTEL_PROVIDER.set(provider);
 
     let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let fmt_layer = tracing_subscriber::fmt::layer().with_target(true);
 
-    tracing_subscriber::registry()
-        .with(filter)
-        .with(fmt_layer)
-        .with(otel_layer)
-        .try_init()
-        .map_err(|e| ObservabilityError::TracingInitError(e.to_string()))?;
+    if let Err(err) =
+        tracing_subscriber::registry().with(filter).with(fmt_layer).with(otel_layer).try_init()
+    {
+        let _ = provider.shutdown();
+        return Err(ObservabilityError::TracingInitError(err.to_string()));
+    }
+
+    opentelemetry::global::set_tracer_provider(provider.clone());
+    let _ = OTEL_PROVIDER.set(provider);
 
     tracing::info!(
         service_name = config.service_name.as_str(),

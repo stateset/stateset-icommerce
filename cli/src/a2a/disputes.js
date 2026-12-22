@@ -379,6 +379,8 @@ export function createDisputeService(store) {
    * @returns {Object} Escrow action descriptor
    */
   function _buildEscrowAction(resolutionType, amount, dispute) {
+    const claimant = dispute.claimant_address ?? dispute.filed_by;
+    const respondent = dispute.respondent_address ?? dispute.filed_against;
     switch (resolutionType) {
       case 'full_refund':
         return {
@@ -386,7 +388,7 @@ export function createDisputeService(store) {
           escrowId: dispute.escrow_id,
           amount: dispute.amount_decimal,
           asset: dispute.asset,
-          to: dispute.filed_by,
+          to: claimant,
         };
 
       case 'partial_refund': {
@@ -399,8 +401,8 @@ export function createDisputeService(store) {
           releaseAmount: Number(releaseDecimal),
           releaseAmountDecimal: releaseDecimal,
           asset: dispute.asset,
-          refundTo: dispute.filed_by,
-          releaseTo: dispute.filed_against,
+          refundTo: claimant,
+          releaseTo: respondent,
         };
       }
 
@@ -410,7 +412,7 @@ export function createDisputeService(store) {
           escrowId: dispute.escrow_id,
           amount: dispute.amount_decimal,
           asset: dispute.asset,
-          to: dispute.filed_against,
+          to: respondent,
         };
 
       case 'split': {
@@ -423,8 +425,8 @@ export function createDisputeService(store) {
           sellerAmount: Number(sellerDecimal),
           sellerAmountDecimal: sellerDecimal,
           asset: dispute.asset,
-          buyer: dispute.filed_by,
-          seller: dispute.filed_against,
+          buyer: claimant,
+          seller: respondent,
         };
       }
 

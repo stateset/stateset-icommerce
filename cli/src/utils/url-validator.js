@@ -9,8 +9,9 @@ import net from 'node:net';
 
 /**
  * @typedef {{ address?: string, family?: number }} DnsLookupRecord
+ * @typedef {{ cert?: string | Buffer, key?: string | Buffer, ca?: string | Buffer, rejectUnauthorized?: boolean }} TlsConnectOptions
  * @typedef {(hostname: string, options: { all: boolean, verbatim: boolean }) => Promise<Array<string | DnsLookupRecord> | string | DnsLookupRecord>} DnsLookup
- * @typedef {{ lookup?: DnsLookup, cache?: boolean, fetch?: typeof fetch, maxRedirects?: number }} ValidatedFetchOptions
+ * @typedef {{ lookup?: DnsLookup, cache?: boolean, fetch?: typeof fetch, maxRedirects?: number, tls?: TlsConnectOptions | null }} ValidatedFetchOptions
  */
 
 const DNS_CACHE_TTL_MS = 60_000;
@@ -438,12 +439,22 @@ export async function fetchWithValidatedRedirects(url, options = {}, validationO
     };
 
     // Install a per-request dispatcher that pins the socket to the validated
-    // addresses. `validated` is null for IP-literal / documentation hosts (no
-    // rebinding risk — the URL already targets a fixed address).
+    // addresses (and forwards optional mTLS connect options). `validated` is
+    // null for IP-literal / documentation hosts (no rebinding risk — the URL
+    // already targets a fixed address).
     let dispatcher = null;
-    if (AgentCtor && validated && validated.addresses.length > 0) {
+    const tlsOptions =
+      validationOptions.tls && typeof validationOptions.tls === 'object'
+        ? validationOptions.tls
+        : null;
+    if (AgentCtor && ((validated && validated.addresses.length > 0) || tlsOptions)) {
+      /** @type {Record<string, unknown>} */
+      const connectOptions = tlsOptions ? { ...tlsOptions } : {};
+      if (validated && validated.addresses.length > 0) {
+        connectOptions.lookup = createPinnedLookup(validated.host, validated.addresses);
+      }
       dispatcher = new AgentCtor({
-        connect: { lookup: createPinnedLookup(validated.host, validated.addresses) },
+        connect: connectOptions,
       });
       fetchOptions.dispatcher = dispatcher;
     }

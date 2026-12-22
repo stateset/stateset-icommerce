@@ -402,6 +402,13 @@ impl SqliteX402PaymentIntentRepository {
                 "x402_payment_intents insert affected unexpected row count".to_string(),
             ));
         }
+        if let Some(cart_id) = input.cart_id {
+            tx.execute(
+                "UPDATE carts SET x402_intent_id = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![&id_str, row.now.to_rfc3339(), cart_id.to_string()],
+            )
+            .map_err(map_db_error)?;
+        }
         super::kernel_outbox::record_outbox_fact(
             tx,
             crate::kernel_outbox::RecordedFact {

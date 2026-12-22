@@ -5,17 +5,19 @@
     "commandRegistry": "cli/src/commands/index.js"
   },
   "summary": {
-    "totalToolModules": 89,
+    "totalToolModules": 90,
     "totalCommandModulesOnDisk": 89,
     "totalCommandRegistryModules": 89,
     "totalToolBackedCommandModules": 8,
-    "uncoveredToolModules": 0,
+    "uncoveredToolModules": 1,
     "uncoveredToolBackedActions": 0,
     "commandOnlyModules": 0,
     "registryMismatches": 0,
-    "fullyCovered": true
+    "fullyCovered": false
   },
-  "uncoveredToolModules": [],
+  "uncoveredToolModules": [
+    "state-proof-builder"
+  ],
   "commandOnlyModules": [],
   "registryMismatches": {
     "onDiskNotRegistered": [],

@@ -66,6 +66,20 @@ function parseLinkHeader(linkHeader) {
   return result;
 }
 
+function encodeShopifyOrderId(orderId) {
+  const idStr = String(orderId ?? '').trim();
+  if (
+    !idStr ||
+    idStr.includes('/') ||
+    idStr.includes('\\') ||
+    idStr.includes('..') ||
+    !/^[A-Za-z0-9_-]+$/.test(idStr)
+  ) {
+    throw new Error(`Invalid Shopify order ID: ${orderId}`);
+  }
+  return encodeURIComponent(idStr);
+}
+
 export class ShopifyClient {
   /**
    * @param {Object} config
@@ -320,7 +334,8 @@ export class ShopifyClient {
    * @returns {Promise<Object>}
    */
   async updateOrder(orderId, updates) {
-    const { data } = await this.put(`/orders/${orderId}.json`, { order: updates });
+    const safeId = encodeShopifyOrderId(orderId);
+    const { data } = await this.put(`/orders/${safeId}.json`, { order: updates });
     return data?.order;
   }
 
@@ -331,7 +346,8 @@ export class ShopifyClient {
    * @returns {Promise<Object>}
    */
   async createFulfillment(orderId, fulfillmentData) {
-    const { data } = await this.post(`/orders/${orderId}/fulfillments.json`, {
+    const safeId = encodeShopifyOrderId(orderId);
+    const { data } = await this.post(`/orders/${safeId}/fulfillments.json`, {
       fulfillment: {
         notify_customer: true,
         ...fulfillmentData,
@@ -363,7 +379,8 @@ export class ShopifyClient {
    * @returns {Promise<Object>}
    */
   async createRefund(orderId, refundData) {
-    const { data } = await this.post(`/orders/${orderId}/refunds.json`, {
+    const safeId = encodeShopifyOrderId(orderId);
+    const { data } = await this.post(`/orders/${safeId}/refunds.json`, {
       refund: refundData,
     });
     return data?.refund;

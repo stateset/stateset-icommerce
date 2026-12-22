@@ -89,7 +89,10 @@ impl GiftCard {
     /// Check if a charge of the given amount can be applied
     #[must_use]
     pub fn can_charge(&self, amount: Decimal) -> bool {
-        self.is_active() && self.current_balance >= amount
+        self.is_active()
+            && !self.is_expired()
+            && amount > Decimal::ZERO
+            && self.current_balance >= amount
     }
 }
 

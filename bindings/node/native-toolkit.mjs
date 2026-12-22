@@ -167,6 +167,59 @@ function invalidArgument(tool, message, details = null) {
   return { error: { code: 'INVALID_ARGUMENT', message, details, tool } };
 }
 
+const EXACT_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+
+function validateExactDecimalFields(value, schema, path = '') {
+  if (value === undefined || value === null || !schema || typeof schema !== 'object') {
+    return null;
+  }
+
+  const fieldLabel = path || 'value';
+  const isExactSchema =
+    schema['x-money'] === 'exact' ||
+    (typeof path === 'string' && /(?:^|\.)[a-zA-Z0-9_]+Exact$/.test(path));
+
+  if (isExactSchema) {
+    if (typeof value === 'string') {
+      if (!EXACT_DECIMAL_RE.test(value.trim())) {
+        return `Invalid exact decimal string for '${fieldLabel}': expected base-10 decimal (e.g. "12.34"), got ${JSON.stringify(value)}.`;
+      }
+      return null;
+    }
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) {
+        return `Invalid numeric value for '${fieldLabel}': must be finite.`;
+      }
+      return null;
+    }
+    return `Invalid exact decimal value for '${fieldLabel}': expected a base-10 decimal string.`;
+  }
+
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    return `Invalid numeric value for '${fieldLabel}': must be finite.`;
+  }
+
+  if (Array.isArray(value)) {
+    const itemSchema = schema.items && typeof schema.items === 'object' ? schema.items : null;
+    for (let i = 0; i < value.length; i += 1) {
+      const err = validateExactDecimalFields(value[i], itemSchema, `${fieldLabel}[${i}]`);
+      if (err) return err;
+    }
+    return null;
+  }
+
+  if (typeof value === 'object' && schema.properties && typeof schema.properties === 'object') {
+    for (const [key, propValue] of Object.entries(value)) {
+      const propSchema = schema.properties[key];
+      const nextPath = path ? `${path}.${key}` : key;
+      const err = validateExactDecimalFields(propValue, propSchema, nextPath);
+      if (err) return err;
+    }
+  }
+
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Toolkit
 // ---------------------------------------------------------------------------
@@ -291,6 +344,11 @@ export function createNativeToolkit(commerce, { allowApply = false, filter = nul
       });
     }
 
+    const decimalError = validateExactDecimalFields(args, tool.parameters);
+    if (decimalError) {
+      return invalidArgument(name, decimalError);
+    }
+
     if (!tool.readOnly && !allowApply) {
       return { preview: true, tool: name, params: args, note: PREVIEW_NOTE };
     }
@@ -322,7 +380,11 @@ export function createNativeToolkit(commerce, { allowApply = false, filter = nul
 
   const executeOpenAIToolCall = async (toolCall, executionOptions = {}) => {
     const normalizedCall = normalizeOpenAIToolCall(toolCall);
-    const result = await executeTool(normalizedCall.name, normalizedCall.arguments, executionOptions);
+    const result = await executeTool(
+      normalizedCall.name,
+      normalizedCall.arguments,
+      executionOptions,
+    );
     return {
       ...normalizedCall,
       result,
@@ -381,7 +443,8 @@ export function createNativeToolkit(commerce, { allowApply = false, filter = nul
     }
     return Object.fromEntries(
       selectTools(subFilter).map((tool) => {
-        const schema = typeof jsonSchema === 'function' ? jsonSchema(tool.parameters) : tool.parameters;
+        const schema =
+          typeof jsonSchema === 'function' ? jsonSchema(tool.parameters) : tool.parameters;
         return [
           toWireName(tool.name),
           toolFactory({
@@ -402,7 +465,9 @@ export function createNativeToolkit(commerce, { allowApply = false, filter = nul
     executionOptions = {},
   } = {}) => {
     if (typeof DynamicStructuredTool !== 'function') {
-      throw new Error('createLangChainTools requires the LangChain DynamicStructuredTool constructor.');
+      throw new Error(
+        'createLangChainTools requires the LangChain DynamicStructuredTool constructor.',
+      );
     }
     return selectTools(subFilter).map(
       (tool) =>
@@ -410,7 +475,8 @@ export function createNativeToolkit(commerce, { allowApply = false, filter = nul
           name: toWireName(tool.name),
           description: tool.description,
           schema: tool.parameters,
-          func: async (params) => JSON.stringify(await executeTool(tool.name, params, executionOptions)),
+          func: async (params) =>
+            JSON.stringify(await executeTool(tool.name, params, executionOptions)),
         }),
     );
   };

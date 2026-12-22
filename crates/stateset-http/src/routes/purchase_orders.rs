@@ -2,10 +2,11 @@
 
 use crate::dto::{decode_cursor, encode_cursor, finalize_page, overfetch_limit};
 use crate::error::{ErrorBody, HttpError};
+use crate::middleware::AuthenticatedActorIdentity;
 use crate::parsing::{parse_decimal, parse_id, parse_opt_decimal};
 use crate::state::{AppState, tenant_id_from_headers};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
@@ -563,13 +564,15 @@ pub(crate) async fn submit(
 pub(crate) async fn approve(
     State(state): State<AppState>,
     headers: HeaderMap,
+    actor: Option<Extension<AuthenticatedActorIdentity>>,
     Path(id): Path<Uuid>,
     Json(req): Json<ApprovePurchaseOrderRequest>,
 ) -> Result<Json<PurchaseOrderResponse>, HttpError> {
     let tid = tenant_id_from_headers(&headers);
+    let approved_by = actor.map_or(req.approved_by, |Extension(identity)| identity.0);
     state
         .run_blocking(tid.as_deref(), move |c| {
-            Ok(Json(to_resp(&c.purchase_orders().approve(id, &req.approved_by)?)))
+            Ok(Json(to_resp(&c.purchase_orders().approve(id, &approved_by)?)))
         })
         .await
 }

@@ -49,8 +49,10 @@
  *   - `stateset-mcp-events`  stdio + HTTP event-stream sidecar
  */
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { Readable } from 'node:stream';
 import { parseArgs } from 'node:util';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runMain } from '../src/graceful-shutdown.js';
@@ -60,6 +62,7 @@ import {
   API_KEYS_ENV,
   collectApiKeys,
   createApiKeyGuard,
+  extractPresentedKey,
   keyFingerprint,
 } from '../src/mcp/http-api-keys.js';
 import { DEFAULT_MCP_TOOL_PROFILE } from '../src/mcp/default-tool-profile.js';
@@ -74,6 +77,14 @@ import {
   oauthTokenAllowsWrite,
   parseNonNegativeIntOption,
 } from '../src/mcp/http-security.js';
+import {
+  createConcurrencyGate,
+  createMcpHttpMetrics,
+  extractTraceContext,
+  formatStructuredAccessLog,
+  resolveClientIp,
+  verifyExternalJwtBearer,
+} from '../src/mcp/http-production.js';
 import {
   buildOAuthProtectedResourceMetadata,
   buildPoppyManifest,
@@ -143,6 +154,15 @@ OPTIONS:
   --require-dpop         Require RFC 9449 DPoP proof JWT on /mcp requests
   --max-body-bytes <n>   Maximum /mcp request body size in bytes (default: 1048576; 0 = unlimited)
   --rate-limit-rpm <n>   Per-client /mcp rate limit in requests/minute (default: 600; 0 = off)
+  --max-concurrency <n>  Maximum in-flight HTTP requests before 503 backpressure (default: 128; 0 = unlimited)
+  --trusted-proxy <ip>   Trusted reverse-proxy IP for X-Forwarded-For extraction (repeatable)
+  --jwt-secret <secret>  External OAuth 2.1 HS256 JWT verification secret (min 16 chars)
+  --jwt-public-key <p>   Path to PEM public key for external RS256/EdDSA JWT verification
+  --jwt-issuer <iss>     Expected JWT issuer claim (iss)
+  --jwt-audience <aud>   Expected JWT audience claim (aud)
+  --access-log <mode>    Access logging mode: off (default) or json
+  --tls-cert <path>      TLS certificate PEM path (requires --tls-key)
+  --tls-key <path>       TLS private key PEM path (requires --tls-cert)
   --insecure-no-auth     Serve a non-loopback bind with NO authentication. Only
                          behind a proxy that authenticates every request itself.
   -h, --help             Show this help
@@ -188,6 +208,15 @@ async function main() {
       'require-dpop': { type: 'boolean', default: false },
       'max-body-bytes': { type: 'string' },
       'rate-limit-rpm': { type: 'string' },
+      'max-concurrency': { type: 'string' },
+      'trusted-proxy': { type: 'string', multiple: true },
+      'jwt-secret': { type: 'string' },
+      'jwt-public-key': { type: 'string' },
+      'jwt-issuer': { type: 'string' },
+      'jwt-audience': { type: 'string' },
+      'access-log': { type: 'string', default: 'off' },
+      'tls-cert': { type: 'string' },
+      'tls-key': { type: 'string' },
       'insecure-no-auth': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -216,6 +245,33 @@ async function main() {
     DEFAULT_RATE_LIMIT_RPM,
     '--rate-limit-rpm',
   );
+  const maxConcurrency = parseNonNegativeIntOption(
+    values['max-concurrency'],
+    128,
+    '--max-concurrency',
+  );
+  const trustedProxies = values['trusted-proxy'] ?? [];
+  const jwtSecret = values['jwt-secret'] || process.env.STATESET_MCP_JWT_SECRET || null;
+  const jwtPublicKey = values['jwt-public-key']
+    ? readFileSync(values['jwt-public-key'], 'utf8')
+    : null;
+  const externalJwtEnabled = Boolean(jwtSecret || jwtPublicKey);
+  const accessLogMode = values['access-log'] || 'off';
+  if (!['off', 'json'].includes(accessLogMode)) {
+    throw new Error(`Invalid --access-log value "${accessLogMode}". Expected "off" or "json".`);
+  }
+  const tlsCertPath = values['tls-cert'] || null;
+  const tlsKeyPath = values['tls-key'] || null;
+  if (Boolean(tlsCertPath) !== Boolean(tlsKeyPath)) {
+    throw new Error('--tls-cert and --tls-key must be provided together.');
+  }
+  const tlsOptions =
+    tlsCertPath && tlsKeyPath
+      ? { cert: readFileSync(tlsCertPath), key: readFileSync(tlsKeyPath) }
+      : null;
+  const concurrencyGate = createConcurrencyGate(maxConcurrency);
+  const metrics = createMcpHttpMetrics();
+  let draining = false;
   const checkContentLength = createContentLengthGuard(maxBodyBytes);
   const rateLimiter = createRateLimiter({ maxRequestsPerMinute: rateLimitRpm });
   const host = values.host || '127.0.0.1';
@@ -303,7 +359,8 @@ async function main() {
     file: values['api-key-file'],
   });
   const validateAuth = createApiKeyGuard(apiKeys);
-  if (!validateAuth && !loopback) {
+  const anyAuthEnabled = Boolean(validateAuth || externalJwtEnabled || values['enable-oauth']);
+  if (!anyAuthEnabled && !loopback) {
     if (values['insecure-no-auth']) {
       console.error(
         `[stateset-mcp-http] WARNING: --insecure-no-auth on ${host}: /mcp accepts requests from ` +
@@ -415,6 +472,59 @@ async function main() {
     return oauthBroker;
   }
 
+  const oauthRateLimiter = createRateLimiter({ maxRequestsPerMinute: 30 });
+
+  function createBoundedReplayRequest(req, buf) {
+    const stream = Readable.from(buf.length > 0 ? [buf] : []);
+    const headers = { ...req.headers, 'content-length': String(buf.length) };
+    delete headers['transfer-encoding'];
+    return new Proxy(stream, {
+      get(target, prop) {
+        if (prop === 'headers') return headers;
+        if (
+          prop === 'method' ||
+          prop === 'url' ||
+          prop === 'socket' ||
+          prop === 'httpVersion' ||
+          prop === 'rawHeaders' ||
+          prop === 'aborted'
+        ) {
+          return req[prop];
+        }
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  async function enforceStreamingBodyLimit(req, res, limitBytes) {
+    if (!limitBytes || limitBytes <= 0) return req;
+    if (req.headers['content-length'] !== undefined) return req;
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return req;
+    let total = 0;
+    const chunks = [];
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > limitBytes) {
+        res.writeHead(413, { 'Content-Type': 'application/json', ...HTTP_SECURITY_HEADERS });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32013,
+              message: `Request body too large (exceeds limit of ${limitBytes} bytes)`,
+            },
+          }),
+        );
+        req.destroy();
+        return null;
+      }
+      chunks.push(chunk);
+    }
+    return createBoundedReplayRequest(req, Buffer.concat(chunks));
+  }
+
   async function readBoundedBody(req, maxBytes = 65536) {
     let size = 0;
     const chunks = [];
@@ -426,11 +536,126 @@ async function main() {
     return Buffer.concat(chunks).toString('utf8');
   }
 
-  const server = createServer((req, res) => {
+  const requestHandler = (req, res) => {
+    const startNs = process.hrtime.bigint();
+    const trace = extractTraceContext(req);
+    let loggedPrincipal = 'anonymous';
+    let routeForMetrics = requestPath(req.url) ?? '__invalid__';
+
+    res.setHeader('X-Request-Id', trace.requestId);
+    res.setHeader('traceparent', trace.traceparent);
+
+    if (!concurrencyGate.acquire()) {
+      metrics.recordBackpressureRejected();
+      metrics.recordRequest({
+        method: req.method,
+        route: routeForMetrics,
+        status: 503,
+        durationSec: 0,
+      });
+      sendJson(
+        res,
+        503,
+        { error: 'server overloaded', retryAfterSeconds: 1 },
+        { 'Retry-After': '1' },
+      );
+      return;
+    }
+
+    metrics.incInflight();
+    let released = false;
+    const finishTelemetry = () => {
+      if (released) return;
+      released = true;
+      concurrencyGate.release();
+      metrics.decInflight();
+      const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+      metrics.recordRequest({
+        method: req.method,
+        route: routeForMetrics,
+        status: res.statusCode || 200,
+        durationSec,
+      });
+      if (accessLogMode === 'json') {
+        console.error(
+          formatStructuredAccessLog({
+            requestId: trace.requestId,
+            traceId: trace.traceId,
+            spanId: trace.spanId,
+            method: req.method,
+            path: routeForMetrics,
+            status: res.statusCode || 200,
+            durationMs: durationSec * 1000,
+            principal: loggedPrincipal,
+          }),
+        );
+      }
+    };
+    res.once('finish', finishTelemetry);
+    res.once('close', finishTelemetry);
+
     void (async () => {
       const pathname = requestPath(req.url);
       if (pathname === null) {
         sendJson(res, 400, { error: 'invalid request target' });
+        return;
+      }
+      routeForMetrics = pathname;
+
+      if (pathname === '/live') {
+        sendJson(res, 200, { status: 'alive', version: CLI_VERSION });
+        return;
+      }
+
+      if (pathname === '/ready') {
+        if (draining) {
+          sendJson(res, 503, { status: 'draining', version: CLI_VERSION });
+          return;
+        }
+        try {
+          if (typeof commerce.healthCheck === 'function') {
+            await commerce.healthCheck();
+          }
+          sendJson(res, 200, {
+            status: 'ready',
+            version: CLI_VERSION,
+            inflight: concurrencyGate.inflight,
+          });
+        } catch {
+          sendJson(res, 503, { status: 'not_ready', version: CLI_VERSION });
+        }
+        return;
+      }
+
+      if (pathname === '/metrics') {
+        if (validateHost && !validateHost(req, res)) return;
+        const authedForMetrics =
+          !anyAuthEnabled ||
+          (validateAuth && validateAuth(req, nullRes())) ||
+          (externalJwtEnabled &&
+            typeof req.headers.authorization === 'string' &&
+            /^Bearer\s+(.+)$/i.test(req.headers.authorization.trim()) &&
+            verifyExternalJwtBearer(req.headers.authorization.trim().slice(7), {
+              jwtSecret,
+              jwtPublicKey,
+              issuer: values['jwt-issuer'] || values['oauth-issuer'] || null,
+              audience: values['jwt-audience'] || null,
+            }).valid);
+        if (!authedForMetrics) {
+          metrics.recordAuthFailure('metrics_unauthorized');
+          sendJson(
+            res,
+            401,
+            { error: 'Authentication required for /metrics' },
+            { 'WWW-Authenticate': 'Bearer realm="stateset-mcp"' },
+          );
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
+          ...HTTP_SECURITY_HEADERS,
+        });
+        res.end(metrics.renderPrometheus());
         return;
       }
 
@@ -515,6 +740,8 @@ async function main() {
       if (activeOAuthBroker && pathname === '/oauth/authorize') {
         if (validateHost && !validateHost(req, res)) return;
         if (!validateOrigin(req, res)) return;
+        const oauthKey = `oauth-authz:${req.socket?.remoteAddress || 'unknown'}`;
+        if (!oauthRateLimiter.guard(oauthKey, res)) return;
         const fullUrl = new URL(req.url, origin);
         if (req.method === 'GET') {
           const checked = activeOAuthBroker.validateAuthorizeRequest({
@@ -609,6 +836,8 @@ async function main() {
       ) {
         if (validateHost && !validateHost(req, res)) return;
         if (!validateOrigin(req, res)) return;
+        const oauthKey = `oauth-tok:${req.socket?.remoteAddress || 'unknown'}`;
+        if (!oauthRateLimiter.guard(oauthKey, res)) return;
         const raw = await readBoundedBody(req);
         const ctype = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
         let bodyParams;
@@ -680,13 +909,15 @@ async function main() {
 
       let oauthAuthed = false;
       let oauthScopes = null;
-      let clientRateKey = req.socket?.remoteAddress || 'unknown';
+      const clientIp = resolveClientIp(req, trustedProxies);
+      let clientRateKey = `ip:${clientIp}`;
       if (activeOAuthBroker && typeof req.headers.authorization === 'string') {
         const m = /^(Bearer|DPoP)\s+([A-Za-z0-9_.-]+)$/i.exec(req.headers.authorization.trim());
         if (m) {
           const scheme = m[1].toLowerCase();
           const token = m[2];
           if (scheme === 'dpop' && !dpopVerified) {
+            metrics.recordAuthFailure('dpop_required');
             sendJson(res, 401, { error: 'DPoP proof header required for DPoP access token' });
             return;
           }
@@ -696,16 +927,42 @@ async function main() {
           if (check.valid) {
             oauthAuthed = true;
             oauthScopes = check.scopes;
-            clientRateKey = `oauth:${check.clientId}:${check.subject}`;
+            loggedPrincipal = `oauth:${check.clientId}:${check.subject}`;
+            clientRateKey = loggedPrincipal;
+          }
+        }
+      }
+
+      if (!oauthAuthed && externalJwtEnabled && typeof req.headers.authorization === 'string') {
+        const m = /^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i.exec(
+          req.headers.authorization.trim(),
+        );
+        if (m) {
+          const jwtCheck = verifyExternalJwtBearer(m[1], {
+            jwtSecret,
+            jwtPublicKey,
+            issuer: values['jwt-issuer'] || values['oauth-issuer'] || null,
+            audience: values['jwt-audience'] || null,
+          });
+          if (jwtCheck.valid) {
+            oauthAuthed = true;
+            oauthScopes = jwtCheck.scopes;
+            loggedPrincipal = jwtCheck.tenantId
+              ? `jwt:${jwtCheck.tenantId}:${jwtCheck.subject}`
+              : `jwt:${jwtCheck.subject}`;
+            clientRateKey = loggedPrincipal;
+          } else {
+            metrics.recordAuthFailure(`jwt_${jwtCheck.reason}`);
           }
         }
       }
 
       if (!oauthAuthed) {
         if (validateAuth) {
-          if (activeOAuthBroker) {
+          if (activeOAuthBroker || externalJwtEnabled) {
             const keyOk = validateAuth(req, nullRes());
             if (!keyOk) {
+              metrics.recordAuthFailure('invalid_credential');
               sendJson(
                 res,
                 401,
@@ -717,9 +974,16 @@ async function main() {
               return;
             }
           } else if (!validateAuth(req, res)) {
+            metrics.recordAuthFailure('invalid_api_key');
             return;
           }
-        } else if (activeOAuthBroker) {
+          const presented = extractPresentedKey(req);
+          if (presented) {
+            loggedPrincipal = `key:${keyFingerprint(presented)}`;
+            clientRateKey = loggedPrincipal;
+          }
+        } else if (activeOAuthBroker || externalJwtEnabled) {
+          metrics.recordAuthFailure('missing_bearer_token');
           sendJson(
             res,
             401,
@@ -733,11 +997,15 @@ async function main() {
       }
 
       if (values['require-dpop'] && !dpopVerified) {
+        metrics.recordAuthFailure('missing_dpop_header');
         sendJson(res, 401, { error: 'Invalid DPoP proof (missing_dpop_header)' });
         return;
       }
 
-      if (rateLimiter && !rateLimiter.guard(clientRateKey, res)) return;
+      if (rateLimiter && !rateLimiter.guard(clientRateKey, res)) {
+        metrics.recordRateLimited();
+        return;
+      }
 
       for (const [hdr, val] of Object.entries(HTTP_SECURITY_HEADERS)) {
         res.setHeader(hdr, val);
@@ -746,9 +1014,11 @@ async function main() {
       // Attenuate OAuth callers whose granted scopes do not include write
       // authority (`poppy:write`) to the read-only handler so read-only tokens
       // can never execute mutations on an `--apply` server.
+      const boundedReq = await enforceStreamingBodyLimit(req, res, maxBodyBytes);
+      if (!boundedReq) return;
       const effectiveHandler =
         oauthAuthed && !oauthTokenAllowsWrite(oauthScopes) ? readOnlyMcpHandler : mcpHandler;
-      await effectiveHandler(req, res);
+      await effectiveHandler(boundedReq, res);
     })().catch((error) => {
       console.error(`[stateset-mcp-http] request error: ${error.message}`);
       if (!res.headersSent) {
@@ -757,7 +1027,11 @@ async function main() {
         res.end();
       }
     });
-  });
+  };
+
+  const server = tlsOptions
+    ? createHttpsServer(tlsOptions, requestHandler)
+    : createServer(requestHandler);
 
   // DoS hardening timeouts (slowloris / stalled body protection)
   server.headersTimeout = 15_000;
@@ -771,17 +1045,32 @@ async function main() {
 
   const address = server.address();
   const boundPort = typeof address === 'object' && address ? address.port : port;
-  const baseUrl = listenUrl(host, boundPort);
+  const scheme = tlsOptions ? 'https' : 'http';
+  const baseUrl = listenUrl(host, boundPort).replace(/^http:/, `${scheme}:`);
   resolvedOrigin = values['public-url'] || baseUrl;
   ensureOAuthBroker(resolvedOrigin);
 
-  // Register graceful drain for SIGTERM / SIGINT without leaking connections.
-  const drainHttpServer = () => {
+  // Register coordinated graceful drain hook (executed before process.exit).
+  activeCleanup = async () => {
+    draining = true;
     server.closeIdleConnections?.();
-    server.close(() => {});
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 5_000);
+      timer.unref?.();
+      server.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    try {
+      commerce.close?.();
+    } catch {
+      // Ignore close errors during shutdown.
+    }
+    if (ephemeralDir) {
+      rmSync(ephemeralDir, { recursive: true, force: true });
+    }
   };
-  process.once('SIGTERM', drainHttpServer);
-  process.once('SIGINT', drainHttpServer);
 
   console.error(
     `[stateset-mcp-http] stateless MCP (protocol 2026-07-28) on ${baseUrl}/mcp ` +
@@ -789,9 +1078,16 @@ async function main() {
       `writes: ${allowApply ? 'enabled' : 'read-only'}, ` +
       `legacy 2025 clients: ${values['strict-protocol'] ? 'rejected' : 'served statelessly'}, ` +
       `hosts: ${explicitHosts.length > 0 ? explicitHosts.join(',') : loopback ? 'localhost' : 'ANY (insecure)'}, ` +
-      `auth: ${validateAuth ? `required (${apiKeys.length} key${apiKeys.length === 1 ? '' : 's'}: ${apiKeys.map(keyFingerprint).join(',')})` : loopback ? 'off' : 'OFF (insecure)'}, ` +
+      `auth: ${validateAuth ? `required (${apiKeys.length} key${apiKeys.length === 1 ? '' : 's'}: ${apiKeys.map(keyFingerprint).join(',')})` : anyAuthEnabled ? 'required (oauth/jwt)' : loopback ? 'off' : 'OFF (insecure)'}, ` +
       `origins: ${allowedOrigins.length > 0 ? allowedOrigins.join(',') : loopback ? 'localhost (HTTP(S), any port)' : 'none (Origin-bearing requests rejected)'})`,
   );
 }
 
-runMain('stateset-mcp-http', main);
+let activeCleanup = null;
+runMain('stateset-mcp-http', main, {
+  cleanup: async () => {
+    if (activeCleanup) {
+      await activeCleanup();
+    }
+  },
+});

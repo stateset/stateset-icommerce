@@ -17,7 +17,7 @@ export function resolveTokenPriceUsd(token, overrides = {}) {
   if (!token) return null;
   if (overrides && overrides.priceUsd !== null && overrides.priceUsd !== undefined) {
     const override = Number(overrides.priceUsd);
-    return Number.isFinite(override) ? override : null;
+    return Number.isFinite(override) && override > 0 ? override : null;
   }
 
   if (isStablecoinSymbol(token.symbol)) {
@@ -27,7 +27,7 @@ export function resolveTokenPriceUsd(token, overrides = {}) {
   const price = token.priceUsd ?? token.price_usd ?? null;
   if (price === null || price === undefined) return null;
   const numeric = Number(price);
-  return Number.isFinite(numeric) ? numeric : null;
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
 }
 
 export default {

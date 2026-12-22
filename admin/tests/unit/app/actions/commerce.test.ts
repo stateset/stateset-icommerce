@@ -37,6 +37,12 @@ vi.mock('@/lib/embedded', () => ({
     cancel: vi.fn().mockResolvedValue({ id: 'order-1', status: 'cancelled' }),
     getAnalytics: vi.fn(),
   },
+  paymentsApi: {
+    list: vi.fn().mockResolvedValue([]),
+  },
+  generalLedgerApi: {
+    getTrialBalance: vi.fn().mockResolvedValue(null),
+  },
   inventoryApi: {
     list: vi.fn().mockResolvedValue([]),
     get: vi.fn().mockResolvedValue(null),
@@ -133,6 +139,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
@@ -193,6 +200,26 @@ describe('commerce actions auth guard', () => {
   describe('with a valid session cookie', () => {
     beforeEach(() => {
       cookieStore.set(ADMIN_SESSION_COOKIE, { value: 'test-session-token' });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({ authenticated: true, user: { id: 'admin-1', role: 'admin' } }),
+        }),
+      );
+    });
+
+    it('rejects a forged session cookie when upstream returns 200 { authenticated: false }', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({ authenticated: false }),
+        }),
+      );
+      await expect(updateOrderStatus('order-1', 'confirmed')).rejects.toMatchObject(UNAUTHORIZED);
+      expect(ordersApi.updateStatus).not.toHaveBeenCalled();
     });
 
     it('allows updateOrderStatus through to the embedded engine', async () => {
@@ -262,6 +289,13 @@ const VALIDATION_ERROR = {
 describe('commerce action input validation', () => {
   beforeEach(() => {
     cookieStore.set(ADMIN_SESSION_COOKIE, { value: 'test-session-token' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ authenticated: true, user: { id: 'admin-1', role: 'admin' } }),
+      }),
+    );
   });
 
   it('createOrder rejects a negative line quantity', async () => {

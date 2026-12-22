@@ -260,7 +260,23 @@ impl Payments {
             )));
         }
         let reference = match payment.external_id.clone() {
-            Some(reference) => reference,
+            Some(reference) => {
+                if matches!(
+                    payment.status,
+                    stateset_core::PaymentTransactionStatus::Completed
+                        | stateset_core::PaymentTransactionStatus::Cancelled
+                        | stateset_core::PaymentTransactionStatus::Failed
+                        | stateset_core::PaymentTransactionStatus::Refunded
+                        | stateset_core::PaymentTransactionStatus::PartiallyRefunded
+                        | stateset_core::PaymentTransactionStatus::Disputed
+                ) {
+                    return Err(CommerceError::Conflict(format!(
+                        "payment {id} cannot be captured in status {}",
+                        payment.status
+                    )));
+                }
+                reference
+            }
             None => match self.authorize_with_provider(id, provider, payment_method)? {
                 ProviderDecision::Authorized { reference } => reference,
                 // Already settled, awaiting the customer, or refused: there is
@@ -316,17 +332,17 @@ impl Payments {
                 self.db.payments().fail_refund(refund.id, &format!("{code}: {message}"))?;
                 Ok(ProviderDecision::Declined { code, message })
             }
-            // Accepted but not settled: leave the engine refund pending until
-            // the processor confirms, so nothing reads as refunded early.
-            Ok(pending @ ProviderDecision::Pending { .. }) => Ok(pending),
-            Ok(decision) => {
+            Ok(decision @ ProviderDecision::Captured { .. }) => {
                 self.db.payments().complete_refund(refund.id)?;
                 Ok(decision)
             }
-            Err(e) => {
-                self.db.payments().fail_refund(refund.id, &e.to_string())?;
-                Err(e)
-            }
+            // Non-settled processor outcomes (`Pending`, `RequiresAction`, `Authorized`):
+            // leave the engine refund pending until settlement is confirmed.
+            Ok(other) => Ok(other),
+            // On transport / provider errors the upstream refund may already have
+            // executed: leave the local refund pending so retries reconcile against
+            // the same idempotency key rather than creating a duplicate refund.
+            Err(e) => Err(e),
         }
     }
 

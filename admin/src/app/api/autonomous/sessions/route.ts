@@ -40,6 +40,7 @@ export const GET = withErrorHandler(async (request: NextRequest) => {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
+    redirect: 'error',
     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
 
@@ -86,6 +87,7 @@ export const POST = withErrorHandler(
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(validation.data),
+      redirect: 'error',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 

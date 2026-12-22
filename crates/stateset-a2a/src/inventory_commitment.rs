@@ -62,16 +62,20 @@ pub fn create_commitment(
     }
 }
 
-/// Fulfill a commitment when purchase completes.
+/// Fulfill a reserved commitment when purchase completes.
 pub const fn fulfill(commitment: &mut InventoryCommitment, purchase_id: Uuid) {
-    commitment.purchase_id = Some(purchase_id);
-    commitment.status = CommitmentStatus::Fulfilled;
+    if matches!(commitment.status, CommitmentStatus::Reserved) {
+        commitment.purchase_id = Some(purchase_id);
+        commitment.status = CommitmentStatus::Fulfilled;
+    }
 }
 
-/// Release a commitment (manual or on expiry).
+/// Release a reserved commitment (manual or on expiry).
 pub fn release(commitment: &mut InventoryCommitment) {
-    commitment.status = CommitmentStatus::Released;
-    commitment.released_at = Some(Utc::now());
+    if matches!(commitment.status, CommitmentStatus::Reserved) {
+        commitment.status = CommitmentStatus::Released;
+        commitment.released_at = Some(Utc::now());
+    }
 }
 
 /// Check if a commitment has expired.
@@ -144,5 +148,22 @@ mod tests {
         assert_eq!(total_committed(&commitments, "SKU-A"), Decimal::from(15));
         assert_eq!(total_committed(&commitments, "SKU-B"), Decimal::from(20));
         assert_eq!(total_committed(&commitments, "SKU-C"), Decimal::from(0));
+    }
+
+    #[test]
+    fn terminal_commitments_ignore_subsequent_fulfill_and_release() {
+        let mut c = create_commitment(Uuid::new_v4(), "SKU-T", 2, "agent-1", Duration::hours(1));
+        release(&mut c);
+        assert_eq!(c.status, CommitmentStatus::Released);
+        fulfill(&mut c, Uuid::new_v4());
+        assert_eq!(c.status, CommitmentStatus::Released);
+        assert!(c.purchase_id.is_none());
+
+        let mut c2 = create_commitment(Uuid::new_v4(), "SKU-T2", 2, "agent-1", Duration::hours(1));
+        let pid = Uuid::new_v4();
+        fulfill(&mut c2, pid);
+        release(&mut c2);
+        assert_eq!(c2.status, CommitmentStatus::Fulfilled);
+        assert_eq!(c2.purchase_id, Some(pid));
     }
 }

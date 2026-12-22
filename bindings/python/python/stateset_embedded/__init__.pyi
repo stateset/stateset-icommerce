@@ -1,9 +1,11 @@
 """Type stubs for stateset_embedded"""
 
+from decimal import Decimal
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TypeVar, Union
 
 __version__: str
 FrameworkToolT = TypeVar("FrameworkToolT")
+DecimalLike = Union[Decimal, str, int, float]
 
 # ============================================================================
 # Commerce
@@ -1289,6 +1291,7 @@ class CreateOrderItemInput:
     name: str
     quantity: int
     unit_price: float
+    unit_price_exact: str
     product_id: Optional[str]
     variant_id: Optional[str]
 
@@ -1297,7 +1300,7 @@ class CreateOrderItemInput:
         sku: str,
         name: str,
         quantity: int,
-        unit_price: float,
+        unit_price: DecimalLike,
         product_id: Optional[str] = None,
         variant_id: Optional[str] = None,
     ) -> None: ...
@@ -1445,14 +1448,16 @@ class CreateProductVariantInput:
     sku: str
     name: Optional[str]
     price: float
+    price_exact: str
     compare_at_price: Optional[float]
+    compare_at_price_exact: Optional[str]
 
     def __init__(
         self,
         sku: str,
-        price: float,
+        price: DecimalLike,
         name: Optional[str] = None,
-        compare_at_price: Optional[float] = None,
+        compare_at_price: Optional[DecimalLike] = None,
     ) -> None: ...
 
 class Products:
@@ -1736,8 +1741,8 @@ class Inventory:
         sku: str,
         name: str,
         description: Optional[str] = None,
-        initial_quantity: Optional[float] = None,
-        reorder_point: Optional[float] = None,
+        initial_quantity: Optional[DecimalLike] = None,
+        reorder_point: Optional[DecimalLike] = None,
     ) -> InventoryItem:
         """Create a new inventory item."""
         ...
@@ -1746,14 +1751,14 @@ class Inventory:
         """Get stock level for a SKU."""
         ...
 
-    def adjust(self, sku: str, quantity: float, reason: str) -> None:
+    def adjust(self, sku: str, quantity: DecimalLike, reason: str) -> None:
         """Adjust inventory quantity."""
         ...
 
     def reserve(
         self,
         sku: str,
-        quantity: float,
+        quantity: DecimalLike,
         reference_type: str,
         reference_id: str,
         expires_in_seconds: Optional[int] = None,
@@ -2571,7 +2576,7 @@ class Payments:
 
     def create(
         self,
-        amount: float,
+        amount: DecimalLike,
         currency: Optional[str] = None,
         order_id: Optional[str] = None,
         customer_id: Optional[str] = None,
@@ -2602,7 +2607,7 @@ class Payments:
     def create_refund(
         self,
         payment_id: str,
-        amount: float,
+        amount: DecimalLike,
         reason: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> Refund: ...
@@ -3328,18 +3333,25 @@ class Cart:
 class AddCartItemInput:
     """Input for adding cart item."""
 
+    unit_price: float
+    unit_price_exact: str
+    original_price: Optional[float]
+    original_price_exact: Optional[str]
+    weight: Optional[float]
+    weight_exact: Optional[str]
+
     def __init__(
         self,
         sku: str,
         name: str,
         quantity: int,
-        unit_price: float,
+        unit_price: DecimalLike,
         product_id: Optional[str] = None,
         variant_id: Optional[str] = None,
         description: Optional[str] = None,
         image_url: Optional[str] = None,
-        original_price: Optional[float] = None,
-        weight: Optional[float] = None,
+        original_price: Optional[DecimalLike] = None,
+        weight: Optional[DecimalLike] = None,
         requires_shipping: Optional[bool] = None,
     ) -> None: ...
 
@@ -3661,9 +3673,10 @@ class SetExchangeRateInput:
     base_currency: str
     quote_currency: str
     rate: float
+    rate_exact: str
     source: Optional[str]
 
-    def __init__(self, base_currency: str, quote_currency: str, rate: float, source: Optional[str] = None) -> None: ...
+    def __init__(self, base_currency: str, quote_currency: str, rate: DecimalLike, source: Optional[str] = None) -> None: ...
 
 class CurrencyOperations:
     def get_rate(self, from_currency: str, to_currency: str) -> Optional[ExchangeRate]: ...
@@ -3672,13 +3685,13 @@ class CurrencyOperations:
 
     def list_rates(self, base_currency: Optional[str] = None, quote_currency: Optional[str] = None) -> List[ExchangeRate]: ...
 
-    def set_rate(self, base_currency: str, quote_currency: str, rate: float, source: Optional[str] = None) -> ExchangeRate: ...
+    def set_rate(self, base_currency: str, quote_currency: str, rate: DecimalLike, source: Optional[str] = None) -> ExchangeRate: ...
 
     def set_rates(self, rates: List[SetExchangeRateInput]) -> List[ExchangeRate]: ...
 
     def delete_rate(self, id: str) -> None: ...
 
-    def convert(self, from_currency: str, to_currency: str, amount: float) -> ConversionResult: ...
+    def convert(self, from_currency: str, to_currency: str, amount: DecimalLike) -> ConversionResult: ...
 
     def convert_amount(self, amount: str, from_currency: str, to_currency: str) -> str: ...
 
@@ -3702,7 +3715,7 @@ class CurrencyOperations:
 
     def enabled_currencies(self) -> List[str]: ...
 
-    def format(self, amount: float, currency_code: str) -> str: ...
+    def format(self, amount: DecimalLike, currency_code: str) -> str: ...
 
 # ============================================================================
 # Vector Search

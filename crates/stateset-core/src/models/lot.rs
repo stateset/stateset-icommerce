@@ -702,10 +702,12 @@ impl Lot {
     }
 
     /// Check if `quantity` can be consumed from this lot as of `now`:
-    /// `Active`, unexpired, and enough unreserved/unquarantined units.
+    /// `Active`, unexpired, non-negative quantity, and enough unreserved/unquarantined units.
     #[must_use]
     pub fn can_consume_at(&self, quantity: Decimal, now: DateTime<Utc>) -> bool {
-        self.consumable_at(now) && self.quantity_available() >= quantity
+        quantity >= Decimal::ZERO
+            && self.consumable_at(now)
+            && self.quantity_available() >= quantity
     }
 
     /// Check if lot can be reserved (relative to the wall clock)
@@ -718,7 +720,9 @@ impl Lot {
     /// preconditions as [`Self::can_consume_at`].
     #[must_use]
     pub fn can_reserve_at(&self, quantity: Decimal, now: DateTime<Utc>) -> bool {
-        self.consumable_at(now) && self.quantity_available() >= quantity
+        quantity >= Decimal::ZERO
+            && self.consumable_at(now)
+            && self.quantity_available() >= quantity
     }
 
     /// Get days until expiration

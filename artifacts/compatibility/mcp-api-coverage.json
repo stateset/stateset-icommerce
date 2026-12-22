@@ -352,7 +352,7 @@
     }
   ],
   "totalAuditedClasses": 32,
-  "totalAuditedMethods": 808,
+  "totalAuditedMethods": 809,
   "mappedAuditedMethods": 668,
   "uncoveredAuditedMethods": [
     "AccountsPayable.addBillItem",
@@ -456,6 +456,7 @@
     "Serials.update",
     "Serials.validate",
     "Shipments.addEvent",
+    "Tax.calculateForItemExact",
     "Warehouse.adjustBinLevel",
     "Warehouse.adjustInventory",
     "Warehouse.createBin",
@@ -835,9 +836,11 @@
     },
     {
       "className": "Tax",
-      "methodCount": 21,
+      "methodCount": 22,
       "mappedMethodCount": 21,
-      "uncoveredMethods": [],
+      "uncoveredMethods": [
+        "calculateForItemExact"
+      ],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },

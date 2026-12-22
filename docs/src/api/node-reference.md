@@ -1751,9 +1751,9 @@ Class `Inventory`.
 
   Types: [`StockLevelOutput`](#stockleveloutput)
 
-- **`adjust(sku: string, quantity: number, reason: string): Promise<void>`**
+- **`adjust(sku: string, quantity: string | number, reason: string): Promise<void>`**
 
-- **`reserve(sku: string, quantity: number, referenceType: string, referenceId: string, expiresInSeconds?: number | undefined | null): Promise<ReservationOutput>`**
+- **`reserve(sku: string, quantity: string | number, referenceType: string, referenceId: string, expiresInSeconds?: number | undefined | null): Promise<ReservationOutput>`**
 
   Types: [`ReservationOutput`](#reservationoutput)
 
@@ -3186,7 +3186,7 @@ Class `WorkOrders`.
 
   Types: [`WorkOrderOutput`](#workorderoutput)
 
-- **`complete(id: string, quantityCompleted: number): Promise<WorkOrderOutput>`**
+- **`complete(id: string, quantityCompleted: string | number): Promise<WorkOrderOutput>`**
 
   Types: [`WorkOrderOutput`](#workorderoutput)
 
@@ -3513,7 +3513,7 @@ Analytics and forecasting API
 
   Types: [`InventoryHealthOutput`](#inventoryhealthoutput)
 
-- **`lowStockItems(threshold?: number | undefined | null): Promise<Array<LowStockItemOutput>>`**
+- **`lowStockItems(threshold?: string | number | undefined | null): Promise<Array<LowStockItemOutput>>`**
 
   Get low stock items
 
@@ -3645,9 +3645,9 @@ Currency and exchange rate operations API
   formatting or validating money needs the number rather than assuming
   two: JPY, KRW and VND have none, BTC and ETH have eight.
 
-- **`format(amount: number, currencyCode: string): Promise<string>`**
+- **`format(amount: string | number, currencyCode: string): Promise<string>`**
 
-  Format an amount with currency symbol
+  Format an amount with currency symbol (accepts exact decimal string or finite number)
 
 - **`convertAmount(amount: string, from: string, to: string): Promise<string>`**
 
@@ -3982,9 +3982,15 @@ Class `Tax`.
 
   Types: [`TaxCalculationInput`](#taxcalculationinput), [`TaxCalculationOutput`](#taxcalculationoutput)
 
-- **`calculateForItem(unitPrice: number, quantity: number, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<number>`**
+- **`calculateForItem(unitPrice: string | number, quantity: string | number, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<number>`**
 
-  Calculate tax for a single item
+  Calculate tax for a single item (accepts exact decimal strings or finite numbers)
+
+  Types: [`TaxAddressInput`](#taxaddressinput)
+
+- **`calculateForItemExact(unitPrice: string, quantity: string, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<string>`**
+
+  Calculate tax for a single item without any floating-point conversion, returning an exact decimal string.
 
   Types: [`TaxAddressInput`](#taxaddressinput)
 
@@ -8480,6 +8486,7 @@ Exact-money cart item input. Monetary values are base-10 strings.
 | `originalPrice?` | `number` |  |
 | `originalPriceExact?` | `string` | Exact base-10 original price. Takes precedence over `original_price` when present. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `weight?` | `number` |  |
+| `weightExact?` | `string` | Exact base-10 item weight. Takes precedence over `weight` when present. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `requiresShipping?` | `boolean` |  |
 
 ### AddCartonInput
@@ -8863,7 +8870,7 @@ One of: `'today'`, `'yesterday'`, `'last7days'`, `'last_7_days'`, `'last30days'`
 
 | Field | Type | Description |
 |---|---|---|
-| `period?` | `AnalyticsPeriod` | Reporting window. Defaults to the last 30 days. Types: [`AnalyticsPeriod`](#analyticsperiod) |
+| `period?` | `AnalyticsPeriod` | Reporting window. Defaults to the last 30 days. `last_7_days` and `last_30_days` end now. `today`, `this_month`, `this_quarter` and `this_year` run from the start of the calendar period to now. `yesterday`, `last_month`, `last_quarter` and `last_year` are the whole calendar period before the current one. Days are UTC days. Types: [`AnalyticsPeriod`](#analyticsperiod) |
 | `granularity?` | `AnalyticsGranularity` | Bucket size for period breakdowns. Defaults to `day`. Types: [`AnalyticsGranularity`](#analyticsgranularity) |
 | `limit?` | `number` | Maximum results |
 
@@ -8960,8 +8967,10 @@ Input for applying promotions
 | `customerId?` | `string` |  |
 | `couponCodes?` | `Array<string>` |  |
 | `lineItems` | `Array<PromotionLineItemInput>` | Types: [`PromotionLineItemInput`](#promotionlineiteminput) |
-| `subtotal` | `number` |  |
-| `shippingAmount?` | `number` |  |
+| `subtotal?` | `number` | Legacy float subtotal. Prefer `subtotalExact` for money. |
+| `subtotalExact?` | `string` | Exact base-10 subtotal; takes precedence over `subtotal`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `shippingAmount?` | `number` | Legacy float shipping amount. Prefer `shippingAmountExact` for money. |
+| `shippingAmountExact?` | `string` | Exact base-10 shipping amount; takes precedence over `shippingAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `shippingCountry?` | `string` |  |
 | `shippingState?` | `string` |  |
 | `currency?` | `string` |  |
@@ -10349,7 +10358,8 @@ One of: `'SYSTEM'`, `'SKU'`.
 |---|---|---|
 | `from` | `string` | Source currency code |
 | `to` | `string` | Target currency code |
-| `amount` | `number` | Amount to convert |
+| `amount?` | `number` | Legacy float amount. Prefer `amountExact` for exact decimal money. |
+| `amountExact?` | `string` | Exact base-10 decimal amount. Takes precedence over `amount` when present. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### CostAdjustmentFilterInput
 
@@ -11076,8 +11086,11 @@ A line to inspect.
 | `sku` | `string` |  |
 | `name` | `string` |  |
 | `description?` | `string` |  |
-| `initialQuantity?` | `number` |  |
-| `reorderPoint?` | `number` |  |
+| `unitOfMeasure?` | `string` |  |
+| `initialQuantity?` | `string \| number` |  |
+| `locationId?` | `number` |  |
+| `reorderPoint?` | `string \| number` |  |
+| `safetyStock?` | `string \| number` |  |
 
 ### CreateInvoiceInput
 
@@ -11444,9 +11457,11 @@ Input for creating a promotion
 | `buyQuantity?` | `number` | Buy X quantity (for BOGO) |
 | `getQuantity?` | `number` | Get Y quantity (for BOGO) |
 | `getDiscountPercent?` | `number` | Discount on "get" items (1.0 = free, 0.5 = 50% off) |
+| `getDiscountPercentExact?` | `string` | Exact base-10 discount percent on "get" items. Takes precedence over `getDiscountPercent`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `tiers?` | `string` | Tiered discount rules as JSON |
 | `bundleProductIds?` | `Array<string>` | Bundle product IDs as JSON array |
 | `bundleDiscount?` | `number` | Bundle discount |
+| `bundleDiscountExact?` | `string` | Exact base-10 bundle discount. Takes precedence over `bundleDiscount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `startsAt?` | `string` | Start date (RFC3339) |
 | `endsAt?` | `string` | End date (RFC3339) |
 | `totalUsageLimit?` | `number` | Total usage limit |
@@ -11478,7 +11493,8 @@ Input for creating a promotion
 |---|---|---|
 | `sku` | `string` |  |
 | `name` | `string` |  |
-| `quantity` | `number` |  |
+| `quantity?` | `number` | Legacy float quantity. Prefer `quantityExact` for exact decimal quantities. |
+| `quantityExact?` | `string` | Exact base-10 quantity; takes precedence over `quantity`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `unitCost?` | `number` | Legacy float input. Prefer `unitCostExact` for money. |
 | `unitCostExact?` | `string` | Exact base-10 unit cost; takes precedence over `unitCost`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
@@ -11680,6 +11696,7 @@ Exact-money refund input for agent and financial integrations.
 | `trackingNumber?` | `string` |  |
 | `recipientEmail?` | `string` |  |
 | `recipientPhone?` | `string` |  |
+| `estimatedDelivery?` | `string` | When the shipment is expected to arrive, as an RFC 3339 timestamp. On-time delivery is measured against it. |
 | `items?` | `Array<CreateShipmentItemInput>` | Order-linked manifest items, validated atomically with shipment creation. Types: [`CreateShipmentItemInput`](#createshipmentiteminput) |
 
 ### CreateShipmentItemInput
@@ -11690,7 +11707,8 @@ Exact-money refund input for agent and financial integrations.
 | `productId?` | `string` |  |
 | `sku` | `string` |  |
 | `name` | `string` |  |
-| `quantity` | `number` | Positive integer, at most 2147483647; fractional values are refused. |
+| `quantity?` | `number` | Positive integer, at most 2147483647; fractional values are refused. |
+| `quantityExact?` | `string` | Exact integer quantity string; takes precedence over `quantity`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### CreateShippingZoneInput
 
@@ -11723,6 +11741,7 @@ Exact-money refund input for agent and financial integrations.
 | `paymentMethodId?` | `string` |  |
 | `skipTrial?` | `boolean` |  |
 | `price?` | `number` |  |
+| `priceExact?` | `string` | Exact base-10 subscription price; takes precedence over `price`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `couponCode?` | `string` |  |
 | `startDate?` | `string` |  |
 
@@ -11745,7 +11764,9 @@ Exact-money refund input for agent and financial integrations.
 | `minCycles?` | `number` |  |
 | `maxCycles?` | `number` |  |
 | `discountPercent?` | `number` |  |
+| `discountPercentExact?` | `string` | Exact base-10 discount percent; takes precedence over `discountPercent`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `discountAmount?` | `number` |  |
+| `discountAmountExact?` | `string` | Exact base-10 discount amount; takes precedence over `discountAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### CreateSupplierInput
 
@@ -11783,8 +11804,11 @@ Exact-money refund input for agent and financial integrations.
 | `isCompound?` | `boolean` |  |
 | `priority?` | `number` |  |
 | `thresholdMin?` | `number` |  |
+| `thresholdMinExact?` | `string` | Exact base-10 threshold minimum; takes precedence over `thresholdMin`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `thresholdMax?` | `number` |  |
+| `thresholdMaxExact?` | `string` | Exact base-10 threshold maximum; takes precedence over `thresholdMax`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `fixedAmount?` | `number` |  |
+| `fixedAmountExact?` | `string` | Exact base-10 fixed tax amount; takes precedence over `fixedAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `effectiveFrom` | `string` |  |
 | `effectiveTo?` | `string` |  |
 
@@ -13125,12 +13149,12 @@ One of: `'velocity_spike'`, `'address_mismatch'`, `'high_value_first_order'`, `'
 
 | Field | Type | Description |
 |---|---|---|
-| `avgTimeToShipHours?` | `number` |  |
-| `avgTimeToDeliverHours?` | `number` |  |
-| `onTimeShippingPercent?` | `number` |  |
-| `onTimeDeliveryPercent?` | `number` |  |
-| `shippedToday` | `number` |  |
-| `awaitingShipment` | `number` |  |
+| `avgTimeToShipHours?` | `number` | Mean hours from an order being placed to its shipment being handed to the carrier, over the shipments shipped in the period. Absent when nothing shipped in the period. |
+| `avgTimeToDeliverHours?` | `number` | Mean hours from a shipment being handed to the carrier to its delivery, over the shipments delivered in the period. Absent when nothing was delivered in the period. |
+| `onTimeShippingPercent?` | `number` | Always absent: nothing records the date an order was promised to ship by. |
+| `onTimeDeliveryPercent?` | `number` | Of the shipments delivered in the period that carried an estimated delivery time, the percentage delivered at or before it. Absent when there were none. |
+| `shippedToday` | `number` | Orders now in `shipped` status that were last updated today (UTC), whatever period was asked for. |
+| `awaitingShipment` | `number` | Orders now in `confirmed` or `processing` status, whatever period was asked for. |
 
 ### FulfillmentStatus
 
@@ -16027,8 +16051,10 @@ Line item input for promotion calculation
 | `sku?` | `string` |  |
 | `categoryIds?` | `Array<string>` |  |
 | `quantity` | `number` |  |
-| `unitPrice` | `number` |  |
-| `lineTotal` | `number` |  |
+| `unitPrice?` | `number` | Legacy float unit price. Prefer `unitPriceExact` for money. |
+| `unitPriceExact?` | `string` | Exact base-10 unit price; takes precedence over `unitPrice`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `lineTotal?` | `number` | Legacy float line total. Prefer `lineTotalExact` for money. |
+| `lineTotalExact?` | `string` | Exact base-10 line total; takes precedence over `lineTotal`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### PromotionOutput
 
@@ -17104,6 +17130,10 @@ Result of a server-side routed card operation.
 | `averageOrderValueExact` | `string` | Exact base-10 average order value, straight from the engine's `Decimal`. Prefer this field for money. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `itemsSold` | `number` |  |
 | `uniqueCustomers` | `number` |  |
+| `revenueChangePercent?` | `number` | Change in revenue from the period of the same length that ended where this one starts, in percent. 100 when that period had no revenue and this one has some. |
+| `orderCountChangePercent?` | `number` | Change in the number of orders from the period of the same length that ended where this one starts, in percent. |
+| `periodStart?` | `string` | The first instant the summary covers (RFC 3339, UTC). |
+| `periodEnd?` | `string` | The last instant the summary covers (RFC 3339, UTC). A period that is still running ends at the time of the call. |
 
 ### SearchConfigFilterInput
 
@@ -17522,6 +17552,9 @@ Types: [`ShipmentMethod`](#shipmentmethod)
 | `recipientPhone?` | `string` |  |
 | `shippingAddress` | `string` |  |
 | `notes?` | `string` |  |
+| `shippedAt?` | `string` | When the shipment was handed to the carrier, as an RFC 3339 timestamp. |
+| `estimatedDelivery?` | `string` | When the shipment is expected to arrive, as an RFC 3339 timestamp. |
+| `deliveredAt?` | `string` | When the shipment was delivered, as an RFC 3339 timestamp. |
 | `items` | `Array<ShipmentItemOutput>` | Persisted tracking contents; does not reserve inventory or fulfill order lines. Types: [`ShipmentItemOutput`](#shipmentitemoutput) |
 | `version` | `number` |  |
 | `createdAt` | `string` |  |
@@ -18122,6 +18155,7 @@ Filter for `purchaseOrders.listSuppliers()`
 | `billingAddress?` | `TaxAddressInput` | Types: [`TaxAddressInput`](#taxaddressinput) |
 | `customerId?` | `string` |  |
 | `shippingAmount?` | `number` |  |
+| `shippingAmountExact?` | `string` | Exact base-10 shipping amount; takes precedence over `shippingAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `currency?` | `string` |  |
 | `transactionDate?` | `string` |  |
 | `pricesIncludeTax?` | `boolean` |  |
@@ -18252,9 +18286,12 @@ One of: `'country'`, `'state'`, `'county'`, `'city'`, `'district'`, `'special'`.
 | `id` | `string` |  |
 | `sku?` | `string` |  |
 | `productId?` | `string` |  |
-| `quantity` | `number` |  |
-| `unitPrice` | `number` |  |
+| `quantity?` | `number` | Legacy float quantity. Prefer `quantityExact` for exact decimal quantities. |
+| `quantityExact?` | `string` | Exact base-10 quantity; takes precedence over `quantity`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `unitPrice?` | `number` | Legacy float unit price. Prefer `unitPriceExact` for money. |
+| `unitPriceExact?` | `string` | Exact base-10 unit price; takes precedence over `unitPrice`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `discountAmount?` | `number` |  |
+| `discountAmountExact?` | `string` | Exact base-10 discount amount; takes precedence over `discountAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `taxCategory?` | `ProductTaxCategory` | Types: [`ProductTaxCategory`](#producttaxcategory) |
 | `taxCode?` | `string` |  |
 | `description?` | `string` |  |
@@ -19060,6 +19097,7 @@ Patch supported shipment fields through the native repository.
 | `recipientEmail?` | `string` |  |
 | `recipientPhone?` | `string` |  |
 | `shippingAddress?` | `string` |  |
+| `estimatedDelivery?` | `string` | When the shipment is expected to arrive, as an RFC 3339 timestamp. |
 | `notes?` | `string` |  |
 
 ### UpdateShippingZoneInput
@@ -19079,10 +19117,13 @@ Patch supported shipment fields through the native repository.
 |---|---|---|
 | `status?` | `SubscriptionStatus` | Types: [`SubscriptionStatus`](#subscriptionstatus) |
 | `price?` | `number` |  |
+| `priceExact?` | `string` | Exact base-10 subscription price; takes precedence over `price`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `paymentMethodId?` | `string` |  |
 | `nextBillingDate?` | `string` |  |
 | `discountPercent?` | `number` |  |
+| `discountPercentExact?` | `string` | Exact base-10 discount percent; takes precedence over `discountPercent`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `discountAmount?` | `number` |  |
+| `discountAmountExact?` | `string` | Exact base-10 discount amount; takes precedence over `discountAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `couponCode?` | `string` |  |
 
 ### UpdateSubscriptionPlanInput
@@ -19092,13 +19133,17 @@ Patch supported shipment fields through the native repository.
 | `name?` | `string` |  |
 | `description?` | `string` |  |
 | `price?` | `number` |  |
+| `priceExact?` | `string` | Exact base-10 price; takes precedence over `price`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `setupFee?` | `number` |  |
+| `setupFeeExact?` | `string` | Exact base-10 setup fee; takes precedence over `setupFee`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `trialDays?` | `number` |  |
 | `trialRequiresPaymentMethod?` | `boolean` |  |
 | `minCycles?` | `number` |  |
 | `maxCycles?` | `number` |  |
 | `discountPercent?` | `number` |  |
+| `discountPercentExact?` | `string` | Exact base-10 discount percent; takes precedence over `discountPercent`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `discountAmount?` | `number` |  |
+| `discountAmountExact?` | `string` | Exact base-10 discount amount; takes precedence over `discountAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### UpdateSupplierInput
 

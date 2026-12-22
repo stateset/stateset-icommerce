@@ -135,7 +135,7 @@ function createRemoteHttpDescriptor(route, baseUrl, executeRoute) {
  * @returns {Object} Toolkit helpers for tool discovery, execution, and framework adapters.
  */
 export function createEmbeddedAgentToolkit(options = {}) {
-  const dbPath = options.dbPath || './store.db';
+  const dbPath = options.dbPath || (options.commerce ? ':memory:' : './store.db');
   const ownsCommerce = !options.commerce;
   const commerce = options.commerce || getCommerce(dbPath);
   const capabilities = normalizeToolCapabilities(options.capabilities);

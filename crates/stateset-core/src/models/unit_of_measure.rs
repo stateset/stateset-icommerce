@@ -158,14 +158,18 @@ pub struct CreateUnitConversionRule {
 }
 
 /// Resolve the effective conversion factor between two UOMs in the same class
-/// using their base-relative factors. Returns `None` if `to`'s factor is zero.
+/// using their base-relative factors. Returns `None` if the units belong to
+/// different classes, either factor is non-positive, or division overflows.
 #[must_use]
 pub fn factor_between(from: &UnitOfMeasure, to: &UnitOfMeasure) -> Option<Decimal> {
-    if to.factor.is_zero() {
+    if from.unit_class_id != to.unit_class_id
+        || from.factor <= Decimal::ZERO
+        || to.factor <= Decimal::ZERO
+    {
         return None;
     }
     // qty_in_base = from_qty × from.factor ; to_qty = qty_in_base / to.factor
-    Some(from.factor / to.factor)
+    from.factor.checked_div(to.factor)
 }
 
 #[cfg(test)]

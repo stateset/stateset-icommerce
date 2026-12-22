@@ -340,6 +340,9 @@ pub fn generate_revenue_schedule(
     generate_revenue_schedule_for_currency(method, amount, recognition_date, CurrencyCode::USD)
 }
 
+/// Maximum ratable schedule length (100 years of monthly periods) to bound allocations.
+const MAX_REVENUE_SCHEDULE_MONTHS: u32 = 1200;
+
 /// Generate a schedule using the contract currency's minor-unit precision.
 /// The final period preserves the exact allocated amount, including any
 /// residual from allocation across performance obligations.
@@ -366,6 +369,9 @@ pub fn generate_revenue_schedule_for_currency(
                 return Vec::new();
             }
             let months = months_inclusive(start, end);
+            if months == 0 || months > MAX_REVENUE_SCHEDULE_MONTHS {
+                return Vec::new();
+            }
             let per_period =
                 (amount / Decimal::from(months)).round_dp(u32::from(currency.decimal_places()));
             let mut entries = Vec::with_capacity(months as usize);

@@ -91,7 +91,8 @@ impl BillingInterval {
             Self::Semiannual => from + Months::new(6),
             Self::Annual => from + Months::new(12),
             Self::Custom => {
-                from + chrono::Duration::days(i64::from(custom_interval_days.unwrap_or(30)))
+                let days = i64::from(custom_interval_days.unwrap_or(30).max(1));
+                from + chrono::Duration::days(days)
             }
         }
     }

@@ -99,6 +99,7 @@ pub struct Scheduler {
     queue: JobQueue,
     store: Box<dyn JobStore>,
     running: HashMap<Uuid, RunningJob>,
+    one_shot_jobs: HashSet<Uuid>,
     max_concurrent: usize,
     last_internal_error: Option<String>,
 }
@@ -120,6 +121,7 @@ impl Scheduler {
             queue: JobQueue::new(DEFAULT_MAX_QUEUE_SIZE),
             store,
             running: HashMap::new(),
+            one_shot_jobs: HashSet::new(),
             max_concurrent: DEFAULT_MAX_CONCURRENT,
             last_internal_error: None,
         };
@@ -134,10 +136,10 @@ impl Scheduler {
         self
     }
 
-    /// Set the maximum queue size.
+    /// Set the maximum queue size without discarding recovered queued jobs.
     #[must_use]
-    pub fn with_max_queue_size(mut self, max: usize) -> Self {
-        self.queue = JobQueue::new(max);
+    pub const fn with_max_queue_size(mut self, max: usize) -> Self {
+        self.queue.set_max_size(max);
         self
     }
 
@@ -208,6 +210,23 @@ impl Scheduler {
         self.store.save(&instance)?;
         self.queue.enqueue(instance)?;
 
+        Ok(id)
+    }
+
+    /// Schedule a one-off run (e.g. operator trigger) that will NOT spawn a new
+    /// recurring schedule chain upon completion or failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JobError::NotFound`] if the definition name is not registered,
+    /// or [`JobError::QueueFull`] if the queue is at capacity.
+    pub fn schedule_once(
+        &mut self,
+        definition_name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Uuid, JobError> {
+        let id = self.schedule(definition_name, now)?;
+        self.one_shot_jobs.insert(id);
         Ok(id)
     }
 
@@ -471,6 +490,46 @@ impl Scheduler {
         Ok(None)
     }
 
+    /// Mark a running job as timed out at an explicit timestamp.
+    ///
+    /// Preserves the `TimedOut` state transition and schedules a retry if
+    /// eligible; otherwise transitions to `Failed` and reschedules recurring jobs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JobError::NotFound`] if the job is not in the store.
+    pub fn timeout_at(
+        &mut self,
+        job_id: Uuid,
+        timeout: std::time::Duration,
+        now: DateTime<Utc>,
+    ) -> Result<Option<TickAction>, JobError> {
+        let mut instance = self.store.get(&job_id)?.ok_or(JobError::NotFound(job_id))?;
+
+        let timeout_msg = format!("timed out after {}s", timeout.as_secs());
+        instance.mark_timed_out()?;
+        instance.completed_at = Some(now);
+        instance.error = Some(timeout_msg.clone());
+        self.store.save(&instance)?;
+        self.running.remove(&job_id);
+
+        if let Some(def) = self.definitions.get(&instance.definition_name)
+            && instance.should_retry(def.max_retries)
+        {
+            let retry_at = instance.next_retry_at(&def.retry_backoff, now);
+            let timed_out_instance = instance.clone();
+            instance.mark_retrying(retry_at)?;
+            self.persist_retry(&instance, &timed_out_instance)?;
+            return Ok(Some(TickAction::Retry { job_id, retry_at }));
+        }
+
+        instance.mark_failed(format!("{timeout_msg}; retries exhausted"))?;
+        instance.completed_at = Some(now);
+        self.store.save(&instance)?;
+        self.reschedule_recurring(&instance, now)?;
+        Ok(None)
+    }
+
     /// Cancel a queued or running job.
     ///
     /// # Errors
@@ -478,6 +537,7 @@ impl Scheduler {
     /// Returns [`JobError`] on store failures.
     pub fn cancel(&mut self, job_id: Uuid) -> Result<(), JobError> {
         self.running.remove(&job_id);
+        self.one_shot_jobs.remove(&job_id);
         self.queue.cancel(job_id);
 
         if let Some(mut instance) = self.store.get(&job_id)?
@@ -521,6 +581,10 @@ impl Scheduler {
         instance: &JobInstance,
         now: DateTime<Utc>,
     ) -> Result<(), JobError> {
+        if self.one_shot_jobs.remove(&instance.id) {
+            return Ok(());
+        }
+
         let def = match self.definitions.get(&instance.definition_name) {
             Some(d) => d,
             None => return Ok(()),
@@ -529,6 +593,13 @@ impl Scheduler {
         let next_run = def.schedule.next_run_after(now);
 
         if let Some(run_at) = next_run {
+            // Check capacity before saving so a full queue never orphans an unqueued job.
+            if self.queue.size() >= self.queue.max_size() {
+                return Err(JobError::QueueFull {
+                    capacity: self.queue.max_size(),
+                    current: self.queue.size(),
+                });
+            }
             let new_instance = JobInstance::new_scheduled(&instance.definition_name, run_at);
             self.store.save(&new_instance)?;
             self.queue.enqueue(new_instance)?;

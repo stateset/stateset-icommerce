@@ -98,12 +98,17 @@ impl FfiOrder {
         let len = code_bytes.len().min(3);
         currency[..len].copy_from_slice(&code_bytes[..len]);
 
+        let item_count = u32::try_from(order.items.len()).map_err(|_| {
+            crate::error::set_last_error("order item count exceeds u32::MAX");
+            FfiErrorCode::InvalidArgument
+        })?;
+
         Ok(Self {
             id: FfiUuid::from(order.id),
             customer_id: FfiUuid::from(order.customer_id),
             status: FfiOrderStatus::from(order.status),
             total: FfiMoney { amount_cents: cents, currency },
-            item_count: order.items.len() as u32,
+            item_count,
             created_at_epoch_ms: order.created_at.timestamp_millis(),
         })
     }

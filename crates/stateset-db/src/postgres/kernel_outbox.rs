@@ -739,6 +739,86 @@ fn drive_audit<T: Send + 'static>(
     })?
 }
 
+impl crate::kernel_outbox::KernelOutboxRepository for PgKernelOutboxRepository {
+    fn pending(&self, limit: u32) -> Result<Vec<KernelOutboxEvent>> {
+        let repository = self.clone();
+        super::drive_blocking(async move { repository.pending_async(limit).await })
+    }
+
+    fn claim_pending(
+        &self,
+        worker_id: &str,
+        limit: u32,
+        lease_seconds: u32,
+    ) -> Result<Vec<KernelOutboxEvent>> {
+        let repository = self.clone();
+        let worker_id = worker_id.to_owned();
+        super::drive_blocking(async move {
+            repository.claim_pending_async(&worker_id, limit, lease_seconds).await
+        })
+    }
+
+    fn mark_published_by(&self, id: Uuid, lease_token: &str) -> Result<bool> {
+        let repository = self.clone();
+        let lease_token = lease_token.to_owned();
+        super::drive_blocking(
+            async move { repository.mark_published_by_async(id, &lease_token).await },
+        )
+    }
+
+    fn record_failure_by(
+        &self,
+        id: Uuid,
+        lease_token: &str,
+        error: &str,
+        retry_after_seconds: u32,
+        max_attempts: u32,
+    ) -> Result<bool> {
+        let repository = self.clone();
+        let lease_token = lease_token.to_owned();
+        let error = error.to_owned();
+        super::drive_blocking(async move {
+            repository
+                .record_failure_by_async(
+                    id,
+                    &lease_token,
+                    &error,
+                    retry_after_seconds,
+                    max_attempts,
+                )
+                .await
+        })
+    }
+
+    fn dead_letters(&self, limit: u32) -> Result<Vec<KernelOutboxEvent>> {
+        let repository = self.clone();
+        super::drive_blocking(async move { repository.dead_letters_async(limit).await })
+    }
+
+    fn redrive_dead_letter(&self, id: Uuid, reset_attempts: bool) -> Result<bool> {
+        let repository = self.clone();
+        super::drive_blocking(async move {
+            repository.redrive_dead_letter_async(id, reset_attempts).await
+        })
+    }
+
+    fn delivery_health(&self) -> Result<KernelOutboxHealth> {
+        let repository = self.clone();
+        super::drive_blocking(async move { repository.delivery_health_async().await })
+    }
+
+    fn mark_published(&self, id: Uuid) -> Result<()> {
+        let repository = self.clone();
+        super::drive_blocking(async move { repository.mark_published_async(id).await })
+    }
+
+    fn record_failure(&self, id: Uuid, error: &str) -> Result<()> {
+        let repository = self.clone();
+        let error = error.to_owned();
+        super::drive_blocking(async move { repository.record_failure_async(id, &error).await })
+    }
+}
+
 /// Synchronous audit-chain access for callers holding an erased
 /// [`crate::Database`], so a Postgres-backed `Commerce` verifies and
 /// checkpoints the same receipt chain a SQLite one does.

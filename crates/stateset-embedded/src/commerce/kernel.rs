@@ -818,6 +818,9 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
 
 fn decode_hex_bytes(raw: &str, field: &str) -> Result<Vec<u8>, CommerceError> {
     let s = raw.trim().strip_prefix("0x").unwrap_or_else(|| raw.trim());
+    if !s.is_ascii() {
+        return Err(CommerceError::ValidationError(format!("{field} contains invalid hex")));
+    }
     if !s.len().is_multiple_of(2) {
         return Err(CommerceError::ValidationError(format!("{field} must have even hex length")));
     }

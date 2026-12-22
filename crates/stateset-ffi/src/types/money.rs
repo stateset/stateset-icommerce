@@ -90,7 +90,11 @@ pub extern "C" fn stateset_money_format(money: FfiMoney) -> *mut c_char {
         let is_negative = money.amount_cents < 0;
         let absolute = money.amount_cents.unsigned_abs();
         let sign = if is_negative { "-" } else { "" };
-        let code = std::str::from_utf8(&money.currency).unwrap_or("???");
+        let code = if money.currency.iter().all(u8::is_ascii_graphic) {
+            std::str::from_utf8(&money.currency).unwrap_or("???")
+        } else {
+            "???"
+        };
         let minor_units = currency_minor_unit_scale(code);
         let factor = minor_unit_factor(minor_units);
         let major = absolute / factor;

@@ -99,7 +99,7 @@ impl CreditApi {
     fn create_credit_account(
         &self,
         customer_id: String,
-        credit_limit: f64,
+        credit_limit: &Bound<'_, PyAny>,
         payment_terms: Option<String>,
     ) -> PyResult<CreditAccount> {
         let commerce = self
@@ -111,7 +111,7 @@ impl CreditApi {
             .credit()
             .create_credit_account(stateset_core::CreateCreditAccount {
                 customer_id: uuid,
-                credit_limit: decimal_from_f64(credit_limit, "credit_limit")?,
+                credit_limit: parse_decimal_any(credit_limit, "credit_limit")?,
                 payment_terms,
                 ..Default::default()
             })
@@ -135,7 +135,11 @@ impl CreditApi {
         convert_optional_output(account)
     }
 
-    fn check_credit(&self, customer_id: String, order_amount: f64) -> PyResult<CreditCheckResult> {
+    fn check_credit(
+        &self,
+        customer_id: String,
+        order_amount: &Bound<'_, PyAny>,
+    ) -> PyResult<CreditCheckResult> {
         let commerce = self
             .commerce
             .lock()
@@ -143,7 +147,7 @@ impl CreditApi {
         let uuid = customer_id.parse().map_err(|_| PyValueError::new_err("Invalid UUID"))?;
         let result = commerce
             .credit()
-            .check_credit(uuid, decimal_from_f64(order_amount, "order_amount")?)
+            .check_credit(uuid, parse_decimal_any(order_amount, "order_amount")?)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         convert_output(result)
     }
@@ -151,7 +155,7 @@ impl CreditApi {
     fn adjust_credit_limit(
         &self,
         customer_id: String,
-        new_limit: f64,
+        new_limit: &Bound<'_, PyAny>,
         reason: String,
     ) -> PyResult<CreditAccount> {
         let commerce = self
@@ -161,7 +165,7 @@ impl CreditApi {
         let uuid = customer_id.parse().map_err(|_| PyValueError::new_err("Invalid UUID"))?;
         let account = commerce
             .credit()
-            .adjust_credit_limit(uuid, decimal_from_f64(new_limit, "new_limit")?, &reason)
+            .adjust_credit_limit(uuid, parse_decimal_any(new_limit, "new_limit")?, &reason)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         convert_output(account)
     }

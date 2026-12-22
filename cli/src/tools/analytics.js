@@ -8,16 +8,35 @@
 import { z } from 'zod';
 
 const periodEnum = z
-  .enum(['today', 'last7days', 'last30days', 'this_month', 'last_month', 'this_year', 'all_time'])
+  .enum([
+    'today',
+    'yesterday',
+    'last7days',
+    'last30days',
+    'this_month',
+    'last_month',
+    'this_quarter',
+    'last_quarter',
+    'this_year',
+    'last_year',
+    'all_time',
+  ])
   .optional();
+
+/** What each period covers, so "last quarter" is asked for by name. */
+const PERIOD_HELP =
+  'Time period. last7days and last30days end now. today, this_month, this_quarter and ' +
+  'this_year run from the start of the calendar period to now. yesterday, last_month, ' +
+  'last_quarter and last_year are the whole calendar period before the current one. ' +
+  'Days are UTC days.';
 
 export const analyticsTools = [
   {
     name: 'get_sales_summary',
     description:
-      'Get sales summary for a time period. Returns total revenue, order count, average order value, items sold, and unique customers.',
+      'Get sales summary for a time period. Returns total revenue, order count, average order value, items sold and unique customers, the dates the period covers, and the percentage change in revenue and orders from the period of the same length before it.',
     inputSchema: {
-      period: periodEnum.default('last30days').describe('Time period for the summary'),
+      period: periodEnum.default('last30days').describe(PERIOD_HELP),
     },
     permission: 'read',
     handler: async ({ commerce, params }) => {
@@ -32,6 +51,10 @@ export const analyticsTools = [
           averageOrderValue: summary.averageOrderValue,
           itemsSold: summary.itemsSold,
           uniqueCustomers: summary.uniqueCustomers,
+          periodStart: summary.periodStart,
+          periodEnd: summary.periodEnd,
+          revenueChangePercent: summary.revenueChangePercent,
+          orderCountChangePercent: summary.orderCountChangePercent,
         },
       };
     },
@@ -40,7 +63,7 @@ export const analyticsTools = [
     name: 'get_revenue_by_period',
     description: 'Get revenue broken down by day, week, or month for a selected period.',
     inputSchema: {
-      period: periodEnum.default('last30days').describe('Time period'),
+      period: periodEnum.default('last30days').describe(PERIOD_HELP),
       granularity: z
         .enum(['day', 'week', 'month'])
         .optional()
@@ -66,7 +89,7 @@ export const analyticsTools = [
     name: 'get_top_products',
     description: 'Get top selling products by revenue or units sold.',
     inputSchema: {
-      period: periodEnum.default('last30days').describe('Time period'),
+      period: periodEnum.default('last30days').describe(PERIOD_HELP),
       limit: z
         .number()
         .int()
@@ -98,7 +121,7 @@ export const analyticsTools = [
     name: 'get_product_performance',
     description: 'Get units sold and revenue for the top-selling products in a time period.',
     inputSchema: {
-      period: periodEnum.default('last30days').describe('Time period'),
+      period: periodEnum.default('last30days').describe(PERIOD_HELP),
     },
     permission: 'read',
     handler: async ({ commerce, params }) => {
@@ -117,7 +140,7 @@ export const analyticsTools = [
     name: 'get_customer_metrics',
     description:
       'Get customer metrics including total customers, new customers, returning customers, and average lifetime value.',
-    inputSchema: { period: periodEnum.default('last30days').describe('Time period') },
+    inputSchema: { period: periodEnum.default('last30days').describe(PERIOD_HELP) },
     permission: 'read',
     handler: async ({ commerce, params }) => {
       const { period } = params;
@@ -139,7 +162,7 @@ export const analyticsTools = [
     name: 'get_top_customers',
     description: 'Get top customers by total spend.',
     inputSchema: {
-      period: periodEnum.default('all_time').describe('Time period'),
+      period: periodEnum.default('all_time').describe(PERIOD_HELP),
       limit: z
         .number()
         .int()
@@ -219,7 +242,7 @@ export const analyticsTools = [
     description:
       'Get units sold, received, returned and adjusted per SKU over a period, for the 50 SKUs with the largest net change.',
     inputSchema: {
-      period: periodEnum.default('last30days').describe('Time period'),
+      period: periodEnum.default('last30days').describe(PERIOD_HELP),
     },
     permission: 'read',
     handler: async ({ commerce, params }) => {
@@ -300,7 +323,7 @@ export const analyticsTools = [
   {
     name: 'get_order_status_breakdown',
     description: 'Get breakdown of orders by status.',
-    inputSchema: { period: periodEnum.default('last30days').describe('Time period') },
+    inputSchema: { period: periodEnum.default('last30days').describe(PERIOD_HELP) },
     permission: 'read',
     handler: async ({ commerce, params }) => {
       const { period } = params;
@@ -322,9 +345,10 @@ export const analyticsTools = [
   },
   {
     name: 'get_fulfillment_metrics',
-    description: 'Get fulfillment performance metrics for a selected period.',
+    description:
+      "Get fulfillment performance for a period: average time to ship (order placed to handed to the carrier) and to deliver, in hours, and on-time delivery percent against each shipment's estimated delivery. A figure is absent when nothing shipped or was delivered in the period. shippedToday and awaitingShipment are current counts, whatever the period.",
     inputSchema: {
-      period: periodEnum.default('last30days').describe('Time period'),
+      period: periodEnum.default('last30days').describe(PERIOD_HELP),
     },
     permission: 'read',
     handler: async ({ commerce, params }) => {
@@ -339,7 +363,7 @@ export const analyticsTools = [
   {
     name: 'get_return_metrics',
     description: 'Get return metrics including return rate and total refunds.',
-    inputSchema: { period: periodEnum.default('last30days').describe('Time period') },
+    inputSchema: { period: periodEnum.default('last30days').describe(PERIOD_HELP) },
     permission: 'read',
     handler: async ({ commerce, params }) => {
       const { period } = params;

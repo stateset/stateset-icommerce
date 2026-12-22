@@ -106,7 +106,7 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 
 <!-- BEGIN GENERATED ROUTE TABLE (route_policy.rs) -->
 
-549 routes: 30 owned, 9 owned-list, 9 owned-create, 9 public, 485 operator, 7 infra (8 destructive, 68 manage_finance).
+557 routes: 30 owned, 9 owned-list, 9 owned-create, 9 public, 493 operator, 7 infra (8 destructive, 71 manage_finance).
 
 | Method | Path | Action | Access | Ownership rule |
 |---|---|---|---|---|
@@ -356,6 +356,14 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | POST | `/api/v1/kernel/budgets` | manage_finance | operator | customer principals refused (403) |
 | GET | `/api/v1/kernel/budgets/{budget_id}` | read | operator | customer principals refused (403) |
 | GET | `/api/v1/kernel/budgets/{budget_id}/commitments` | list | operator | customer principals refused (403) |
+| GET | `/api/v1/kernel/outbox/health` | read | operator | customer principals refused (403) |
+| GET | `/api/v1/kernel/outbox/dead-letters` | list | operator | customer principals refused (403) |
+| POST | `/api/v1/kernel/outbox/dead-letters/{id}/redrive` | manage_finance | operator | customer principals refused (403) |
+| POST | `/api/v1/kernel/approvals` | create | operator | customer principals refused (403) |
+| GET | `/api/v1/kernel/approvals` | list | operator | customer principals refused (403) |
+| GET | `/api/v1/kernel/approvals/{id}` | read | operator | customer principals refused (403) |
+| POST | `/api/v1/kernel/approvals/{id}/approve` | manage_finance | operator | customer principals refused (403) |
+| POST | `/api/v1/kernel/approvals/{id}/deny` | manage_finance | operator | customer principals refused (403) |
 | POST | `/api/v1/lots` | create | operator | customer principals refused (403) |
 | GET | `/api/v1/lots` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/lots/expiring` | list | operator | customer principals refused (403) |

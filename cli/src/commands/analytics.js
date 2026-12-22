@@ -6,6 +6,18 @@
 
 const DEFAULT_PERIOD = 'last30days';
 
+/** A figure the store may not have yet: `n/a` in place of `undefined`. */
+function figure(value, format) {
+  return typeof value === 'number' && Number.isFinite(value) ? format(value) : 'n/a';
+}
+
+const hours = (value) => figure(value, (n) => `${n.toFixed(1)} h`);
+const percent = (value) => figure(value, (n) => `${n.toFixed(1)}%`);
+const change = (value) => figure(value, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`);
+
+/** The calendar date of an RFC 3339 instant. */
+const day = (instant) => String(instant).slice(0, 10);
+
 export async function execute(action, args, { commerce, output, jsonOutput }) {
   switch (action) {
     case 'sales': {
@@ -95,7 +107,16 @@ function formatSalesSummary(period, summary, { jsonOutput }) {
       `Orders:         ${summary.orderCount}\n` +
       `AOV:            ${summary.averageOrderValue}\n` +
       `Items sold:     ${summary.itemsSold}\n` +
-      `Customers:      ${summary.uniqueCustomers}`,
+      `Customers:      ${summary.uniqueCustomers}` +
+      (summary.periodStart && summary.periodEnd
+        ? `\nCovers:         ${day(summary.periodStart)} to ${day(summary.periodEnd)}`
+        : '') +
+      (summary.revenueChangePercent === undefined
+        ? ''
+        : `\nRevenue change: ${change(summary.revenueChangePercent)} on the period before`) +
+      (summary.orderCountChangePercent === undefined
+        ? ''
+        : `\nOrder change:   ${change(summary.orderCountChangePercent)} on the period before`),
   };
 }
 
@@ -105,7 +126,7 @@ function formatRevenueRows(period, granularity, rows, { output, jsonOutput }) {
   const formatted = output.table(rows, [
     { key: 'period', header: 'Period' },
     { key: 'revenue', header: 'Revenue', align: 'right' },
-    { key: 'orders', header: 'Orders', align: 'right' },
+    { key: 'orderCount', header: 'Orders', align: 'right' },
   ]);
   return { rows, formatted: `Revenue by ${granularity} (${period})\n\n${formatted}` };
 }
@@ -172,7 +193,7 @@ function formatForecasts(daysAhead, forecasts, { output, jsonOutput }) {
     return { formatted: `No forecasts available for next ${daysAhead} days.` };
   const formatted = output.table(forecasts, [
     { key: 'sku', header: 'SKU' },
-    { key: 'forecastDemand', header: 'Forecast', align: 'right' },
+    { key: 'forecastedDemand', header: 'Forecast', align: 'right' },
     { key: 'currentStock', header: 'Stock', align: 'right' },
     { key: 'daysUntilStockout', header: 'Days to Stockout', align: 'right' },
   ]);
@@ -186,10 +207,11 @@ function formatFulfillmentMetrics(period, metrics, { jsonOutput }) {
     formatted:
       `Fulfillment metrics (${period})\n` +
       `${'-'.repeat(35)}\n` +
-      `Orders fulfilled:      ${metrics.ordersFulfilled}\n` +
-      `Avg fulfill time:      ${metrics.averageFulfillmentTime}\n` +
-      `On-time rate:          ${metrics.onTimeRate}\n` +
-      `Exception rate:        ${metrics.exceptionRate}`,
+      `Avg time to ship:      ${hours(metrics.avgTimeToShipHours)}\n` +
+      `Avg time to deliver:   ${hours(metrics.avgTimeToDeliverHours)}\n` +
+      `On-time delivery:      ${percent(metrics.onTimeDeliveryPercent)}\n` +
+      `Shipped today:         ${metrics.shippedToday}\n` +
+      `Awaiting shipment:     ${metrics.awaitingShipment}`,
   };
 }
 
@@ -200,10 +222,9 @@ function formatReturnMetrics(period, metrics, { jsonOutput }) {
     formatted:
       `Return metrics (${period})\n` +
       `${'-'.repeat(30)}\n` +
-      `Return count:       ${metrics.returnCount}\n` +
-      `Return rate:        ${metrics.returnRate}\n` +
-      `Refund amount:      ${metrics.totalRefundAmount}\n` +
-      `Top reason:         ${metrics.topReason || 'N/A'}`,
+      `Returns:            ${metrics.totalReturns}\n` +
+      `Return rate:        ${percent(metrics.returnRatePercent)}\n` +
+      `Refunded:           ${metrics.totalRefundedExact}`,
   };
 }
 

@@ -1806,14 +1806,29 @@ impl PgCreditRepository {
         match account {
             Some(acc) => {
                 let holds = self.get_active_holds_async(customer_id).await?;
+                let open_invoices: Vec<(DateTime<Utc>, Decimal)> = sqlx::query_as(
+                    r#"
+                    SELECT due_date, balance_due
+                    FROM invoices
+                    WHERE customer_id = $1
+                      AND status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')
+                      AND balance_due > 0
+                    "#,
+                )
+                .bind(customer_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_db_error)?;
+                let (oldest_due_date, days_past_due) =
+                    crate::rules::credit::delinquency_from_invoices(&open_invoices, Utc::now());
 
                 Ok(Some(CustomerCreditSummary {
                     customer_id: customer_id.into(),
                     credit_limit: acc.credit_limit,
                     current_balance: acc.current_balance,
                     available_credit: acc.available_credit,
-                    oldest_due_date: None,
-                    days_past_due: 0,
+                    oldest_due_date,
+                    days_past_due,
                     hold_count: holds.len() as i32,
                 }))
             }
@@ -1823,20 +1838,39 @@ impl PgCreditRepository {
 
     pub async fn get_aging_report_async(&self) -> Result<Vec<(CustomerId, CreditAgingBucket)>> {
         let accounts = self.list_credit_accounts_async(CreditAccountFilter::default()).await?;
-        let mut report = Vec::new();
+        if accounts.is_empty() {
+            return Ok(Vec::new());
+        }
 
+        let invoice_rows: Vec<(Uuid, DateTime<Utc>, Decimal)> = sqlx::query_as(
+            r#"
+            SELECT customer_id, due_date, balance_due
+            FROM invoices
+            WHERE status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')
+              AND balance_due > 0
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        let mut invoices_by_customer =
+            std::collections::HashMap::<CustomerId, Vec<(DateTime<Utc>, Decimal)>>::new();
+        for (cust_id, due_date, balance) in invoice_rows {
+            invoices_by_customer.entry(cust_id.into()).or_default().push((due_date, balance));
+        }
+
+        let now = Utc::now();
+        let mut report = Vec::with_capacity(accounts.len());
         for acc in accounts {
-            report.push((
-                acc.customer_id,
-                CreditAgingBucket {
-                    current: acc.current_balance,
-                    days_1_30: Decimal::ZERO,
-                    days_31_60: Decimal::ZERO,
-                    days_61_90: Decimal::ZERO,
-                    days_over_90: Decimal::ZERO,
-                    total: acc.current_balance,
-                },
-            ));
+            let open_invoices =
+                invoices_by_customer.get(&acc.customer_id).map(Vec::as_slice).unwrap_or(&[]);
+            let bucket = crate::rules::credit::aging_bucket_from_invoices(
+                acc.current_balance,
+                open_invoices,
+                now,
+            );
+            report.push((acc.customer_id, bucket));
         }
 
         Ok(report)

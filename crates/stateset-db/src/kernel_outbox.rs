@@ -74,6 +74,83 @@ pub struct KernelOutboxHealth {
     pub published: u64,
 }
 
+/// Summary of one outbox delivery relay batch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxRelayOutcome {
+    pub claimed: usize,
+    pub published: usize,
+    pub retried: usize,
+    pub dead_lettered: usize,
+}
+
+/// Compute a bounded exponential retry delay (`base_seconds * 2^attempts`)
+/// clamped to `max_seconds`, never overflowing or exceeding `i32::MAX`.
+#[must_use]
+pub const fn exponential_backoff_seconds(
+    attempts: u32,
+    base_seconds: u32,
+    max_seconds: u32,
+) -> u32 {
+    let cap = if max_seconds > i32::MAX as u32 { i32::MAX as u32 } else { max_seconds };
+    let base = if base_seconds > cap { cap } else { base_seconds };
+    if base == 0 || cap == 0 {
+        return 0;
+    }
+    let shift = if attempts >= 31 { 31 } else { attempts };
+    let multiplier = 1_u64 << shift;
+    let scaled = (base as u64).saturating_mul(multiplier);
+    if scaled >= cap as u64 { cap } else { scaled as u32 }
+}
+
+/// Backend-neutral consumer and operator API for the durable `kernel_outbox`.
+///
+/// Both SQLite (`SqliteKernelOutboxRepository`) and PostgreSQL
+/// (`PgKernelOutboxRepository`) implement this trait so relay workers,
+/// `Commerce::outbox()`, and HTTP operator endpoints run identically on either
+/// backend.
+pub trait KernelOutboxRepository: Send + Sync {
+    /// Return unpublished, non-dead-lettered events ready for delivery.
+    fn pending(&self, limit: u32) -> Result<Vec<KernelOutboxEvent>>;
+
+    /// Atomically claim deliverable events with a lease owned by a fresh opaque
+    /// `lease_owner` token.
+    fn claim_pending(
+        &self,
+        worker_id: &str,
+        limit: u32,
+        lease_seconds: u32,
+    ) -> Result<Vec<KernelOutboxEvent>>;
+
+    /// Acknowledge a leased event using its returned `lease_owner` token.
+    fn mark_published_by(&self, id: Uuid, lease_token: &str) -> Result<bool>;
+
+    /// Release a failed lease, schedule a backoff retry, or dead-letter after
+    /// `max_attempts`.
+    fn record_failure_by(
+        &self,
+        id: Uuid,
+        lease_token: &str,
+        error: &str,
+        retry_after_seconds: u32,
+        max_attempts: u32,
+    ) -> Result<bool>;
+
+    /// Inspect dead-lettered events in deterministic order.
+    fn dead_letters(&self, limit: u32) -> Result<Vec<KernelOutboxEvent>>;
+
+    /// Return a dead-lettered event to the ready queue.
+    fn redrive_dead_letter(&self, id: Uuid, reset_attempts: bool) -> Result<bool>;
+
+    /// Count ready, leased, delayed, dead-lettered, and published events.
+    fn delivery_health(&self) -> Result<KernelOutboxHealth>;
+
+    /// Acknowledge an unleased, never-scheduled event.
+    fn mark_published(&self, id: Uuid) -> Result<()>;
+
+    /// Record failure for an unleased, never-scheduled event.
+    fn record_failure(&self, id: Uuid, error: &str) -> Result<()>;
+}
+
 /// Result of independently recomputing the append-only receipt audit chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KernelAuditVerification {

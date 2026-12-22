@@ -84,18 +84,24 @@ pub fn check_spending_limits(
         return LimitCheckResult::CircuitOpen;
     }
 
-    // 3. Per-transaction limit
-    if amount > config.max_spend_per_tx {
+    // 3. Per-transaction limit (fail closed on non-positive amounts)
+    if amount <= Decimal::ZERO || amount > config.max_spend_per_tx {
         return LimitCheckResult::PerTransactionExceeded;
     }
 
-    // 4. Daily limit
-    if spending.daily_spent + amount > config.daily_spend_limit {
+    // 4. Daily limit (checked arithmetic prevents overflow panics)
+    let Some(next_daily) = spending.daily_spent.checked_add(amount) else {
+        return LimitCheckResult::DailyLimitExceeded;
+    };
+    if next_daily > config.daily_spend_limit {
         return LimitCheckResult::DailyLimitExceeded;
     }
 
-    // 5. Monthly limit
-    if spending.monthly_spent + amount > config.monthly_spend_limit {
+    // 5. Monthly limit (checked arithmetic prevents overflow panics)
+    let Some(next_monthly) = spending.monthly_spent.checked_add(amount) else {
+        return LimitCheckResult::MonthlyLimitExceeded;
+    };
+    if next_monthly > config.monthly_spend_limit {
         return LimitCheckResult::MonthlyLimitExceeded;
     }
 
@@ -331,5 +337,42 @@ mod tests {
         assert!(LimitCheckResult::DailyLimitExceeded.reason().unwrap().contains("daily"));
         assert!(LimitCheckResult::MonthlyLimitExceeded.reason().unwrap().contains("monthly"));
         assert!(LimitCheckResult::FailureRateExceeded.reason().unwrap().contains("failure rate"));
+    }
+
+    #[test]
+    fn blocked_non_positive_amount_and_overflow() {
+        let cfg = CircuitBreakerConfig::default();
+        assert_eq!(
+            check_spending_limits(
+                &cfg,
+                CircuitState::Closed,
+                Decimal::ZERO,
+                &default_spending(),
+                Decimal::ZERO,
+            ),
+            LimitCheckResult::PerTransactionExceeded
+        );
+        assert_eq!(
+            check_spending_limits(
+                &cfg,
+                CircuitState::Closed,
+                dec!(-50),
+                &default_spending(),
+                Decimal::ZERO,
+            ),
+            LimitCheckResult::PerTransactionExceeded
+        );
+        let overflow_spending =
+            SpendingLimits { daily_spent: Decimal::MAX, monthly_spent: dec!(0) };
+        assert_eq!(
+            check_spending_limits(
+                &cfg,
+                CircuitState::Closed,
+                dec!(1),
+                &overflow_spending,
+                Decimal::ZERO,
+            ),
+            LimitCheckResult::DailyLimitExceeded
+        );
     }
 }

@@ -449,8 +449,11 @@ pub struct AddCartItemInput {
     pub(crate) name: String,
     #[pyo3(get, set)]
     pub(crate) quantity: i32,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub(crate) unit_price: f64,
+    #[pyo3(get)]
+    pub(crate) unit_price_exact: String,
+    pub(crate) unit_price_decimal: Decimal,
     #[pyo3(get, set)]
     pub(crate) product_id: Option<String>,
     #[pyo3(get, set)]
@@ -459,10 +462,16 @@ pub struct AddCartItemInput {
     pub(crate) description: Option<String>,
     #[pyo3(get, set)]
     pub(crate) image_url: Option<String>,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub(crate) original_price: Option<f64>,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
+    pub(crate) original_price_exact: Option<String>,
+    pub(crate) original_price_decimal: Option<Decimal>,
+    #[pyo3(get)]
     pub(crate) weight: Option<f64>,
+    #[pyo3(get)]
+    pub(crate) weight_exact: Option<String>,
+    pub(crate) weight_decimal: Option<Decimal>,
     #[pyo3(get, set)]
     pub(crate) requires_shipping: Option<bool>,
 }
@@ -475,28 +484,64 @@ impl AddCartItemInput {
         sku: String,
         name: String,
         quantity: i32,
-        unit_price: f64,
+        unit_price: &Bound<'_, PyAny>,
         product_id: Option<String>,
         variant_id: Option<String>,
         description: Option<String>,
         image_url: Option<String>,
-        original_price: Option<f64>,
-        weight: Option<f64>,
+        original_price: Option<&Bound<'_, PyAny>>,
+        weight: Option<&Bound<'_, PyAny>>,
         requires_shipping: Option<bool>,
-    ) -> Self {
-        Self {
+    ) -> PyResult<Self> {
+        let unit_price_decimal = parse_decimal_any(unit_price, "unit_price")?;
+        let original_price_decimal = parse_optional_decimal_any(original_price, "original_price")?;
+        let weight_decimal = parse_optional_decimal_any(weight, "weight")?;
+        Ok(Self {
             sku,
             name,
             quantity,
-            unit_price,
+            unit_price: to_f64_result(unit_price_decimal, "unit_price")?,
+            unit_price_exact: unit_price_decimal.to_string(),
+            unit_price_decimal,
             product_id,
             variant_id,
             description,
             image_url,
-            original_price,
-            weight,
+            original_price: optional_to_f64_result(original_price_decimal, "original_price")?,
+            original_price_exact: original_price_decimal.map(|d| d.to_string()),
+            original_price_decimal,
+            weight: optional_to_f64_result(weight_decimal, "weight")?,
+            weight_exact: weight_decimal.map(|d| d.to_string()),
+            weight_decimal,
             requires_shipping,
-        }
+        })
+    }
+
+    #[setter]
+    fn set_unit_price(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let dec = parse_decimal_any(value, "unit_price")?;
+        self.unit_price = to_f64_result(dec, "unit_price")?;
+        self.unit_price_exact = dec.to_string();
+        self.unit_price_decimal = dec;
+        Ok(())
+    }
+
+    #[setter]
+    fn set_original_price(&mut self, value: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        let dec = parse_optional_decimal_any(value, "original_price")?;
+        self.original_price = optional_to_f64_result(dec, "original_price")?;
+        self.original_price_exact = dec.map(|d| d.to_string());
+        self.original_price_decimal = dec;
+        Ok(())
+    }
+
+    #[setter]
+    fn set_weight(&mut self, value: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        let dec = parse_optional_decimal_any(value, "weight")?;
+        self.weight = optional_to_f64_result(dec, "weight")?;
+        self.weight_exact = dec.map(|d| d.to_string());
+        self.weight_decimal = dec;
+        Ok(())
     }
 }
 
@@ -756,12 +801,9 @@ impl Carts {
                     description: item.description,
                     image_url: item.image_url,
                     quantity: item.quantity,
-                    unit_price: decimal_from_f64(item.unit_price, "unit_price")?,
-                    original_price: optional_decimal_from_f64(
-                        item.original_price,
-                        "original_price",
-                    )?,
-                    weight: optional_decimal_from_f64(item.weight, "weight")?,
+                    unit_price: item.unit_price_decimal,
+                    original_price: item.original_price_decimal,
+                    weight: item.weight_decimal,
                     requires_shipping: item.requires_shipping,
                     metadata: None,
                 },
@@ -1299,7 +1341,7 @@ impl Carts {
     ///
     /// Returns:
     ///     Cart: Updated cart
-    fn set_tax(&self, id: String, tax_amount: f64) -> PyResult<Cart> {
+    fn set_tax(&self, id: String, tax_amount: &Bound<'_, PyAny>) -> PyResult<Cart> {
         let commerce = self
             .commerce
             .lock()
@@ -1309,7 +1351,7 @@ impl Carts {
 
         let cart = commerce
             .carts()
-            .set_tax(uuid.into(), decimal_from_f64(tax_amount, "tax_amount")?)
+            .set_tax(uuid.into(), parse_decimal_any(tax_amount, "tax_amount")?)
             .map_err(|e| PyRuntimeError::new_err(format!("Failed to set tax: {}", e)))?;
 
         convert_output(cart)

@@ -5,12 +5,15 @@ import { parseArgs } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { promptProjectName, promptStoreName, promptInstall } from './prompts.js';
 import { copyTemplate } from './copy.js';
+import { writeDeployKit } from './deploy-kit.js';
 import { print, success, info, error, bold, cyan, dim } from './output.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const TEMPLATE_DIR = path.resolve(__dirname, '..', 'templates', 'storefront');
+const TEMPLATES_ROOT = path.resolve(__dirname, '..', 'templates');
+const TEMPLATE_DIR = path.join(TEMPLATES_ROOT, 'storefront');
 const PKG = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
 const SUPPORTED_PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn']);
+export const SUPPORTED_TEMPLATES = new Set(['storefront', 'b2b-wholesale', 'subscriptions']);
 
 const HELP = `
   ${bold('create-stateset-app')} — Create a StateSet-powered commerce storefront
@@ -20,6 +23,8 @@ const HELP = `
     npm create stateset-app [project-name] [options]
 
   ${dim('Options:')}
+    --template <name> Template: storefront (default), b2b-wholesale, subscriptions
+    --no-deploy       Skip Docker Compose, Fly.io, Railway, and encrypted backup scripts
     --skip-install    Skip npm install
     --use-pnpm        Use pnpm instead of npm
     --use-yarn        Use yarn instead of npm
@@ -29,7 +34,8 @@ const HELP = `
 
   ${dim('Examples:')}
     npx create-stateset-app my-store
-    npx create-stateset-app my-store --yes
+    npx create-stateset-app acme-b2b --template b2b-wholesale --yes
+    npx create-stateset-app club-app --template subscriptions --yes
     npx create-stateset-app urban-thread --use-pnpm
     npx create-stateset-app --skip-install
 `;
@@ -110,6 +116,14 @@ ANTHROPIC_MODEL=claude-sonnet-4-5
 
 # Base URL for server-side API calls
 NEXT_PUBLIC_BASE_URL=http://localhost:3000
+
+# Encrypted SQLite backups (local directory or S3 / Cloudflare R2)
+# STATESET_BACKUP_ENCRYPTION_KEY=replace-with-64-hex-or-strong-passphrase
+# STATESET_BACKUP_DEST=./backups
+# S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+# S3_REGION=auto
+# S3_ACCESS_KEY_ID=
+# S3_SECRET_ACCESS_KEY=
 `;
   fs.writeFileSync(path.join(targetDir, '.env.example'), content, 'utf8');
 }
@@ -136,8 +150,21 @@ function printNextSteps(projectName, pm) {
   print('');
 }
 
-export async function scaffold({ projectName, storeName, targetDir, skipInstall, pm }) {
+export async function scaffold({
+  projectName,
+  storeName,
+  targetDir,
+  skipInstall,
+  pm,
+  template = 'storefront',
+  includeDeployKit = true,
+}) {
   const packageName = toPackageName(projectName);
+  if (!SUPPORTED_TEMPLATES.has(template)) {
+    throw new Error(
+      `Unsupported template "${template}". Choose one of: ${[...SUPPORTED_TEMPLATES].join(', ')}.`,
+    );
+  }
   if (!skipInstall && !SUPPORTED_PACKAGE_MANAGERS.has(pm)) {
     throw new Error(`Unsupported package manager "${pm}".`);
   }
@@ -150,20 +177,44 @@ export async function scaffold({ projectName, storeName, targetDir, skipInstall,
     }
   }
 
-  // Copy template with placeholder replacement
-  fs.mkdirSync(targetDir, { recursive: true });
-  copyTemplate(TEMPLATE_DIR, targetDir, {
+  const replacements = {
     '{{STORE_NAME}}': storeName,
     '{{PACKAGE_NAME}}': packageName,
-  });
+  };
+
+  // Copy base storefront template with placeholder replacement
+  fs.mkdirSync(targetDir, { recursive: true });
+  copyTemplate(TEMPLATE_DIR, targetDir, replacements);
+
+  // Overlay specialized template files when requested
+  if (template !== 'storefront') {
+    const overlayDir = path.join(TEMPLATES_ROOT, template);
+    copyTemplate(overlayDir, targetDir, replacements);
+  }
+
+  // Emit production deployment kit (Docker Compose, Fly.io, Railway, encrypted backup CLI)
+  if (includeDeployKit) {
+    writeDeployKit(targetDir, { packageName, storeName, template });
+  }
 
   // Generate .env.example
   generateEnvExample(targetDir, storeName);
 
-  // Customize package.json name
+  // Customize package.json name and add backup/template scripts
   const pkgPath = path.join(targetDir, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   pkg.name = packageName;
+  pkg.scripts = pkg.scripts || {};
+  if (includeDeployKit) {
+    pkg.scripts['backup:create'] = 'node scripts/backup-sqlite.mjs backup';
+    pkg.scripts['backup:verify'] = 'node scripts/backup-sqlite.mjs verify';
+    pkg.scripts['backup:restore'] = 'node scripts/backup-sqlite.mjs restore';
+  }
+  if (template === 'b2b-wholesale') {
+    pkg.scripts['seed:b2b'] = 'node scripts/seed-b2b.js';
+  } else if (template === 'subscriptions') {
+    pkg.scripts['seed:subscriptions'] = 'node scripts/seed-subscriptions.js';
+  }
   fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
 
   // Install dependencies
@@ -184,6 +235,8 @@ export async function main(argv) {
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
+      template: { type: 'string', default: 'storefront' },
+      'no-deploy': { type: 'boolean', default: false },
       'skip-install': { type: 'boolean', default: false },
       'use-pnpm': { type: 'boolean', default: false },
       'use-yarn': { type: 'boolean', default: false },
@@ -234,6 +287,8 @@ export async function main(argv) {
     targetDir,
     skipInstall: !shouldInstall,
     pm,
+    template: values.template,
+    includeDeployKit: !values['no-deploy'],
   });
 
   printNextSteps(projectName, pm);

@@ -30,12 +30,31 @@ async function getCheckoutSvc(ctx) {
 // Shared Zod shapes
 // ---------------------------------------------------------------------------
 
+const unitPriceSchema = z
+  .union([
+    z.number().nonnegative(),
+    z
+      .string()
+      .trim()
+      .regex(/^\d+(?:\.\d+)?$/, 'Unit price must be a non-negative decimal string'),
+  ])
+  .describe('Unit price (exact decimal string or non-negative number)');
+
 const lineItemSchema = z.object({
   name: z.string().min(1).describe('Item name'),
   sku: z.string().optional().describe('SKU'),
   quantity: z.number().int().positive().describe('Quantity'),
-  unitPrice: z.number().nonnegative().describe('Unit price'),
+  unitPrice: unitPriceSchema,
 });
+
+function applyRequired(operation, preview) {
+  return {
+    success: false,
+    error: `${operation} requires --apply flag to execute.`,
+    hint: 'Run with --apply to enable write operations.',
+    wouldApply: preview,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Tool definitions
@@ -66,7 +85,10 @@ export const checkoutTools = [
       metadata: z.record(z.string(), z.string()).optional().describe('Custom key-value metadata'),
     },
     permission: 'write',
-    handler: async ({ params, ...ctx }) => {
+    handler: async ({ params, allowApply, ...ctx }) => {
+      if (!allowApply) {
+        return applyRequired('create_payment_link', params);
+      }
       try {
         const svc = await getCheckoutSvc(ctx);
         const result = svc.createPaymentLink(params);
@@ -91,7 +113,7 @@ export const checkoutTools = [
     handler: async ({ params, ...ctx }) => {
       try {
         const svc = await getCheckoutSvc(ctx);
-        const result = svc.resolvePaymentLink(params.linkId);
+        const result = svc.resolvePaymentLink(params.linkId, { recordView: false });
         if (!result) {
           return { success: false, error: `Payment link not found: ${params.linkId}` };
         }
@@ -115,7 +137,10 @@ export const checkoutTools = [
       paymentMethod: z.string().optional().describe('Payment method (e.g. card, wallet, crypto)'),
     },
     permission: 'write',
-    handler: async ({ params, ...ctx }) => {
+    handler: async ({ params, allowApply, ...ctx }) => {
+      if (!allowApply) {
+        return applyRequired('express_checkout', params);
+      }
       try {
         const svc = await getCheckoutSvc(ctx);
         const result = svc.expressCheckout(params);
@@ -141,7 +166,10 @@ export const checkoutTools = [
       currency: z.string().min(1).max(6).default('USD').describe('Currency code'),
     },
     permission: 'write',
-    handler: async ({ params, ...ctx }) => {
+    handler: async ({ params, allowApply, ...ctx }) => {
+      if (!allowApply) {
+        return applyRequired('agent_instant_checkout', params);
+      }
       try {
         const svc = await getCheckoutSvc(ctx);
         const result = svc.agentCheckout(params);
@@ -213,7 +241,10 @@ export const checkoutTools = [
       linkId: z.string().min(1).describe('Payment link ID or short code to revoke'),
     },
     permission: 'write',
-    handler: async ({ params, ...ctx }) => {
+    handler: async ({ params, allowApply, ...ctx }) => {
+      if (!allowApply) {
+        return applyRequired('revoke_payment_link', params);
+      }
       try {
         const svc = await getCheckoutSvc(ctx);
         const result = svc.revokePaymentLink(params.linkId);
@@ -242,7 +273,10 @@ export const checkoutTools = [
       customerId: z.string().min(1).optional().describe('Customer ID'),
     },
     permission: 'write',
-    handler: async ({ params, ...ctx }) => {
+    handler: async ({ params, allowApply, ...ctx }) => {
+      if (!allowApply) {
+        return applyRequired('checkout_with_crypto', params);
+      }
       try {
         const svc = await getCheckoutSvc(ctx);
         const result = svc.expressCheckout({

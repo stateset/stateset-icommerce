@@ -88,45 +88,66 @@ pub fn score_response(response: &RfqResponse, criteria: ScoringCriteria) -> Deci
 }
 
 /// Cheapest: `1 / total_price` (higher score = lower price).
+/// Negative prices receive `Decimal::MIN` so invalid quotes never outrank valid ones.
 fn score_cheapest(response: &RfqResponse) -> Decimal {
+    if response.total_price < Decimal::ZERO {
+        return Decimal::MIN;
+    }
     if response.total_price.is_zero() {
         return Decimal::MAX;
     }
-    (Decimal::ONE / response.total_price).round_dp(8)
+    Decimal::ONE.checked_div(response.total_price).map_or(Decimal::MAX, |v| v.round_dp(8))
 }
 
 /// Best value: 40% reputation + 60% price.
 /// `score = (reputation * 0.4) + ((1/price) * 100 * 0.6)`
 fn score_best_value(response: &RfqResponse) -> Decimal {
+    if response.total_price < Decimal::ZERO {
+        return Decimal::MIN;
+    }
     let reputation = response.reputation_score.unwrap_or(DEFAULT_REPUTATION);
     let price_factor = if response.total_price.is_zero() {
         dec!(100)
     } else {
-        (Decimal::ONE / response.total_price * dec!(100)).round_dp(8)
+        Decimal::ONE
+            .checked_div(response.total_price)
+            .and_then(|inv| inv.checked_mul(dec!(100)))
+            .map_or(Decimal::MAX, |v| v.round_dp(8))
     };
 
-    let score = reputation * dec!(0.4) + price_factor * dec!(0.6);
-    score.round_dp(6)
+    let rep_part = reputation.checked_mul(dec!(0.4)).unwrap_or(Decimal::ZERO);
+    let price_part = price_factor.checked_mul(dec!(0.6)).unwrap_or(Decimal::MAX);
+    rep_part.checked_add(price_part).map_or(Decimal::MAX, |s| s.round_dp(6))
 }
 
 /// Fastest: 50% response time + 50% price.
 /// `score = ((1/response_time) * 1000 * 0.5) + ((1/price) * 100 * 0.5)`
 fn score_fastest(response: &RfqResponse) -> Decimal {
+    if response.total_price < Decimal::ZERO {
+        return Decimal::MIN;
+    }
     let time_ms = response.response_time_ms.unwrap_or(1000);
     let time_factor = if time_ms == 0 {
         dec!(1000)
     } else {
-        (Decimal::ONE / Decimal::from(time_ms) * dec!(1000)).round_dp(8)
+        Decimal::ONE
+            .checked_div(Decimal::from(time_ms))
+            .and_then(|inv| inv.checked_mul(dec!(1000)))
+            .map_or(Decimal::MAX, |v| v.round_dp(8))
     };
 
     let price_factor = if response.total_price.is_zero() {
         dec!(100)
     } else {
-        (Decimal::ONE / response.total_price * dec!(100)).round_dp(8)
+        Decimal::ONE
+            .checked_div(response.total_price)
+            .and_then(|inv| inv.checked_mul(dec!(100)))
+            .map_or(Decimal::MAX, |v| v.round_dp(8))
     };
 
-    let score = time_factor * dec!(0.5) + price_factor * dec!(0.5);
-    score.round_dp(6)
+    let time_part = time_factor.checked_mul(dec!(0.5)).unwrap_or(Decimal::MAX);
+    let price_part = price_factor.checked_mul(dec!(0.5)).unwrap_or(Decimal::MAX);
+    time_part.checked_add(price_part).map_or(Decimal::MAX, |s| s.round_dp(6))
 }
 
 /// Score and rank all responses using the given criteria.
@@ -313,5 +334,16 @@ mod tests {
         assert_eq!(json, "\"best_value\"");
         let parsed: ScoringCriteria = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, ScoringCriteria::BestValue);
+    }
+
+    #[test]
+    fn negative_price_ranks_lowest_and_tiny_price_does_not_panic() {
+        let bad = RfqResponse::new("Bad", dec!(-10));
+        let tiny = RfqResponse::new("Tiny", Decimal::new(1, 28));
+        assert_eq!(score_response(&bad, ScoringCriteria::Cheapest), Decimal::MIN);
+        assert_eq!(score_response(&bad, ScoringCriteria::BestValue), Decimal::MIN);
+        assert_eq!(score_response(&bad, ScoringCriteria::Fastest), Decimal::MIN);
+        assert!(score_response(&tiny, ScoringCriteria::Cheapest) > Decimal::ZERO);
+        assert!(score_response(&tiny, ScoringCriteria::BestValue) > Decimal::ZERO);
     }
 }

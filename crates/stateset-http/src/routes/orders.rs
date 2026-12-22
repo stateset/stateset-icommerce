@@ -1,7 +1,7 @@
 //! Order endpoints.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
     routing::{get, patch, post},
@@ -12,6 +12,7 @@ use crate::dto::{
     OrderResponse, ShipOrderRequest, decode_cursor, encode_cursor, finalize_page, overfetch_limit,
 };
 use crate::error::{ErrorBody, HttpError};
+use crate::ownership::CustomerPrincipal;
 use crate::state::{AppState, tenant_id_from_headers};
 use stateset_core::{
     Address, CancelOrder, CreateOrder, CreateOrderItem, CurrencyCode, CustomerId,
@@ -51,8 +52,21 @@ pub fn router() -> Router<AppState> {
 pub(crate) async fn create_order(
     State(state): State<AppState>,
     headers: HeaderMap,
+    customer_principal: Option<Extension<CustomerPrincipal>>,
     Json(req): Json<CreateOrderRequest>,
 ) -> Result<(axum::http::StatusCode, Json<OrderResponse>), HttpError> {
+    let is_customer = customer_principal.is_some();
+    if is_customer
+        && (req.discount_amount.is_some()
+            || req.shipping_amount.is_some()
+            || req.tax_amount.is_some()
+            || req.items.iter().any(|item| item.discount.is_some() || item.tax_amount.is_some()))
+    {
+        return Err(HttpError::Forbidden(
+            "customer principals cannot override order discount, shipping, or tax amounts"
+                .to_string(),
+        ));
+    }
     let tenant_id = tenant_id_from_headers(&headers);
     let currency =
         req.currency.as_deref().map(CurrencyCode::from_str).transpose().map_err(|error| {
@@ -76,7 +90,27 @@ pub(crate) async fn create_order(
         stock_policy: req.stock_policy,
     };
     let order = state
-        .run_blocking(tenant_id.as_deref(), move |commerce| Ok(commerce.orders().create(input)?))
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            if is_customer {
+                for item in &input.items {
+                    let variant = commerce.products().get_variant_by_sku(&item.sku)?.ok_or_else(
+                        || {
+                            HttpError::Forbidden(format!(
+                                "customer principals can only order active catalog SKUs (unknown SKU '{}')",
+                                item.sku
+                            ))
+                        },
+                    )?;
+                    if item.unit_price != variant.price {
+                        return Err(HttpError::Forbidden(format!(
+                            "customer principals cannot override catalog unit_price for SKU '{}'",
+                            item.sku
+                        )));
+                    }
+                }
+            }
+            Ok(commerce.orders().create(input)?)
+        })
         .await?;
     Ok((axum::http::StatusCode::CREATED, Json(OrderResponse::from(order))))
 }

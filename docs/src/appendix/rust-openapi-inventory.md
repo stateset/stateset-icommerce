@@ -16,9 +16,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | OpenAPI version | `3.1.0` |
 | API title | StateSet Commerce API |
 | API version | `1.0.4` |
-| Paths | 414 |
-| Operations | 547 |
-| Schemas | 504 |
+| Paths | 421 |
+| Operations | 555 |
+| Schemas | 515 |
 | Tags | 67 |
 
 ## Method Counts
@@ -26,9 +26,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | Method | Operations |
 | --- | --- |
 | DELETE | 26 |
-| GET | 216 |
+| GET | 220 |
 | PATCH | 14 |
-| POST | 276 |
+| POST | 280 |
 | PUT | 15 |
 
 ## Tag Counts
@@ -61,7 +61,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `integration_mappings` | 7 | External integration record mappings |
 | `inventory` | 10 | Stock and inventory management |
 | `invoices` | 5 | Invoice management |
-| `kernel` | 12 | Kernel receipt audit chain verification, portable bundle export, and durable economic budgets |
+| `kernel` | 20 | Kernel receipt audit chain verification, portable bundle export, and durable economic budgets |
 | `lots` | 10 | Lot/batch tracking: creation, consumption, reservations, quarantine, and expiry queries |
 | `loyalty` | 4 | Loyalty program management |
 | `negotiations` | 5 | Agent-to-agent price negotiation |
@@ -345,6 +345,11 @@ discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `GET` | `/api/v1/invoices/{id}` | `invoices` | `get_invoice` | `GET /api/v1/invoices/:id` |
 | `POST` | `/api/v1/invoices/{id}/payments` | `invoices` | `record_invoice_payment` | `POST /api/v1/invoices/:id/payments` |
 | `POST` | `/api/v1/invoices/{id}/send` | `invoices` | `send_invoice` | `POST /api/v1/invoices/:id/send` |
+| `GET` | `/api/v1/kernel/approvals` | `kernel` | `kernel_list_approval_requests` | `GET /api/v1/kernel/approvals` — list persisted multi-agent approval requests. |
+| `POST` | `/api/v1/kernel/approvals` | `kernel` | `kernel_create_approval_request` | `POST /api/v1/kernel/approvals` — enqueue a durable approval request for a policy-gated command. |
+| `GET` | `/api/v1/kernel/approvals/{id}` | `kernel` | `kernel_get_approval_request` | `GET /api/v1/kernel/approvals/{id}` — inspect a single persisted approval request. |
+| `POST` | `/api/v1/kernel/approvals/{id}/approve` | `kernel` | `kernel_approve_approval_request` | `POST /api/v1/kernel/approvals/{id}/approve` — approve a pending request and mint `ApprovalEvidence` (Admin / `ManageFinance` only). |
+| `POST` | `/api/v1/kernel/approvals/{id}/deny` | `kernel` | `kernel_deny_approval_request` | `POST /api/v1/kernel/approvals/{id}/deny` — deny a pending approval request (Admin / `ManageFinance` only). |
 | `GET` | `/api/v1/kernel/audit` | `kernel` | `kernel_verify_audit_chain` | `GET /api/v1/kernel/audit` — recompute the receipt audit chain. |
 | `GET` | `/api/v1/kernel/audit/bundle` | `kernel` | `kernel_export_audit_bundle` | `GET /api/v1/kernel/audit/bundle` — export the full audit chain for offline verification. |
 | `GET` | `/api/v1/kernel/audit/checkpoint` | `kernel` | `kernel_audit_checkpoint` | `GET /api/v1/kernel/audit/checkpoint` — mint a portable chain checkpoint. |
@@ -352,6 +357,9 @@ discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `POST` | `/api/v1/kernel/budgets` | `kernel` | `kernel_provision_economic_budget` | `POST /api/v1/kernel/budgets` — provision an immutable durable economic budget (Admin / `ManageFinance` only). |
 | `GET` | `/api/v1/kernel/budgets/{budget_id}` | `kernel` | `kernel_get_economic_budget` | `GET /api/v1/kernel/budgets/{budget_id}` — read exact committed and available balance of one budget. |
 | `GET` | `/api/v1/kernel/budgets/{budget_id}/commitments` | `kernel` | `kernel_list_economic_budget_commitments` | `GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget. |
+| `GET` | `/api/v1/kernel/outbox/dead-letters` | `kernel` | `kernel_list_outbox_dead_letters` | `GET /api/v1/kernel/outbox/dead-letters` — list dead-lettered outbox events. |
+| `POST` | `/api/v1/kernel/outbox/dead-letters/{id}/redrive` | `kernel` | `kernel_redrive_outbox_dead_letter` | `POST /api/v1/kernel/outbox/dead-letters/{id}/redrive` — return a dead-lettered event to ready (Admin / `ManageFinance` only). |
+| `GET` | `/api/v1/kernel/outbox/health` | `kernel` | `kernel_outbox_health` | `GET /api/v1/kernel/outbox/health` — inspect live delivery counts for the durable outbox. |
 | `GET` | `/api/v1/kernel/pq-finality/checkpoints` | `kernel` | `kernel_list_pq_finality_checkpoints` | `GET /api/v1/kernel/pq-finality/checkpoints` — list durably anchored dual-family
 post-quantum hard-finality checkpoints ordered by ascending epoch. |
 | `POST` | `/api/v1/kernel/pq-finality/checkpoints` | `kernel` | `kernel_anchor_pq_finality_checkpoint` | `POST /api/v1/kernel/pq-finality/checkpoints` — verify a dual-family post-quantum

@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PricingResult;
 use crate::line_item::LineDiscount;
-use crate::validation::{validate_base_discount, validate_non_negative};
+use crate::validation::{
+    validate_base_discount, validate_discount_definition, validate_non_negative,
+};
 
 /// A single rule that must be satisfied for a promotion to apply.
 ///
@@ -202,7 +204,7 @@ pub fn try_evaluate_promotions(
                 validate_non_negative("minimum order total", *min)?;
             }
         }
-        validate_base_discount(&promo.discount, context.order_total)?;
+        validate_discount_definition(&promo.discount)?;
 
         // Check max uses
         if let Some(max) = promo.max_uses
@@ -215,7 +217,9 @@ pub fn try_evaluate_promotions(
             continue;
         }
 
-        // Check rules
+        // Check rules before comparing discount magnitude against the cart total:
+        // e.g., "$20 off orders of $50+" evaluated on a $15 cart should reject
+        // with RulesNotMet instead of failing validation for the whole catalog.
         let failed_rules = check_rules(&promo.rules, context);
         if !failed_rules.is_empty() {
             rejected.push(RejectedPromotion {
@@ -225,7 +229,7 @@ pub fn try_evaluate_promotions(
             continue;
         }
 
-        // Compute discount amount
+        // Compute discount amount (validates eligible discount against base)
         let discount_amount = try_compute_discount_amount(&promo.discount, context.order_total)?;
 
         if promo.stackable {
@@ -426,7 +430,7 @@ mod tests {
         let result = evaluate_promotions(&promos, &base_context());
         assert_eq!(result.applied.len(), 0);
         assert_eq!(result.rejected.len(), 1);
-        matches!(&result.rejected[0].reason, RejectionReason::RulesNotMet(_));
+        assert!(matches!(&result.rejected[0].reason, RejectionReason::RulesNotMet(_)));
     }
 
     // ---- MinimumQuantity ----
@@ -848,5 +852,38 @@ mod tests {
             try_evaluate_promotions(&promos, &base_context()).unwrap_err(),
             crate::PricingError::invalid_amount("minimum order total", dec!(-5.00))
         );
+    }
+
+    #[test]
+    fn ineligible_large_fixed_promo_does_not_abort_small_cart() {
+        let mut ctx = base_context();
+        ctx.order_total = dec!(15.00);
+        let promos = vec![
+            Promotion {
+                code: "SAVE20_OVER50".into(),
+                discount: LineDiscount::FixedAmount(dec!(20.00)),
+                rules: vec![PromotionRule::MinimumOrderTotal(dec!(50.00))],
+                stackable: false,
+                max_uses: None,
+                current_uses: 0,
+            },
+            Promotion {
+                code: "EXHAUSTED20".into(),
+                discount: LineDiscount::FixedAmount(dec!(20.00)),
+                rules: vec![],
+                stackable: false,
+                max_uses: Some(1),
+                current_uses: 1,
+            },
+            simple_promo("TEN_PERCENT", LineDiscount::Percentage(dec!(0.10)), false),
+        ];
+
+        let result = evaluate_promotions(&promos, &ctx);
+        assert_eq!(result.applied.len(), 1);
+        assert_eq!(result.applied[0].code, "TEN_PERCENT");
+        assert_eq!(result.total_discount, dec!(1.50));
+        assert_eq!(result.rejected.len(), 2);
+        assert!(matches!(result.rejected[0].reason, RejectionReason::RulesNotMet(_)));
+        assert_eq!(result.rejected[1].reason, RejectionReason::MaxUsesExceeded);
     }
 }

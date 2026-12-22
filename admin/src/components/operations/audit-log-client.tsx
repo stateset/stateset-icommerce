@@ -85,21 +85,34 @@ export function AuditLogClient() {
   const [connection, setConnection] = useState<'connecting' | 'open' | 'closed' | 'error'>(
     'connecting',
   );
+  const [streamResetNotice, setStreamResetNotice] = useState<string | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
 
-  // Open the SSE connection once on mount; close on unmount. The engine's
-  // event stream is at `/api/v1/events/stream` on the StateSet HTTP service.
-  // We rely on Next.js to proxy or env var to point at the right host.
+  // Open the authenticated same-origin SSE proxy connection once on mount;
+  // close on unmount. `/api/events/stream` forwards credentials, tenant scope,
+  // and `Last-Event-ID` cleanly to `stateset-http`'s `/api/v1/events/stream`.
   useEffect(() => {
-    const apiBase = process.env.NEXT_PUBLIC_STATESET_API_URL || '';
-    const url = `${apiBase}/api/v1/events/stream`;
-    const source = new EventSource(url, { withCredentials: true });
+    const source = new EventSource('/api/events/stream', { withCredentials: true });
     sourceRef.current = source;
 
     source.onopen = () => setConnection('open');
     source.onerror = () => setConnection('error');
+
+    source.addEventListener?.('stream_reset', (e: Event) => {
+      const msg = e as MessageEvent;
+      let reason = 'Event replay buffer rotated; reconcile full state if needed.';
+      try {
+        const parsed = typeof msg.data === 'string' ? JSON.parse(msg.data) : {};
+        if (typeof parsed.reason === 'string' && parsed.reason.trim()) {
+          reason = parsed.reason;
+        }
+      } catch {
+        // Use fallback notice.
+      }
+      setStreamResetNotice(reason);
+    });
 
     source.onmessage = (e) => {
       if (pausedRef.current) return;
@@ -157,6 +170,11 @@ export function AuditLogClient() {
         <CardHeader className="flex flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <Badge color={connectionBadge.color}>{connectionBadge.label}</Badge>
+            {streamResetNotice && (
+              <Badge color="amber" title={streamResetNotice}>
+                Replay gap detected
+              </Badge>
+            )}
             <span className="text-sm text-ds-muted-foreground">
               {filtered.length} of {events.length} events shown
             </span>

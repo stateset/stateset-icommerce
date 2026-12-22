@@ -85,6 +85,11 @@ impl JobQueue {
         self.max_size
     }
 
+    /// Update the maximum capacity without dropping already-queued jobs.
+    pub const fn set_max_size(&mut self, max_size: usize) {
+        self.max_size = max_size;
+    }
+
     /// Remove all jobs from the queue.
     pub fn clear(&mut self) {
         self.jobs.clear();

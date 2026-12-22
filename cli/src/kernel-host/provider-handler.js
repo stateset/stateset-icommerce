@@ -254,6 +254,13 @@ export function stripeHostOperations(rail) {
 }
 
 export { easyPostHostOperations, stripeTaxHostOperations } from './fulfillment-provider.js';
+export {
+  shippoHostOperations,
+  avalaraTaxHostOperations,
+  taxJarHostOperations,
+  reconcileUncertainProviderDispatch,
+  createLiveFulfillmentOperations,
+} from './live-adapters.js';
 
 export { createHostScheduleWorker } from './schedules.js';
 export { agentReceiptHostOperations } from './receipt-provider.js';

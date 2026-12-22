@@ -235,6 +235,10 @@ impl CreditManager {
             )));
         }
 
+        if amount <= Decimal::ZERO {
+            return Err(A2AError::validation("charge amount must be greater than zero"));
+        }
+
         let available = Self::available_credit(terms);
         if amount > available {
             return Err(A2AError::SpendingLimitExceeded {
@@ -244,10 +248,15 @@ impl CreditManager {
             });
         }
 
+        let new_balance = terms
+            .outstanding_balance
+            .checked_add(amount)
+            .ok_or_else(|| A2AError::validation("credit outstanding balance overflow"))?;
+
         let now = Utc::now();
         let due_date = now + Duration::days(i64::from(terms.payment_terms.days()));
 
-        terms.outstanding_balance += amount;
+        terms.outstanding_balance = new_balance;
         terms.updated_at = now;
 
         Ok(CreditTransaction {
@@ -273,6 +282,12 @@ impl CreditManager {
         amount: Decimal,
         reference_id: Option<String>,
     ) -> A2AResult<CreditTransaction> {
+        if terms.status == CreditStatus::Closed {
+            return Err(A2AError::validation("cannot record payment on a closed credit line"));
+        }
+        if amount <= Decimal::ZERO {
+            return Err(A2AError::validation("payment amount must be greater than zero"));
+        }
         if amount > terms.outstanding_balance {
             return Err(A2AError::validation(format!(
                 "payment of {} exceeds outstanding balance of {}",
@@ -280,8 +295,13 @@ impl CreditManager {
             )));
         }
 
+        let new_balance = terms
+            .outstanding_balance
+            .checked_sub(amount)
+            .ok_or_else(|| A2AError::validation("credit outstanding balance underflow"))?;
+
         let now = Utc::now();
-        terms.outstanding_balance -= amount;
+        terms.outstanding_balance = new_balance;
         terms.updated_at = now;
 
         Ok(CreditTransaction {
@@ -300,7 +320,7 @@ impl CreditManager {
     /// Available credit remaining on the line.
     #[must_use]
     pub fn available_credit(terms: &CreditTerms) -> Decimal {
-        terms.credit_limit - terms.outstanding_balance
+        terms.credit_limit.checked_sub(terms.outstanding_balance).unwrap_or(Decimal::ZERO)
     }
 
     /// Whether a charge transaction is overdue (past its due date and unpaid).
@@ -322,10 +342,14 @@ impl CreditManager {
             .collect()
     }
 
-    /// Suspend a credit line, preventing new charges.
+    /// Suspend an active credit line, preventing new charges.
+    ///
+    /// Closed or defaulted credit lines are not transitioned back to `Suspended`.
     pub fn suspend(terms: &mut CreditTerms) {
-        terms.status = CreditStatus::Suspended;
-        terms.updated_at = Utc::now();
+        if terms.status == CreditStatus::Active {
+            terms.status = CreditStatus::Suspended;
+            terms.updated_at = Utc::now();
+        }
     }
 
     /// Close a credit line permanently.
@@ -448,5 +472,45 @@ mod tests {
         assert!(matches!(err, A2AError::Validation(_)), "expected Validation error, got: {err}",);
         // Status should remain unchanged after failed close.
         assert_ne!(terms.status, CreditStatus::Closed);
+    }
+
+    #[test]
+    fn rejects_non_positive_charge_and_payment() {
+        let mut terms = CreditManager::create_terms(
+            "agent_creditor",
+            "agent_debtor",
+            dec!(1000),
+            "USD",
+            PaymentTerms::Net30,
+            "verified",
+        );
+
+        assert!(CreditManager::charge(&mut terms, dec!(0), None).is_err());
+        assert!(CreditManager::charge(&mut terms, dec!(-50), None).is_err());
+        assert_eq!(terms.outstanding_balance, Decimal::ZERO);
+
+        CreditManager::charge(&mut terms, dec!(100), None).unwrap();
+        assert!(CreditManager::record_payment(&mut terms, dec!(0), None).is_err());
+        assert!(CreditManager::record_payment(&mut terms, dec!(-25), None).is_err());
+        assert_eq!(terms.outstanding_balance, dec!(100));
+    }
+
+    #[test]
+    fn closed_terms_reject_payments_and_cannot_be_suspended() {
+        let mut terms = CreditManager::create_terms(
+            "agent_creditor",
+            "agent_debtor",
+            dec!(1000),
+            "USD",
+            PaymentTerms::Net30,
+            "verified",
+        );
+
+        CreditManager::close(&mut terms).unwrap();
+        assert_eq!(terms.status, CreditStatus::Closed);
+        assert!(CreditManager::record_payment(&mut terms, dec!(10), None).is_err());
+
+        CreditManager::suspend(&mut terms);
+        assert_eq!(terms.status, CreditStatus::Closed);
     }
 }

@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use stateset_core::CommerceEvent;
 use stateset_embedded::Commerce;
@@ -127,7 +127,9 @@ impl EventReplayBuffer {
             return ReplayPlan { events: Vec::new(), gap_detected: false };
         };
         let ring = self.ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let gap_detected = ring.oldest_id().is_some_and(|oldest| oldest > last + 1);
+        let gap_detected = ring
+            .oldest_id()
+            .is_some_and(|oldest| last.checked_add(1).is_some_and(|next| oldest > next));
         let events = ring.buf.iter().filter(|e| e.id > last).cloned().collect::<Vec<_>>();
         ReplayPlan { events, gap_detected }
     }
@@ -144,9 +146,11 @@ impl EventReplayBuffer {
 /// Keyed by the `Arc<Commerce>` pointer address so that a tenant-routed
 /// deployment maintains an independent buffer (and background pump) per tenant
 /// engine. Cloning the registry shares the underlying map.
+type ReplayRegistryEntry = (Weak<Commerce>, Arc<EventReplayBuffer>);
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct EventReplayRegistry {
-    buffers: Arc<Mutex<HashMap<usize, Arc<EventReplayBuffer>>>>,
+    buffers: Arc<Mutex<HashMap<usize, ReplayRegistryEntry>>>,
     capacity: usize,
 }
 
@@ -158,16 +162,36 @@ impl EventReplayRegistry {
 
     /// Get (or lazily create) the replay buffer for a `Commerce` engine,
     /// spawning its background pump on first creation.
+    ///
+    /// Tracks a `Weak<Commerce>` alongside the pointer address so allocator
+    /// address reuse after tenant eviction can never leak another engine's
+    /// replay buffer, and prunes dead entries lazily.
     pub(crate) fn buffer_for(&self, commerce: &Arc<Commerce>) -> Arc<EventReplayBuffer> {
         let key = Arc::as_ptr(commerce) as usize;
         let mut buffers = self.buffers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = buffers.get(&key) {
+        if let Some((weak, existing)) = buffers.get(&key)
+            && weak.upgrade().is_some_and(|live| Arc::ptr_eq(&live, commerce))
+        {
             return Arc::clone(existing);
         }
+        buffers.retain(|_, (weak, _)| weak.strong_count() > 0);
         let buffer = Arc::new(EventReplayBuffer::new(self.capacity));
         spawn_pump(commerce, &buffer);
-        buffers.insert(key, Arc::clone(&buffer));
+        buffers.insert(key, (Arc::downgrade(commerce), Arc::clone(&buffer)));
         buffer
+    }
+
+    /// Explicitly remove the replay buffer entry for an evicted `Commerce`
+    /// engine so its ring memory is released immediately.
+    pub(crate) fn remove_for(&self, commerce: &Arc<Commerce>) {
+        let key = Arc::as_ptr(commerce) as usize;
+        let mut buffers = self.buffers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let should_remove = buffers.get(&key).is_some_and(|(weak, _)| {
+            weak.upgrade().is_none_or(|live| Arc::ptr_eq(&live, commerce))
+        });
+        if should_remove {
+            buffers.remove(&key);
+        }
     }
 }
 
@@ -271,5 +295,31 @@ mod tests {
         let a = registry.buffer_for(&commerce);
         let b = registry.buffer_for(&commerce);
         assert!(Arc::ptr_eq(&a, &b));
+    }
+
+    #[test]
+    fn replay_after_u64_max_does_not_overflow() {
+        let buffer = EventReplayBuffer::new(4);
+        buffer.record(customer_event("a@example.com"));
+        let plan = buffer.replay_after(Some(u64::MAX));
+        assert!(plan.events.is_empty());
+        assert!(!plan.gap_detected);
+    }
+
+    #[test]
+    fn registry_remove_for_isolates_replaced_commerce_engines() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let registry = EventReplayRegistry::new(8);
+        let first = Arc::new(Commerce::new(":memory:").expect("commerce"));
+        let first_buf = registry.buffer_for(&first);
+        first_buf.record(customer_event("tenant-a@example.com"));
+        registry.remove_for(&first);
+        drop(first);
+
+        let second = Arc::new(Commerce::new(":memory:").expect("commerce"));
+        let second_buf = registry.buffer_for(&second);
+        assert!(!Arc::ptr_eq(&first_buf, &second_buf));
+        assert_eq!(second_buf.last_id(), 0);
     }
 }

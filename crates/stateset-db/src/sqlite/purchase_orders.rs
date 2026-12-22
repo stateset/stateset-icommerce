@@ -1092,15 +1092,6 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
             sql.push_str(" AND order_date <= ?");
             params_vec.push(Box::new(to_date.to_rfc3339()));
         }
-        if let Some(min_total) = &filter.min_total {
-            sql.push_str(" AND CAST(total AS REAL) >= ?");
-            params_vec.push(Box::new(min_total.to_string().parse::<f64>().unwrap_or(f64::MIN)));
-        }
-        if let Some(max_total) = &filter.max_total {
-            sql.push_str(" AND CAST(total AS REAL) <= ?");
-            params_vec.push(Box::new(max_total.to_string().parse::<f64>().unwrap_or(f64::MAX)));
-        }
-
         // Keyset cursor: (order_date, id) for stable DESC ordering
         if let Some((cursor_date, cursor_id)) = &filter.after_cursor {
             sql.push_str(" AND (order_date < ? OR (order_date = ? AND id < ?))");
@@ -1115,9 +1106,15 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
         // 100 and always honor the offset (SQLite previously ignored `offset` and
         // had no default cap, so it returned a different page than Postgres).
         // Offset pagination applies only in non-cursor mode.
+        // When exact decimal bounds (`min_total` / `max_total`) are set, filter
+        // parsed Decimals in Rust before slicing offset/limit instead of lossy
+        // `CAST(total AS REAL)`.
         let limit = super::effective_limit(filter.limit);
         let offset = if filter.after_cursor.is_none() { filter.offset.unwrap_or(0) } else { 0 };
-        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+        let has_total_bounds = filter.min_total.is_some() || filter.max_total.is_some();
+        if !has_total_bounds {
+            sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+        }
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
@@ -1125,8 +1122,28 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
         let rows = stmt.query_map(params_refs.as_slice(), Self::row_to_po).map_err(map_db_error)?;
 
         let mut orders = Vec::new();
+        let mut skipped = 0u32;
         for row in rows {
             let mut po = row.map_err(map_db_error)?;
+            if let Some(min_total) = filter.min_total
+                && po.total < min_total
+            {
+                continue;
+            }
+            if let Some(max_total) = filter.max_total
+                && po.total > max_total
+            {
+                continue;
+            }
+            if has_total_bounds {
+                if skipped < offset {
+                    skipped += 1;
+                    continue;
+                }
+                if orders.len() >= limit as usize {
+                    break;
+                }
+            }
             po.items = Self::get_po_items_with_conn(&conn, po.id)?;
             orders.push(po);
         }
@@ -1431,7 +1448,12 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
     fn count(&self, filter: PurchaseOrderFilter) -> Result<u64> {
         let conn = self.conn()?;
 
-        let mut sql = "SELECT COUNT(*) FROM purchase_orders WHERE 1=1".to_string();
+        let has_total_bounds = filter.min_total.is_some() || filter.max_total.is_some();
+        let mut sql = if has_total_bounds {
+            "SELECT total FROM purchase_orders WHERE 1=1".to_string()
+        } else {
+            "SELECT COUNT(*) FROM purchase_orders WHERE 1=1".to_string()
+        };
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
         if let Some(supplier_id) = &filter.supplier_id {
@@ -1450,20 +1472,38 @@ impl PurchaseOrderRepository for SqlitePurchaseOrderRepository {
             sql.push_str(" AND order_date <= ?");
             params_vec.push(Box::new(to_date.to_rfc3339()));
         }
-        if let Some(min_total) = &filter.min_total {
-            sql.push_str(" AND CAST(total AS REAL) >= ?");
-            params_vec.push(Box::new(min_total.to_string().parse::<f64>().unwrap_or(f64::MIN)));
-        }
-        if let Some(max_total) = &filter.max_total {
-            sql.push_str(" AND CAST(total AS REAL) <= ?");
-            params_vec.push(Box::new(max_total.to_string().parse::<f64>().unwrap_or(f64::MAX)));
-        }
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params_vec.iter().map(std::convert::AsRef::as_ref).collect();
-        let count: i64 =
-            conn.query_row(&sql, params_refs.as_slice(), |row| row.get(0)).map_err(map_db_error)?;
-        Ok(count as u64)
+        if has_total_bounds {
+            let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
+            let rows = stmt
+                .query_map(params_refs.as_slice(), |row| row.get::<_, String>(0))
+                .map_err(map_db_error)?;
+            let mut count = 0u64;
+            for row in rows {
+                let total_str = row.map_err(map_db_error)?;
+                let total =
+                    super::parse_helpers::parse_decimal(&total_str, "purchase_order", "total")?;
+                if let Some(min_total) = filter.min_total
+                    && total < min_total
+                {
+                    continue;
+                }
+                if let Some(max_total) = filter.max_total
+                    && total > max_total
+                {
+                    continue;
+                }
+                count += 1;
+            }
+            Ok(count)
+        } else {
+            let count: i64 = conn
+                .query_row(&sql, params_refs.as_slice(), |row| row.get(0))
+                .map_err(map_db_error)?;
+            Ok(count as u64)
+        }
     }
 
     fn count_suppliers(&self, filter: SupplierFilter) -> Result<u64> {

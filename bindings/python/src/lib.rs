@@ -37,6 +37,62 @@ fn optional_decimal_from_f64(value: Option<f64>, field: &str) -> PyResult<Option
     value.map(|value| decimal_from_f64(value, field)).transpose()
 }
 
+/// Parse a Python `decimal.Decimal`, `str`, `int`, or finite `float` into an
+/// exact `Decimal`. Refuses `bool`, `NaN`, `Infinity`, and malformed strings so
+/// callers can pass lossless `Decimal("19.99")` or `"19.99"` without touching
+/// binary floating point.
+fn parse_decimal_any(ob: &Bound<'_, PyAny>, field: &str) -> PyResult<Decimal> {
+    if ob.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(PyValueError::new_err(format!(
+            "Invalid {field}: boolean is not a valid decimal"
+        )));
+    }
+    if let Ok(text) = ob.extract::<String>() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(PyValueError::new_err(format!("Invalid {field}: empty decimal string")));
+        }
+        return Decimal::from_str_exact(trimmed).or_else(|_| trimmed.parse::<Decimal>()).map_err(
+            |err| PyValueError::new_err(format!("Invalid {field} decimal '{trimmed}': {err}")),
+        );
+    }
+    if let Ok(int_val) = ob.extract::<i128>() {
+        return Decimal::from_i128(int_val).ok_or_else(|| {
+            PyValueError::new_err(format!("Invalid {field} integer '{int_val}': out of range"))
+        });
+    }
+    if let Ok(float_val) = ob.extract::<f64>() {
+        return decimal_from_f64(float_val, field);
+    }
+    let py_type = ob.get_type();
+    let type_module: Option<String> =
+        py_type.getattr("__module__").ok().and_then(|m| m.extract().ok());
+    let type_name: Option<String> = py_type.name().ok().map(|n| n.to_string());
+    if type_module.as_deref() == Some("decimal") && type_name.as_deref() == Some("Decimal") {
+        let is_finite =
+            ob.call_method0("is_finite").and_then(|v| v.extract::<bool>()).unwrap_or(false);
+        if !is_finite {
+            return Err(PyValueError::new_err(format!(
+                "Invalid {field}: non-finite Decimal value"
+            )));
+        }
+        let text = ob.str()?.to_str()?.to_owned();
+        return Decimal::from_str_exact(&text).or_else(|_| text.parse::<Decimal>()).map_err(
+            |err| PyValueError::new_err(format!("Invalid {field} Decimal '{text}': {err}")),
+        );
+    }
+    Err(PyValueError::new_err(format!(
+        "Invalid {field}: expected Decimal, str, int, or finite float"
+    )))
+}
+
+fn parse_optional_decimal_any(
+    ob: Option<&Bound<'_, PyAny>>,
+    field: &str,
+) -> PyResult<Option<Decimal>> {
+    ob.map(|value| parse_decimal_any(value, field)).transpose()
+}
+
 fn to_f64_or_nan<T>(value: T) -> f64
 where
     T: TryInto<f64>,

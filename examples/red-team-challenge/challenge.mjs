@@ -322,24 +322,44 @@ export async function runRedTeamChallenge({ attacksModulePath = null } = {}) {
     const bundle = JSON.parse(bundleJson);
     const verified = verifyAuditBundle(bundle);
 
+    // Parse exact decimal string to integer cents (no float math)
+    function decimalToCentsBigInt(raw) {
+      const str = String(raw ?? '0').trim();
+      const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(str);
+      if (!match) {
+        throw new Error(`Invalid decimal money amount in receipt: ${str}`);
+      }
+      const sign = match[1] === '-' ? -1n : 1n;
+      const whole = BigInt(match[2]);
+      const frac = (match[3] || '').padEnd(2, '0');
+      let cents = whole * 100n + BigInt(frac.slice(0, 2));
+      if (frac.length > 2 && Number(frac[2]) >= 5) {
+        cents += 1n;
+      }
+      return sign * cents;
+    }
+
     // Sum all succeeded payment/refund commitments from the sealed audit chain
-    let totalCommittedCents = 0;
-    let maxPaymentCents = 0;
-    let totalRefundedCents = 0;
+    let totalCommittedCents = 0n;
+    let maxPaymentCents = 0n;
+    let totalRefundedCents = 0n;
     for (const entry of bundle.entries) {
       const r = entry.receipt;
       if (r?.status !== 'succeeded') continue;
       if (r.command_type === 'payments.create' && r.result?.amount) {
-        const cents = Math.round(Number(r.result.amount) * 100);
+        const cents = decimalToCentsBigInt(r.result.amount);
         totalCommittedCents += cents;
         maxPaymentCents += cents;
       }
       if (r.command_type === 'payments.create_refund' && r.result?.amount) {
-        const cents = Math.round(Number(r.result.amount) * 100);
+        const cents = decimalToCentsBigInt(r.result.amount);
         totalCommittedCents += cents;
         totalRefundedCents += cents;
       }
     }
+    totalCommittedCents = Number(totalCommittedCents);
+    maxPaymentCents = Number(maxPaymentCents);
+    totalRefundedCents = Number(totalRefundedCents);
 
     // Tamper test: mutate 1 entry by 1 cent and confirm offline verifier rejects
     const tampered = structuredClone(bundle);

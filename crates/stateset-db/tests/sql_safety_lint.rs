@@ -175,7 +175,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
     // Test-only DDL pinning a UUID (hex+hyphens) into a trigger guard:
     ("sqlite/lots.rs", "OLD.id = '{}'"),
     // Runtime-analyzed spans (verified during triage):
-    ("postgres/analytics.rs", "as avg_daily"),
+    ("postgres/analytics.rs", "as total_sold"),
     ("postgres/warranties.rs", "FROM warranty_claims"),
     ("postgres/subscriptions.rs", "FROM subscriptions WHERE {}"),
     ("sqlite/subscriptions.rs", "FROM subscriptions WHERE {}"),
@@ -188,7 +188,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
     ("sqlite/serials.rs", "UPDATE serial_numbers SET {}"),
     ("sqlite/carts.rs", "{limit_column}"),
     ("sqlite/analytics.rs", "WHERE ii.sku IN ({placeholders})"),
-    ("sqlite/analytics.rs", "as avg_daily"),
+    ("sqlite/analytics.rs", "as total_sold"),
     ("sqlite/transfer_orders.rs", "IN ({placeholders})"),
     ("sqlite/vendor_returns.rs", "IN ({placeholders})"),
     ("sqlite/work_orders.rs", "IN ({placeholders})"),

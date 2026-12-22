@@ -25,14 +25,18 @@ export const GET = withErrorHandler(
     const id = idResult.data;
     const token = requireRequestSessionToken(request);
 
-    const response = await fetch(`${API_URL}/api/autonomous/sessions/${id}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+    const response = await fetch(
+      `${API_URL}/api/autonomous/sessions/${encodeURIComponent(id)}`,
+      {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       },
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
+    );
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
@@ -75,14 +79,18 @@ export const POST = withErrorHandler(
 
     const { action } = validation.data;
 
-    const response = await fetch(`${API_URL}/api/autonomous/sessions/${id}/${action}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+    const response = await fetch(
+      `${API_URL}/api/autonomous/sessions/${encodeURIComponent(id)}/${encodeURIComponent(action)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       },
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
+    );
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {

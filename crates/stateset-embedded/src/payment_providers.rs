@@ -249,7 +249,7 @@ enum StripeReply {
 /// Test vs live is purely the key: `sk_test_…` hits test mode, `sk_live_…`
 /// moves real money. `STRIPE_TEST_KEY` / `STRIPE_LIVE_KEY` stay in the
 /// environment; pass the value in.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct StripeProvider {
     api_key: String,
     customer: Option<String>,
@@ -257,11 +257,22 @@ pub struct StripeProvider {
     client: reqwest::blocking::Client,
 }
 
+impl std::fmt::Debug for StripeProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StripeProvider")
+            .field("api_key", &"[REDACTED]")
+            .field("customer", &self.customer)
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StripeProvider {
     /// Production endpoint with the given secret key.
     pub fn new(api_key: impl Into<String>) -> Result<Self> {
         let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| CommerceError::ExternalServiceError(format!("stripe client: {e}")))?;
         Ok(Self {

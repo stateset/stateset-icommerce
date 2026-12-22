@@ -398,3 +398,103 @@ def test_float_fields_keep_their_names_and_types(commerce):
     assert isinstance(cost.standard_cost_exact, str)
     assert cost.standard_cost == pytest.approx(0.07)
     assert_exact(cost.standard_cost_exact, cost.standard_cost, "0.07")
+
+
+# ---------------------------------------------------------------------------
+# Exact Decimal & str inputs (lossless end-to-end without binary float)
+# ---------------------------------------------------------------------------
+
+
+def test_python_domains_accept_decimal_and_str_inputs_losslessly(commerce):
+    from stateset_embedded import (
+        AddCartItemInput,
+        CreateOrderItemInput,
+        CreateProductVariantInput,
+        EmbeddedAgentToolkit,
+    )
+
+    # Inventory exact Decimal & string inputs
+    commerce.inventory.create_item(
+        sku="DEC-IN-1", name="Exact Widget", initial_quantity=Decimal("0"), reorder_point="0.5"
+    )
+    commerce.inventory.adjust("DEC-IN-1", Decimal("0.1"), "receipt 1")
+    commerce.inventory.adjust("DEC-IN-1", "0.2", "receipt 2")
+    stock = commerce.inventory.get_stock("DEC-IN-1")
+    assert stock.total_on_hand_exact == "0.3"
+
+    # Reject bool & non-finite inputs fail-closed
+    with pytest.raises(ValueError):
+        commerce.inventory.adjust("DEC-IN-1", True, "bad bool")
+    with pytest.raises(ValueError):
+        commerce.inventory.adjust("DEC-IN-1", "not-a-decimal", "bad str")
+    with pytest.raises(ValueError):
+        commerce.inventory.adjust("DEC-IN-1", Decimal("NaN"), "bad nan")
+
+    # Product variant, Order, Cart, Payment, Currency, Promotions, Tax, Cost, Credit
+    product = commerce.products.create(
+        name="Exact Product",
+        variants=[CreateProductVariantInput(sku="DEC-IN-1", price=Decimal("19.99"), compare_at_price="24.99")],
+    )
+    assert product.id
+    commerce.products.update(product.id, status="active")
+
+    customer = commerce.customers.create(email="dec-input@example.com", first_name="Dec", last_name="Input")
+    order = commerce.orders.create(
+        customer_id=customer.id,
+        items=[CreateOrderItemInput(sku="DEC-IN-1", name="Exact Widget", quantity=2, unit_price="19.99")],
+    )
+    assert order.total_amount_exact == "39.98"
+
+    payment = commerce.payments.create(amount=Decimal("39.98"), currency="USD", order_id=order.id)
+    assert payment.amount_exact == "39.98"
+
+    cart = commerce.carts.create(customer_email="dec-cart@example.com")
+    item = commerce.carts.add_item(
+        cart.id,
+        AddCartItemInput(
+            sku="DEC-IN-1", name="Exact Widget", quantity=1, unit_price=Decimal("19.99"), weight="1.375"
+        ),
+    )
+    assert item.unit_price_exact == "19.99"
+
+    commerce.currency.set_rate("USD", "EUR", Decimal("0.9175"))
+    conv = commerce.currency.convert("USD", "EUR", "19.99")
+    assert conv.converted_amount_exact == "18.340825"
+    assert "19.99" in commerce.currency.format(Decimal("19.99"), "USD")
+
+    promo = commerce.promotions.create(
+        name="Dec 10%", promotion_type="percentage_off", percentage_off=Decimal("0.1")
+    )
+    commerce.promotions.activate(promo.id)
+    commerce.promotions.create_coupon(promotion_id=promo.id, code="DEC10")
+    applied = commerce.promotions.apply(subtotal="19.99", coupon_codes=["DEC10"], shipping_amount=Decimal("0.07"))
+    assert applied.grand_total_exact == "18.06"
+
+    account = commerce.credit.create_credit_account(customer_id=customer.id, credit_limit="1000.07")
+    assert account.credit_limit_exact == "1000.07"
+    assert commerce.credit.check_credit(customer.id, Decimal("19.99")).approved is True
+
+    cost = commerce.cost_accounting.set_item_cost(sku="DEC-IN-1", standard_cost="19.99", material_cost=Decimal("0.1"))
+    assert cost.standard_cost_exact == "19.99"
+
+    # EmbeddedAgentToolkit accepts exact decimal strings and rejects malformed decimals
+    toolkit = EmbeddedAgentToolkit(
+        commerce,
+        allow_apply=True,
+        capabilities=["create_order", "adjust_inventory"],
+    )
+    adj_res = toolkit.execute_tool(
+        "adjust_inventory",
+        {"sku": "DEC-IN-1", "quantity": "0.05", "reason": "toolkit exact"},
+    )
+    assert adj_res["success"] is True
+    assert adj_res["result"]["quantity_exact"] == "0.05"
+    assert commerce.inventory.get_stock("DEC-IN-1").total_on_hand_exact == "0.35"
+
+    bad_res = toolkit.execute_tool(
+        "adjust_inventory",
+        {"sku": "DEC-IN-1", "quantity": "bad-decimal", "reason": "fail"},
+    )
+    assert bad_res["success"] is False
+    assert "error" in bad_res
+

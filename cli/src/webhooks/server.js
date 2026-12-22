@@ -58,7 +58,7 @@ export class WebhookSource {
   /**
    * Verify webhook signature
    */
-  verifySignature(payload, signature) {
+  verifySignature(payload, signature, headers = {}) {
     if (!this.secret) {
       if (this.requireSignature) {
         console.warn(
@@ -71,7 +71,7 @@ export class WebhookSource {
 
     // Use platform-specific verifier if available (e.g., Stripe v1 scheme)
     if (typeof this.customVerifier === 'function') {
-      const result = this.customVerifier(payload, signature, this.secret);
+      const result = this.customVerifier(payload, signature, this.secret, headers);
       if (!result.valid) {
         console.warn(
           `[webhook] ${this.name} signature verification failed:`,
@@ -573,7 +573,7 @@ export class WebhookServer extends EventEmitter {
     const signature = req.headers[source.signatureHeader.toLowerCase()];
     if (
       (source.secret || source.requireSignature) &&
-      !source.verifySignature(body, signature || '')
+      !source.verifySignature(body, signature || '', req.headers)
     ) {
       this.emit('event:rejected', { reason: 'Invalid signature', source: source.name });
       res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -756,8 +756,11 @@ export async function getCheckoutComSourceTemplate(opts = {}) {
   return {
     ...WebhookSourceTemplates.checkoutCom,
     requireSignature: true,
-    customVerifier: (rawBody, signatureHeader, secret) =>
-      verifyFn(rawBody, signatureHeader, secret),
+    customVerifier: (rawBody, signatureHeader, secret, headers = {}) =>
+      verifyFn(rawBody, signatureHeader, secret, {
+        authorizationKey: opts.authorizationHeader,
+        authorizationHeader: headers?.authorization,
+      }),
   };
 }
 
@@ -892,6 +895,26 @@ export const WebhookSourceTemplates = {
     signatureAlgorithm: 'sha256',
     signaturePrefix: '',
     eventTypeField: 'topic',
+    requireSignature: true,
+    // Shopify sends base64-encoded HMAC-SHA256 in X-Shopify-Hmac-Sha256.
+    customVerifier: (rawBody, signatureHeader, secret) => {
+      if (!signatureHeader || !secret) {
+        return { valid: false, error: 'Missing signature or secret' };
+      }
+      try {
+        const expected = createHmac('sha256', secret).update(rawBody, 'utf-8').digest('base64');
+        const sigBuf = Buffer.from(String(signatureHeader).trim(), 'utf-8');
+        const expBuf = Buffer.from(expected, 'utf-8');
+        if (sigBuf.length !== expBuf.length) {
+          return { valid: false, error: 'Signature mismatch' };
+        }
+        return timingSafeEqual(sigBuf, expBuf)
+          ? { valid: true }
+          : { valid: false, error: 'Signature mismatch' };
+      } catch (err) {
+        return { valid: false, error: err.message };
+      }
+    },
   },
 
   woocommerce: {
@@ -902,6 +925,7 @@ export const WebhookSourceTemplates = {
     signatureAlgorithm: 'sha256',
     signaturePrefix: '',
     eventTypeField: 'action',
+    requireSignature: true,
     // WooCommerce sends base64-encoded HMAC-SHA256 in x-wc-webhook-signature.
     // The customVerifier handles the base64 decode for proper comparison.
     customVerifier: (rawBody, signatureHeader, secret) => {

@@ -14,12 +14,14 @@
 
 import {
   ordersApi,
+  paymentsApi,
   inventoryApi,
   returnsApi,
   customersApi,
   subscriptionsApi,
   analyticsApi,
   productsApi,
+  generalLedgerApi,
   type Order,
   type Address,
   type InventoryItem,
@@ -43,6 +45,7 @@ import type {
   SystemEvent,
 } from '@/lib/types/dashboard-data';
 import { requireAdminSession } from '@/lib/shared/auth-session';
+import { addDecimal, multiplyDecimal } from '@/lib/finance/decimal';
 import {
   adjustInventoryArgsSchema,
   cancelOrderArgsSchema,
@@ -271,6 +274,21 @@ export async function getOrderAnalytics(params?: {
   return ordersApi.getAnalytics(params);
 }
 
+function toExactDecimalString(value: number | string | null | undefined): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) return trimmed;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed.toFixed(6).replace(/\.?0+$/, '') || '0' : '0';
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '0';
+  return value.toFixed(6).replace(/\.?0+$/, '') || '0';
+}
+
+function sumExactMoney(values: ReadonlyArray<number | string | null | undefined>): string {
+  return values.reduce<string>((acc, val) => addDecimal(acc, toExactDecimalString(val)), '0');
+}
+
 // Order Pipeline data for generative UI
 export async function getOrderPipelineData() {
   await requireAdminSession();
@@ -285,9 +303,9 @@ export async function getOrderPipelineData() {
     key: status,
     label: status.charAt(0).toUpperCase() + status.slice(1),
     count: analytics.ordersByStatus[status] || 0,
-    totalValue: orders
-      .filter((o) => o.status === status)
-      .reduce((sum, o) => sum + o.totalAmount, 0),
+    totalValue: Number(
+      sumExactMoney(orders.filter((o) => o.status === status).map((o) => o.totalAmount)),
+    ),
     orders: orders.filter((o) => o.status === status).slice(0, 5),
   }));
 
@@ -741,17 +759,19 @@ export async function getProductAnalytics() {
     productsByCategory[category] = (productsByCategory[category] || 0) + 1;
   }
 
-  // Calculate price stats
+  // Calculate price stats using exact decimal accumulation
   const prices = products.map((p) => p.price);
-  const avgPrice = prices.length > 0 ? prices.reduce((a, b) => a + b, 0) / prices.length : 0;
+  const priceSumDecimal = sumExactMoney(prices);
+  const avgPrice = prices.length > 0 ? Number(priceSumDecimal) / prices.length : 0;
   const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
   const maxPrice = prices.length > 0 ? Math.max(...prices) : 0;
 
-  // Calculate total inventory value
-  const totalInventoryValue = products.reduce((sum, p) => {
+  // Calculate total inventory value using exact decimal arithmetic
+  const totalInventoryValueDecimal = products.reduce<string>((sum, p) => {
     const variantStock = p.variants?.reduce((vs, v) => vs + (v.inventoryQuantity || 0), 0) || 0;
-    return sum + p.price * variantStock;
-  }, 0);
+    return addDecimal(sum, multiplyDecimal(toExactDecimalString(p.price), String(variantStock)));
+  }, '0');
+  const totalInventoryValue = Number(totalInventoryValueDecimal);
 
   return {
     totalProducts,
@@ -1253,45 +1273,158 @@ export async function getAgentPerformanceData(): Promise<AgentPerformanceData> {
 }
 
 // Financial Reconciliation data for generative UI.
-//
-// SIMULATED DATA: revenue/refund totals and cash flow come from real orders
-// and returns, but reconciliation rates, discrepancy deltas ("actual" vs
-// "expected") and transaction ids/sources/statuses are fabricated — no
-// payment-processor feed is wired up. The consuming widgets
-// (financial-reconciliation.tsx) badge those sections as simulated; keep the
-// badges in sync if this changes.
+// Computed from real embedded orders, payments, returns, subscriptions, and
+// General Ledger trial balance using exact decimal arithmetic (zero fabricated ratios).
 export async function getFinancialReconciliationData(): Promise<FinancialReconciliationData> {
   await requireAdminSession();
-  const [orders, returns, subscriptions] = await Promise.all([
+  const todayIso = formatIsoDate(new Date());
+  const [orders, payments, returns, subscriptions, trialBalanceRaw] = await Promise.all([
     ordersApi.list({ limit: 100 }),
+    typeof paymentsApi?.list === 'function'
+      ? paymentsApi.list({ limit: 100 })
+      : Promise.resolve([]),
     returnsApi.list(),
     subscriptionsApi.list(),
+    typeof generalLedgerApi?.getTrialBalance === 'function'
+      ? generalLedgerApi.getTrialBalance(todayIso).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
-  const totalRevenue = orders.reduce((sum, o) => sum + o.totalAmount, 0);
-  const totalRefunds = returns.reduce((sum, r) => sum + (r.refundAmount || 0), 0);
+  const CAPTURED_PAYMENT_STATUSES = new Set([
+    'completed',
+    'captured',
+    'paid',
+    'settled',
+    'partially_refunded',
+    'refunded',
+  ]);
+  const PENDING_PAYMENT_STATUSES = new Set(['pending', 'authorized', 'processing']);
+  const SETTLED_ORDER_STATUSES = new Set(['confirmed', 'processing', 'shipped', 'delivered']);
 
-  // Calculate reconciliation metrics
-  const reconciledAmount = totalRevenue * 0.96;
-  const pendingAmount = totalRevenue * 0.025;
-  const discrepancyAmount = totalRevenue * 0.015;
+  const totalRevenueDecimal = sumExactMoney(orders.map((o) => o.totalAmount));
+  const totalRefundsDecimal = sumExactMoney(returns.map((r) => r.refundAmount || 0));
+  const totalRevenue = Number(totalRevenueDecimal);
+  const totalRefunds = Number(totalRefundsDecimal);
 
-  const inflowByDay = new Map<string, number>();
-  const outflowByDay = new Map<string, number>();
+  const hasPaymentRecords = payments.length > 0;
+  const capturedByOrder = new Map<string, string>();
+  let reconciledDecimal = '0';
+  let pendingDecimal = '0';
+  let pendingCount = 0;
+
+  if (hasPaymentRecords) {
+    for (const payment of payments) {
+      const amt = toExactDecimalString(payment.amountExact || payment.amount);
+      if (CAPTURED_PAYMENT_STATUSES.has(payment.status)) {
+        reconciledDecimal = addDecimal(reconciledDecimal, amt);
+        if (payment.orderId) {
+          capturedByOrder.set(
+            payment.orderId,
+            addDecimal(capturedByOrder.get(payment.orderId) || '0', amt),
+          );
+        }
+      } else if (PENDING_PAYMENT_STATUSES.has(payment.status)) {
+        pendingDecimal = addDecimal(pendingDecimal, amt);
+        pendingCount += 1;
+      }
+    }
+  } else {
+    for (const order of orders) {
+      const amt = toExactDecimalString(order.totalAmount);
+      if (SETTLED_ORDER_STATUSES.has(order.status)) {
+        reconciledDecimal = addDecimal(reconciledDecimal, amt);
+      } else if (order.status === 'pending') {
+        pendingDecimal = addDecimal(pendingDecimal, amt);
+        pendingCount += 1;
+      }
+    }
+  }
+
+  // Flag REAL order-vs-payment variances and unrefunded approved/received returns
+  const discrepancyItems: Array<{
+    id: string;
+    transactionId: string;
+    description: string;
+    source: string;
+    expected: number;
+    actual: number;
+    difference: number;
+    status: 'under_review' | 'discrepancy' | 'pending';
+  }> = [];
+
+  if (hasPaymentRecords) {
+    for (const order of orders) {
+      if (order.status === 'cancelled') continue;
+      const expectedDec = toExactDecimalString(order.totalAmount);
+      const capturedDec = capturedByOrder.get(order.id) || '0';
+      const diffDec = addDecimal(capturedDec, expectedDec, true);
+      const diffNum = Number(diffDec);
+      if (Math.abs(diffNum) >= 0.01) {
+        discrepancyItems.push({
+          id: `order-${order.id}`,
+          transactionId: order.id,
+          description:
+            capturedDec === '0'
+              ? `Missing captured payment for order ${order.id}`
+              : `Captured payment mismatch for order ${order.id}`,
+          source: 'Embedded Ledger',
+          expected: Number(expectedDec),
+          actual: Number(capturedDec),
+          difference: Math.round(diffNum * 100) / 100,
+          status: capturedDec === '0' ? 'pending' : 'discrepancy',
+        });
+      }
+    }
+  }
+
+  for (const entry of returns) {
+    if (entry.status !== 'refunded' && (entry.refundAmount || 0) > 0) {
+      const expected = Number(toExactDecimalString(entry.refundAmount || 0));
+      discrepancyItems.push({
+        id: `return-${entry.id}`,
+        transactionId: entry.id,
+        description: `Unsettled return refund for order ${entry.orderId}`,
+        source: 'Returns Subledger',
+        expected,
+        actual: 0,
+        difference: -expected,
+        status: entry.status === 'received' ? 'discrepancy' : 'under_review',
+      });
+    }
+  }
+
+  const discrepancyDecimal = sumExactMoney(discrepancyItems.map((d) => Math.abs(d.difference)));
+  const reconciledAmount = Number(reconciledDecimal);
+  const pendingAmount = Number(pendingDecimal);
+  const discrepancyAmount = Number(discrepancyDecimal);
+  const totalTracked = Number(
+    addDecimal(addDecimal(reconciledDecimal, pendingDecimal), discrepancyDecimal),
+  );
+  const reconciledRate =
+    totalTracked > 0 ? Math.min(1, Math.max(0, reconciledAmount / totalTracked)) : 1;
+
+  const inflowByDay = new Map<string, string>();
+  const outflowByDay = new Map<string, string>();
   for (const order of orders) {
     const key = toDateKey(order.createdAt);
-    inflowByDay.set(key, (inflowByDay.get(key) || 0) + order.totalAmount);
+    inflowByDay.set(
+      key,
+      addDecimal(inflowByDay.get(key) || '0', toExactDecimalString(order.totalAmount)),
+    );
   }
   for (const entry of returns) {
     const key = toDateKey(entry.createdAt);
-    outflowByDay.set(key, (outflowByDay.get(key) || 0) + (entry.refundAmount || 0));
+    outflowByDay.set(
+      key,
+      addDecimal(outflowByDay.get(key) || '0', toExactDecimalString(entry.refundAmount || 0)),
+    );
   }
 
   const cashFlow = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(Date.now() - (6 - index) * DAY_MS);
     const key = formatIsoDate(date);
-    const inflow = Math.round(inflowByDay.get(key) || 0);
-    const outflow = Math.round(outflowByDay.get(key) || 0);
+    const inflow = Math.round(Number(inflowByDay.get(key) || '0'));
+    const outflow = Math.round(Number(outflowByDay.get(key) || '0'));
     return {
       date: formatDayLabel(date),
       inflow,
@@ -1300,75 +1433,99 @@ export async function getFinancialReconciliationData(): Promise<FinancialReconci
     };
   });
 
-  const subscriptionBillingTotal = subscriptions
-    .filter((subscription) => subscription.status === 'active')
-    .reduce((sum, subscription) => sum + subscription.totalAmount, 0);
-  const vendorPaymentsTotal = Math.round(totalRevenue * 0.58);
-  const discrepancyItems = returns.slice(0, 4).map((entry, index) => ({
-    id: `${index + 1}`,
-    transactionId: `TXN-${2850 + index}`,
-    description: `Return reconciliation for ${entry.orderId}`,
-    source: ['Stripe', 'PayPal', 'Bank', 'Gateway'][index % 4],
-    expected: Math.round((entry.refundAmount || 0) * 100) / 100,
-    actual:
-      Math.round(
-        (entry.refundAmount || 0) * (0.96 + deterministicRatio(index + 1, 0, 0.08)) * 100,
-      ) / 100,
-    difference:
-      Math.round((entry.refundAmount || 0) * deterministicRatio(index + 21, -0.05, 0.06) * 100) /
-      100,
-    status: index % 3 === 0 ? 'under_review' : index % 3 === 1 ? 'discrepancy' : 'pending',
-  }));
+  const refundedTotalDecimal = sumExactMoney(
+    returns.filter((r) => r.status === 'refunded').map((r) => r.refundAmount || 0),
+  );
+  const refundedTotal = Number(refundedTotalDecimal);
+  const subscriptionBillingTotal = Number(
+    sumExactMoney(
+      subscriptions
+        .filter((subscription) => subscription.status === 'active')
+        .map((subscription) => subscription.totalAmount),
+    ),
+  );
+  const salesRate = totalRevenue > 0 ? Math.min(1, reconciledAmount / totalRevenue) : 1;
+  const refundRate = totalRefunds > 0 ? Math.min(1, refundedTotal / totalRefunds) : 1;
+
+  const transactions = hasPaymentRecords
+    ? payments.slice(0, 10).map((p) => ({
+        id: p.paymentNumber || p.id,
+        type: 'inflow' as const,
+        source: p.paymentMethod || 'Embedded Payment',
+        amount: p.amount,
+        status: CAPTURED_PAYMENT_STATUSES.has(p.status)
+          ? 'reconciled'
+          : PENDING_PAYMENT_STATUSES.has(p.status)
+            ? 'pending'
+            : 'discrepancy',
+        date: formatRelativeTime(p.createdAt),
+      }))
+    : orders.slice(0, 10).map((order) => ({
+        id: order.id,
+        type: 'inflow' as const,
+        source: 'Order Subledger',
+        amount: order.totalAmount,
+        status: SETTLED_ORDER_STATUSES.has(order.status) ? 'reconciled' : 'pending',
+        date: formatRelativeTime(order.createdAt),
+      }));
+
+  const mismatchCount = discrepancyItems.filter((d) => d.status === 'discrepancy').length;
+  const missingPaymentCount = discrepancyItems.filter((d) => d.status === 'pending').length;
+  const underReviewCount = discrepancyItems.filter((d) => d.status === 'under_review').length;
+  const underReviewAmount = Number(
+    sumExactMoney(
+      discrepancyItems
+        .filter((d) => d.status === 'under_review')
+        .map((d) => Math.abs(d.difference)),
+    ),
+  );
 
   return {
+    dataSource: 'live-ledger',
+    trialBalance: trialBalanceRaw
+      ? {
+          totalDebits: String(trialBalanceRaw.totalDebits ?? '0'),
+          totalCredits: String(trialBalanceRaw.totalCredits ?? '0'),
+          isBalanced: Boolean(trialBalanceRaw.isBalanced),
+        }
+      : null,
     summary: {
-      totalReconciled: Math.round(reconciledAmount),
-      reconciledRate: 0.96,
-      pendingAmount: Math.round(pendingAmount),
-      pendingCount: returns.filter((entry) => entry.status !== 'refunded').length,
-      discrepancyAmount: Math.round(discrepancyAmount),
+      totalReconciled: Math.round(reconciledAmount * 100) / 100,
+      reconciledRate,
+      pendingAmount: Math.round(pendingAmount * 100) / 100,
+      pendingCount: pendingCount + returns.filter((entry) => entry.status !== 'refunded').length,
+      discrepancyAmount: Math.round(discrepancyAmount * 100) / 100,
       discrepancyCount: discrepancyItems.length,
-      netCash: Math.round(totalRevenue - totalRefunds),
+      netCash:
+        Math.round(Number(addDecimal(totalRevenueDecimal, totalRefundsDecimal, true)) * 100) / 100,
       statusDistribution: [
-        { status: 'Reconciled', value: Math.round(reconciledAmount) },
-        { status: 'Pending', value: Math.round(pendingAmount) },
-        { status: 'Discrepancy', value: Math.round(discrepancyAmount) },
-        { status: 'Under Review', value: Math.round(pendingAmount * 0.5) },
+        { status: 'Reconciled', value: Math.round(reconciledAmount * 100) / 100 },
+        { status: 'Pending', value: Math.round(pendingAmount * 100) / 100 },
+        { status: 'Discrepancy', value: Math.round(discrepancyAmount * 100) / 100 },
+        { status: 'Under Review', value: Math.round(underReviewAmount * 100) / 100 },
       ],
     },
     cashFlow,
     reconciliationRate: {
-      overall: 0.94,
+      overall: reconciledRate,
       byCategory: [
         {
           name: 'Sales Revenue',
-          reconciled: Math.round(totalRevenue * 0.99),
-          total: Math.round(totalRevenue),
-          rate: 0.99,
+          reconciled: Math.round(reconciledAmount * 100) / 100,
+          total: Math.round(totalRevenue * 100) / 100,
+          rate: salesRate,
         },
         {
           name: 'Refunds',
-          reconciled: Math.round(totalRefunds * 0.96),
-          total: Math.round(totalRefunds),
-          rate: 0.96,
-        },
-        {
-          name: 'Payment Processing',
-          reconciled: Math.round(totalRevenue * 0.032),
-          total: Math.round(totalRevenue * 0.033),
-          rate: 0.96,
+          reconciled: Math.round(refundedTotal * 100) / 100,
+          total: Math.round(totalRefunds * 100) / 100,
+          rate: refundRate,
         },
         {
           name: 'Subscription Billing',
-          reconciled: Math.round(subscriptionBillingTotal),
-          total: Math.round(subscriptionBillingTotal),
+          reconciled: Math.round(subscriptionBillingTotal * 100) / 100,
+          total: Math.round(subscriptionBillingTotal * 100) / 100,
           rate: 1.0,
-        },
-        {
-          name: 'Vendor Payments',
-          reconciled: Math.round(vendorPaymentsTotal * 0.85),
-          total: vendorPaymentsTotal,
-          rate: 0.85,
         },
       ],
     },
@@ -1376,35 +1533,35 @@ export async function getFinancialReconciliationData(): Promise<FinancialReconci
       byType: [
         {
           type: 'Amount Mismatch',
-          count: discrepancyItems.length,
-          amount: Math.round(discrepancyAmount * 0.48),
+          count: mismatchCount,
+          amount: Number(
+            sumExactMoney(
+              discrepancyItems
+                .filter((d) => d.status === 'discrepancy')
+                .map((d) => Math.abs(d.difference)),
+            ),
+          ),
         },
         {
-          type: 'Missing Transaction',
-          count: returns.filter((entry) => entry.status === 'requested').length,
-          amount: Math.round(discrepancyAmount * 0.22),
+          type: 'Missing Payment',
+          count: missingPaymentCount,
+          amount: Number(
+            sumExactMoney(
+              discrepancyItems
+                .filter((d) => d.status === 'pending')
+                .map((d) => Math.abs(d.difference)),
+            ),
+          ),
         },
         {
-          type: 'Duplicate Entry',
-          count: returns.filter((entry) => entry.status === 'approved').length,
-          amount: Math.round(discrepancyAmount * 0.16),
-        },
-        {
-          type: 'Date Discrepancy',
-          count: returns.filter((entry) => entry.status === 'received').length,
-          amount: Math.round(discrepancyAmount * 0.14),
+          type: 'Unsettled Return',
+          count: underReviewCount,
+          amount: underReviewAmount,
         },
       ],
-      items: discrepancyItems,
+      items: discrepancyItems.slice(0, 10),
     },
-    transactions: orders.slice(0, 10).map((order, i) => ({
-      id: `TXN-${2890 - i}`,
-      type: i % 3 === 0 ? 'outflow' : 'inflow',
-      source: ['Stripe', 'PayPal', 'Bank Transfer', 'Vendor'][i % 4],
-      amount: order.totalAmount,
-      status: i < 8 ? 'reconciled' : 'pending',
-      date: formatRelativeTime(order.createdAt),
-    })),
+    transactions,
   };
 }
 

@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { A2A_SERVICE_REQUIREMENTS } from '../a2a/service-requirements.js';
+import { applyRequired } from '../utils/apply-guard.js';
 
 export const a2aPlatformTools = [
   // ==========================================================================
@@ -25,7 +26,8 @@ export const a2aPlatformTools = [
       parentMessageId: z.string().optional().describe('Parent message ID for threading'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, agentConfig }) => {
+    handler: async ({ commerce, params, agentConfig, allowApply }) => {
+      if (!allowApply) return applyRequired('Send A2A message', params);
       if (!commerce._messagingService) {
         return { success: false, error: 'Messaging service not initialized' };
       }
@@ -66,7 +68,8 @@ export const a2aPlatformTools = [
       priority: z.enum(['low', 'medium', 'high', 'critical']).optional().default('medium'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, agentConfig }) => {
+    handler: async ({ commerce, params, agentConfig, allowApply }) => {
+      if (!allowApply) return applyRequired('Delegate A2A task', params);
       if (!commerce._messagingService) {
         return { success: false, error: 'Messaging service not initialized' };
       }
@@ -85,7 +88,8 @@ export const a2aPlatformTools = [
       result: z.any().optional().describe('Task result (for completed status)'),
     },
     permission: 'write',
-    handler: async ({ commerce, params }) => {
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) return applyRequired('Respond to A2A task', params);
       if (!commerce._messagingService) {
         return { success: false, error: 'Messaging service not initialized' };
       }
@@ -183,7 +187,8 @@ export const a2aPlatformTools = [
         .describe('Array of quote requests'),
     },
     permission: 'write',
-    handler: async ({ commerce, params }) => {
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) return applyRequired('Batch request A2A quotes', params);
       if (!commerce._batchService) {
         return { success: false, error: A2A_SERVICE_REQUIREMENTS.batchService };
       }
@@ -201,7 +206,8 @@ export const a2aPlatformTools = [
       data: z.record(z.string(), z.any()).optional().describe('Custom checkpoint data'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, agentConfig }) => {
+    handler: async ({ commerce, params, agentConfig, allowApply }) => {
+      if (!allowApply) return applyRequired('Save A2A checkpoint', params);
       if (!commerce._checkpointService) {
         return { success: false, error: A2A_SERVICE_REQUIREMENTS.checkpointService };
       }

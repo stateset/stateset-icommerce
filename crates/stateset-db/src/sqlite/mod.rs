@@ -44,6 +44,7 @@ mod integration_field_mappings;
 mod integration_mappings;
 mod inventory;
 mod invoices;
+mod kernel_approvals;
 mod kernel_executor;
 mod kernel_outbox;
 mod ledger_close;
@@ -149,6 +150,7 @@ pub use integration_field_mappings::*;
 pub use integration_mappings::*;
 pub use inventory::*;
 pub use invoices::*;
+pub use kernel_approvals::*;
 pub use kernel_executor::*;
 pub use kernel_outbox::*;
 pub use lots::*;
@@ -551,6 +553,12 @@ impl SqliteDatabase {
     #[must_use]
     pub fn kernel_outbox(&self) -> SqliteKernelOutboxRepository {
         SqliteKernelOutboxRepository::new(self.pool.clone())
+    }
+
+    /// Get the durable kernel approval queue repository.
+    #[must_use]
+    pub fn kernel_approvals(&self) -> SqliteKernelApprovalRepository {
+        SqliteKernelApprovalRepository::new(self.pool.clone())
     }
 
     /// Create an envelope-aware executor governed by the supplied policy revision.

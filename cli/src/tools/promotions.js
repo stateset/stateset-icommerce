@@ -225,7 +225,33 @@ export const promotionTools = [
     description: 'Update an existing promotion. Requires --apply flag.',
     inputSchema: {
       promotionId: z.string().min(1).describe('Promotion ID'),
-      updates: z.record(z.string(), z.any()).describe('Partial promotion fields to update'),
+      updates: z
+        .object({
+          name: z.string().min(1).optional(),
+          description: z.string().optional(),
+          status: z.enum(['draft', 'active', 'paused', 'expired', 'archived']).optional(),
+          trigger: z.enum(['automatic', 'coupon_code', 'both']).optional(),
+          stacking: z.enum(['stackable', 'exclusive', 'stack_with_shipping']).optional(),
+          percentageOff: z
+            .union([
+              nonnegativeDecimalString.refine((s) => /^(?:0+(?:\.\d+)?|0*1(?:\.0+)?)$/.test(s)),
+              z.number().min(0).max(1),
+            ])
+            .optional(),
+          fixedAmountOff: z.union([nonnegativeDecimalString, z.number().nonnegative()]).optional(),
+          maxDiscountAmount: z
+            .union([nonnegativeDecimalString, z.number().nonnegative()])
+            .optional(),
+          startsAt: z.string().optional(),
+          endsAt: z.string().optional(),
+          totalUsageLimit: z.number().int().positive().optional(),
+          perCustomerLimit: z.number().int().positive().optional(),
+          priority: z.number().int().optional(),
+          applicableSkus: z.array(z.string().min(1)).optional(),
+          conditions: z.array(conditionSchema).optional(),
+        })
+        .strict()
+        .describe('Partial promotion fields to update'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
@@ -280,11 +306,11 @@ export const promotionTools = [
         .optional()
         .describe('Percentage discount (0.20 = 20% off)'),
       fixedAmountOff: z
-        .union([nonnegativeDecimalString, z.number()])
+        .union([nonnegativeDecimalString, z.number().nonnegative()])
         .optional()
         .describe('Fixed amount discount in dollars'),
       maxDiscountAmount: z
-        .union([nonnegativeDecimalString, z.number()])
+        .union([nonnegativeDecimalString, z.number().nonnegative()])
         .optional()
         .describe('Maximum discount cap'),
       description: z.string().optional().describe('Public description'),

@@ -540,6 +540,12 @@ impl Quality {
             .parse()
             .map_err(|_| coded(ErrCode::Validation, "Invalid reference UUID"))?;
 
+        let notes = match (input.notes, input.warehouse_id) {
+            (Some(existing), Some(wh)) => Some(format!("{existing}\n[warehouse_id={wh}]")),
+            (None, Some(wh)) => Some(format!("[warehouse_id={wh}]")),
+            (existing, None) => existing,
+        };
+
         let inspection = commerce
             .quality()
             .create_inspection(stateset_core::CreateInspection {
@@ -548,7 +554,7 @@ impl Quality {
                 reference_id,
                 inspector_id: input.assigned_to,
                 scheduled_at: None,
-                notes: input.notes,
+                notes,
                 items: input
                     .items
                     .unwrap_or_default()

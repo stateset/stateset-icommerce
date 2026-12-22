@@ -2618,14 +2618,60 @@ export class ServerStateStore {
       )
       .get(clean);
     if (!row) return null;
+    const statusCode = Number(row.status_code);
     return {
       key: row.idempotency_key,
       requestHash: row.request_hash,
-      statusCode: Number(row.status_code) || 200,
+      statusCode: Number.isFinite(statusCode) ? statusCode : 200,
+      inFlight: statusCode === 0,
       payload: safeJsonParse(row.response_json, null),
       createdAt: row.created_at,
       expiresAt: Number(row.expires_at),
     };
+  }
+
+  /**
+   * Atomically claim an idempotency key with an in-flight sentinel (`status_code = 0`)
+   * so concurrent checkout requests with the same `Idempotency-Key` cannot double-charge.
+   */
+  claimStorefrontIdempotency(key, requestHash, inFlightTtlMs = 120_000) {
+    const clean = String(key || '').trim();
+    if (!clean) return { claimed: true, existing: null };
+    const now = Date.now();
+    this.db.prepare('DELETE FROM storefront_idempotency WHERE expires_at <= ?').run(now);
+    const res = this.db
+      .prepare(
+        `INSERT INTO storefront_idempotency (
+          idempotency_key, request_hash, status_code, response_json, created_at, expires_at
+        ) VALUES (?, ?, 0, 'null', ?, ?)
+        ON CONFLICT(idempotency_key) DO NOTHING`,
+      )
+      .run(
+        clean,
+        String(requestHash),
+        new Date(now).toISOString(),
+        now + Math.max(10_000, Number(inFlightTtlMs) || 120_000),
+      );
+    if (Number(res?.changes || 0) > 0) {
+      return { claimed: true, existing: null };
+    }
+    return { claimed: false, existing: this.getStorefrontIdempotency(clean) };
+  }
+
+  releaseStorefrontIdempotency(key, requestHash = null) {
+    const clean = String(key || '').trim();
+    if (!clean) return;
+    if (requestHash) {
+      this.db
+        .prepare(
+          'DELETE FROM storefront_idempotency WHERE idempotency_key = ? AND status_code = 0 AND request_hash = ?',
+        )
+        .run(clean, String(requestHash));
+    } else {
+      this.db
+        .prepare('DELETE FROM storefront_idempotency WHERE idempotency_key = ? AND status_code = 0')
+        .run(clean);
+    }
   }
 
   saveStorefrontIdempotency(key, requestHash, statusCode, payload, ttlMs = 24 * 60 * 60 * 1000) {
@@ -2637,7 +2683,12 @@ export class ServerStateStore {
         `INSERT INTO storefront_idempotency (
           idempotency_key, request_hash, status_code, response_json, created_at, expires_at
         ) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(idempotency_key) DO NOTHING`,
+        ON CONFLICT(idempotency_key) DO UPDATE SET
+          status_code = excluded.status_code,
+          response_json = excluded.response_json,
+          expires_at = excluded.expires_at
+        WHERE storefront_idempotency.status_code = 0
+          AND storefront_idempotency.request_hash = excluded.request_hash`,
       )
       .run(
         clean,
@@ -3836,6 +3887,28 @@ export class ServerStateStore {
       total += parseDecimalToScaled(String(r.amount || '0'), 'refundAmount');
     }
     return total;
+  }
+
+  /**
+   * Sum previously restocked POS refund item quantities per SKU for an order,
+   * preventing repeated partial refunds from over-restocking inventory.
+   */
+  sumRestockedPosRefundQtyBySku(orderId) {
+    const rows = this.db
+      .prepare('SELECT items_json FROM pos_refunds WHERE order_id = ? AND restocked = 1')
+      .all(String(orderId || '').trim());
+    const bySku = new Map();
+    for (const r of rows) {
+      const items = safeJsonParse(r.items_json, []);
+      if (!Array.isArray(items)) continue;
+      for (const it of items) {
+        const sku = String(it?.sku || '').trim();
+        const qty = Number.parseInt(String(it?.quantity || 0), 10) || 0;
+        if (!sku || qty <= 0) continue;
+        bySku.set(sku, (bySku.get(sku) || 0) + qty);
+      }
+    }
+    return bySku;
   }
 
   // --------------------------------------------------------------------------

@@ -118,10 +118,14 @@ export async function DELETE(request: NextRequest) {
   try {
     const body = await request.json();
     const { cartId, itemId } = body;
-    if (!cartId || !itemId) {
+    if (typeof cartId !== 'string' || !cartId || typeof itemId !== 'string' || !itemId) {
       return NextResponse.json({ error: 'Cart ID and Item ID required' }, { status: 400 });
     }
     const commerce = getCommerce();
+    const existingItems = await commerce.carts.getItems(cartId);
+    if (!existingItems.some((item: { id: string }) => item.id === itemId)) {
+      return NextResponse.json({ error: 'Item not found in cart' }, { status: 404 });
+    }
     await commerce.carts.removeItem(itemId);
     const cart = await getCartWithItems(commerce, cartId);
     return NextResponse.json({ cart });
@@ -137,13 +141,26 @@ export async function PATCH(request: NextRequest) {
   try {
     const body = await request.json();
     const { cartId, itemId, quantity } = body;
-    if (!cartId || !itemId || quantity === undefined) {
+    if (
+      typeof cartId !== 'string' ||
+      !cartId ||
+      typeof itemId !== 'string' ||
+      !itemId ||
+      quantity === undefined
+    ) {
       return NextResponse.json(
         { error: 'Cart ID, Item ID, and quantity required' },
         { status: 400 },
       );
     }
+    if (!Number.isSafeInteger(quantity) || quantity < 1) {
+      return NextResponse.json({ error: 'Quantity must be a positive integer' }, { status: 400 });
+    }
     const commerce = getCommerce();
+    const existingItems = await commerce.carts.getItems(cartId);
+    if (!existingItems.some((item: { id: string }) => item.id === itemId)) {
+      return NextResponse.json({ error: 'Item not found in cart' }, { status: 404 });
+    }
     await commerce.carts.updateItem(itemId, { quantity });
     const cart = await getCartWithItems(commerce, cartId);
     return NextResponse.json({ cart });

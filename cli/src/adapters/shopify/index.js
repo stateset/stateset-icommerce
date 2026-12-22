@@ -8,6 +8,7 @@
  * - CSV export parsing
  */
 
+import crypto from 'node:crypto';
 import { BasePlatformAdapter } from '../base-adapter.js';
 import { ShopifyClient } from './client.js';
 import {
@@ -84,6 +85,36 @@ export class ShopifyAdapter extends BasePlatformAdapter {
     } else {
       throw new Error(`Unsupported format: ${format}`);
     }
+  }
+
+  /**
+   * Verify a Shopify webhook signature (`X-Shopify-Hmac-Sha256`, base64 HMAC-SHA256).
+   *
+   * @param {string|Buffer} rawBody
+   * @param {string} signatureHeader
+   * @param {string} secret
+   * @returns {{ valid: boolean, error?: string }}
+   */
+  verifyWebhookSignature(rawBody, signatureHeader, secret) {
+    if (!rawBody || (typeof rawBody !== 'string' && !Buffer.isBuffer(rawBody))) {
+      return { valid: false, error: 'Missing or invalid request body' };
+    }
+    if (!signatureHeader || typeof signatureHeader !== 'string') {
+      return { valid: false, error: 'Missing X-Shopify-Hmac-Sha256 header' };
+    }
+    if (!secret || typeof secret !== 'string') {
+      return { valid: false, error: 'Missing Shopify webhook secret' };
+    }
+    const expected = crypto
+      .createHmac('sha256', secret)
+      .update(rawBody, typeof rawBody === 'string' ? 'utf-8' : undefined)
+      .digest('base64');
+    const sigBuf = Buffer.from(signatureHeader.trim(), 'utf-8');
+    const expBuf = Buffer.from(expected, 'utf-8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return { valid: false, error: 'Signature mismatch' };
+    }
+    return { valid: true };
   }
 
   /**

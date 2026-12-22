@@ -54,8 +54,8 @@ impl TryFrom<stateset_core::SubscriptionPlan> for SubscriptionPlan {
             code: p.code,
             name: p.name,
             description: p.description,
-            billing_interval: format!("{:?}", p.billing_interval).to_lowercase(),
-            billing_interval_count: 1, // Default to 1 since core doesn't have this field
+            billing_interval: p.billing_interval.to_string(),
+            billing_interval_count: p.custom_interval_days.unwrap_or(1),
             price: to_f64_result(p.price, "subscription plan price")?,
             price_exact,
             currency: p.currency.to_string(),
@@ -63,7 +63,7 @@ impl TryFrom<stateset_core::SubscriptionPlan> for SubscriptionPlan {
                 .unwrap_or(0.0),
             setup_fee_exact,
             trial_days: p.trial_days,
-            status: format!("{:?}", p.status).to_lowercase(),
+            status: p.status.to_string(),
             created_at: p.created_at.to_rfc3339(),
             updated_at: p.updated_at.to_rfc3339(),
         })
@@ -116,7 +116,7 @@ impl TryFrom<stateset_core::Subscription> for Subscription {
             subscription_number: s.subscription_number,
             customer_id: s.customer_id.to_string(),
             plan_id: s.plan_id.to_string(),
-            status: format!("{:?}", s.status).to_lowercase(),
+            status: s.status.to_string(),
             current_period_start: s.current_period_start.to_rfc3339(),
             current_period_end: s.current_period_end.to_rfc3339(),
             trial_ends_at: s.trial_ends_at.map(|d| d.to_rfc3339()),
@@ -172,7 +172,7 @@ impl TryFrom<stateset_core::BillingCycle> for BillingCycle {
             id: c.id.to_string(),
             cycle_number: c.cycle_number,
             subscription_id: c.subscription_id.to_string(),
-            status: format!("{:?}", c.status).to_lowercase(),
+            status: c.status.to_string(),
             period_start: c.period_start.to_rfc3339(),
             period_end: c.period_end.to_rfc3339(),
             total: to_f64_result(c.total, "billing cycle total")?,
@@ -207,7 +207,7 @@ impl From<stateset_core::SubscriptionEvent> for SubscriptionEvent {
         Self {
             id: e.id.to_string(),
             subscription_id: e.subscription_id.to_string(),
-            event_type: format!("{:?}", e.event_type).to_lowercase(),
+            event_type: e.event_type.to_string(),
             description: e.description,
             created_at: e.created_at.to_rfc3339(),
         }
@@ -225,14 +225,9 @@ pub struct Subscriptions {
 }
 
 fn parse_billing_interval(s: &str) -> PyResult<stateset_core::BillingInterval> {
-    match s.to_lowercase().as_str() {
-        "weekly" => Ok(stateset_core::BillingInterval::Weekly),
-        "biweekly" => Ok(stateset_core::BillingInterval::Biweekly),
-        "monthly" => Ok(stateset_core::BillingInterval::Monthly),
-        "quarterly" => Ok(stateset_core::BillingInterval::Quarterly),
-        "annual" | "yearly" => Ok(stateset_core::BillingInterval::Annual),
-        _ => Err(PyValueError::new_err(format!("Invalid billing interval: {}", s))),
-    }
+    s.trim()
+        .parse::<stateset_core::BillingInterval>()
+        .map_err(|_| PyValueError::new_err(format!("Invalid billing interval: {}", s)))
 }
 
 #[pymethods]
@@ -266,6 +261,22 @@ impl Subscriptions {
             .transpose()?
             .unwrap_or(stateset_core::BillingInterval::Monthly);
 
+        if let Some(count) = billing_interval_count {
+            if count <= 0 {
+                return Err(PyValueError::new_err("billing_interval_count must be positive"));
+            }
+            if interval != stateset_core::BillingInterval::Custom && count != 1 {
+                return Err(PyValueError::new_err(
+                    "billing_interval_count > 1 is only supported when billing_interval='custom'",
+                ));
+            }
+        }
+        let custom_interval_days = if interval == stateset_core::BillingInterval::Custom {
+            billing_interval_count
+        } else {
+            None
+        };
+
         let plan = commerce
             .subscriptions()
             .create_plan(stateset_core::CreateSubscriptionPlan {
@@ -273,7 +284,7 @@ impl Subscriptions {
                 name,
                 description,
                 billing_interval: interval,
-                custom_interval_days: billing_interval_count,
+                custom_interval_days,
                 price: decimal_from_f64(price, "price")?,
                 currency: Some(
                     parse_optional_currency(currency.as_deref(), "currency")?

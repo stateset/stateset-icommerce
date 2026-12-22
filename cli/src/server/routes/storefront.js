@@ -40,6 +40,14 @@ import {
 import { buildPwaManifest, renderPwaIconSvg } from '../pos-shifts.js';
 import { renderQrSvg } from '../qr.js';
 
+function safeDecodeParam(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export async function handleStorefrontRoutes(req, res, pathname, method, url, ctx) {
   const {
     store,
@@ -235,7 +243,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
       return true;
     }
-    const sku = decodeURIComponent(productPageMatch[1]).trim();
+    const decodedSku = safeDecodeParam(productPageMatch[1]);
+    if (decodedSku === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in SKU parameter.' });
+      return true;
+    }
+    const sku = decodedSku.trim();
     const products = await listPublicStorefrontProducts();
     const found = products.find((p) => p.sku === sku) || null;
     if (!found) {
@@ -405,7 +418,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 503, { error: 'Commerce carts unavailable.' });
       return true;
     }
-    const cartId = decodeURIComponent(cartRecoverMatch[1]).trim();
+    const decodedCartId = safeDecodeParam(cartRecoverMatch[1]);
+    if (decodedCartId === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in cart ID.' });
+      return true;
+    }
+    const cartId = decodedCartId.trim();
     const cart =
       typeof commerce.carts.get === 'function'
         ? await commerce.carts.get(cartId).catch(() => null)
@@ -598,7 +616,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
       return true;
     }
-    const slug = decodeURIComponent(payLinkRedirectMatch[1]).trim().toLowerCase();
+    const decodedSlug = safeDecodeParam(payLinkRedirectMatch[1]);
+    if (decodedSlug === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in payment link slug.' });
+      return true;
+    }
+    const slug = decodedSlug.trim().toLowerCase();
     const link = store.getPaymentLinkBySlug(slug);
     const expired = link?.expiresAt ? Date.parse(link.expiresAt) <= Date.now() : false;
     const exhausted =
@@ -625,7 +648,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
       return true;
     }
-    const slug = decodeURIComponent(payLinkApiMatch[1]).trim().toLowerCase();
+    const decodedSlug = safeDecodeParam(payLinkApiMatch[1]);
+    if (decodedSlug === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in payment link slug.' });
+      return true;
+    }
+    const slug = decodedSlug.trim().toLowerCase();
     const link = store.getPaymentLinkBySlug(slug);
     const expired = link?.expiresAt ? Date.parse(link.expiresAt) <= Date.now() : false;
     const exhausted =
@@ -670,7 +698,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 404, { error: 'Public storefront is disabled on this server.' });
       return true;
     }
-    const sku = decodeURIComponent(storefrontReviewsMatch[1]).trim();
+    const decodedSku = safeDecodeParam(storefrontReviewsMatch[1]);
+    if (decodedSku === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in SKU parameter.' });
+      return true;
+    }
+    const sku = decodedSku.trim();
     const products = await listPublicStorefrontProducts();
     const found = products.find((p) => p.sku === sku) || null;
     if (!found) {
@@ -722,7 +755,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 503, { error: 'Commerce reviews unavailable.' });
       return true;
     }
-    const sku = decodeURIComponent(storefrontReviewsMatch[1]).trim();
+    const decodedSku = safeDecodeParam(storefrontReviewsMatch[1]);
+    if (decodedSku === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in SKU parameter.' });
+      return true;
+    }
+    const sku = decodedSku.trim();
     const products = await listPublicStorefrontProducts();
     const found = products.find((p) => p.sku === sku) || null;
     if (!found) {
@@ -1124,21 +1162,59 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
           .digest('hex')
       : null;
 
+    const usedPayLink =
+      typeof body.paymentLinkSlug === 'string' ? body.paymentLinkSlug.trim().toLowerCase() : '';
+    if (usedPayLink) {
+      const link = store.getPaymentLinkBySlug(usedPayLink);
+      if (!link) {
+        sendJson(res, 404, { error: `Payment link not found: ${usedPayLink}` });
+        return true;
+      }
+      const linkExpired = link.expiresAt ? Date.parse(link.expiresAt) <= Date.now() : false;
+      const linkExhausted = link.maxUses !== null && link.usesCount >= link.maxUses;
+      if (!link.active || linkExpired || linkExhausted) {
+        sendJson(res, 410, {
+          error: !link.active
+            ? 'This payment link is inactive.'
+            : linkExpired
+              ? 'This payment link has expired.'
+              : 'This payment link has reached its maximum number of uses.',
+        });
+        return true;
+      }
+    }
+
+    let idempotencyClaimed = false;
+    let idempotencySaved = false;
     if (idempotencyKey) {
-      const prior = store.getStorefrontIdempotency(idempotencyKey);
-      if (prior) {
-        if (prior.requestHash !== requestHash) {
+      const claim = store.claimStorefrontIdempotency(idempotencyKey, requestHash);
+      if (!claim.claimed && claim.existing) {
+        if (claim.existing.requestHash !== requestHash) {
           sendJson(res, 409, {
             error: 'Idempotency-Key was already used with a different checkout payload.',
           });
           return true;
         }
-        sendJson(res, prior.statusCode, prior.payload, {
+        if (claim.existing.inFlight) {
+          sendJson(res, 409, {
+            error: 'A checkout request with this Idempotency-Key is already in progress.',
+          });
+          return true;
+        }
+        sendJson(res, claim.existing.statusCode, claim.existing.payload, {
           'X-Idempotent-Replay': 'true',
         });
         return true;
       }
+      idempotencyClaimed = claim.claimed;
     }
+
+    const releaseClaimIfUnsaved = () => {
+      if (idempotencyClaimed && !idempotencySaved && idempotencyKey) {
+        store.releaseStorefrontIdempotency(idempotencyKey, requestHash);
+        idempotencyClaimed = false;
+      }
+    };
 
     try {
       const resolved = await resolveStorefrontQuote({
@@ -1152,21 +1228,31 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         inPerson: fulfillmentMethod === 'pickup',
       });
       if (resolved.outOfStock.length > 0) {
+        releaseClaimIfUnsaved();
         sendJson(res, 409, {
           error: 'Insufficient inventory for one or more requested items.',
           outOfStock: resolved.outOfStock,
         });
         return true;
       }
+      const dueScaled = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
       if (selectedPaymentMethod === 'cod' && sf.codMaxAmount) {
-        const dueCheck = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
         const capCheck = parseDecimalToScaled(sf.codMaxAmount, 'codMaxAmount');
-        if (dueCheck > capCheck) {
+        if (dueScaled > capCheck) {
+          releaseClaimIfUnsaved();
           sendJson(res, 400, {
             error: `Cash on Delivery is capped at ${resolved.quote.currency} ${sf.codMaxAmount}.`,
           });
           return true;
         }
+      }
+      if (selectedPaymentMethod === 'stripe_checkout' && dueScaled > 0n && !stripeSecretKey) {
+        releaseClaimIfUnsaved();
+        sendJson(res, 503, {
+          error:
+            'Stripe Checkout is enabled on this storefront, but STATESET_STRIPE_SECRET_KEY is not configured.',
+        });
+        return true;
       }
 
       let customer = null;
@@ -1200,17 +1286,40 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         quantity: it.quantity,
         unitPrice: it.unitPrice,
       }));
+      const resolvedShippingMethodName =
+        resolved.quote.shippingMethod?.name ||
+        (typeof shippingMethod === 'string' && shippingMethod.trim()
+          ? shippingMethod.trim()
+          : undefined);
+      const structuredShippingAddress =
+        body.shippingAddress &&
+        typeof body.shippingAddress === 'object' &&
+        typeof body.shippingAddress.line1 === 'string' &&
+        typeof body.shippingAddress.city === 'string' &&
+        typeof body.shippingAddress.postalCode === 'string' &&
+        typeof body.shippingAddress.country === 'string'
+          ? body.shippingAddress
+          : undefined;
+      const orderNotes = shippingAddress ? `Shipping address: ${shippingAddress}` : undefined;
       const order =
         typeof commerce.orders.createExact === 'function'
           ? await commerce.orders.createExact({
               customerId: customer.id,
               items: orderItems,
               currency: resolved.quote.currency,
+              stockPolicy: 'reject_if_insufficient',
+              ...(resolvedShippingMethodName ? { shippingMethod: resolvedShippingMethodName } : {}),
+              ...(structuredShippingAddress ? { shippingAddress: structuredShippingAddress } : {}),
+              ...(orderNotes ? { notes: orderNotes } : {}),
             })
           : await commerce.orders.create({
               customerId: customer.id,
               items: orderItems.map((it) => ({ ...it, unitPrice: Number(it.unitPrice) })),
               currency: resolved.quote.currency,
+              stockPolicy: 'reject_if_insufficient',
+              ...(resolvedShippingMethodName ? { shippingMethod: resolvedShippingMethodName } : {}),
+              ...(structuredShippingAddress ? { shippingAddress: structuredShippingAddress } : {}),
+              ...(orderNotes ? { notes: orderNotes } : {}),
             });
 
       const orderRef = order.orderNumber || order.id;
@@ -1244,34 +1353,39 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         sessionId: null,
       };
       const origin = getOrigin(req);
-      const dueScaled = parseDecimalToScaled(resolved.quote.amountDue, 'amountDue');
       if (selectedPaymentMethod === 'stripe_checkout' && dueScaled > 0n) {
-        if (!stripeSecretKey) {
-          sendJson(res, 503, {
-            error:
-              'Stripe Checkout is enabled on this storefront, but STATESET_STRIPE_SECRET_KEY is not configured.',
+        try {
+          const session = await createStripeCheckoutSession({
+            secretKey: stripeSecretKey,
+            order: { id: order.id, orderNumber: orderRef },
+            quote: resolved.quote,
+            customerEmail: email,
+            successUrl: `${origin}/shop?order=${encodeURIComponent(orderRef)}&paid=1`,
+            cancelUrl: `${origin}/shop?order=${encodeURIComponent(orderRef)}&cancelled=1`,
+            storeName: sf.storeName || meta.serverName,
+            idempotencyKey: idempotencyKey || order.id,
+            apiBaseUrl: stripeApiBaseUrl,
+            fetchImpl: stripeFetch || fetch,
           });
-          return true;
+          payment = {
+            provider: session.provider,
+            amountDue: resolved.quote.amountDue,
+            currency: session.currency,
+            checkoutUrl: session.checkoutUrl,
+            sessionId: session.sessionId,
+          };
+        } catch (stripeErr) {
+          // Best-effort compensation so a Stripe session error never leaves an unpaid order or drained gift card.
+          if (giftCardRedemption && typeof commerce.giftCards?.refund === 'function') {
+            await commerce.giftCards
+              .refund(resolved.giftCard.id, giftCardRedemption.amountApplied, order.id)
+              .catch(() => undefined);
+          }
+          if (typeof commerce.orders?.cancel === 'function') {
+            await commerce.orders.cancel(order.id).catch(() => undefined);
+          }
+          throw stripeErr;
         }
-        const session = await createStripeCheckoutSession({
-          secretKey: stripeSecretKey,
-          order: { id: order.id, orderNumber: orderRef },
-          quote: resolved.quote,
-          customerEmail: email,
-          successUrl: `${origin}/shop?order=${encodeURIComponent(orderRef)}&paid=1`,
-          cancelUrl: `${origin}/shop?order=${encodeURIComponent(orderRef)}&cancelled=1`,
-          storeName: sf.storeName || meta.serverName,
-          idempotencyKey: idempotencyKey || order.id,
-          apiBaseUrl: stripeApiBaseUrl,
-          fetchImpl: stripeFetch || fetch,
-        });
-        payment = {
-          provider: session.provider,
-          amountDue: resolved.quote.amountDue,
-          currency: session.currency,
-          checkoutUrl: session.checkoutUrl,
-          sessionId: session.sessionId,
-        };
       } else if (dueScaled > 0n && selectedPaymentMethod !== 'invoice') {
         payment = buildZeroSaasPaymentInstruction({
           paymentMethod: selectedPaymentMethod,
@@ -1284,8 +1398,29 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         });
       }
 
+      // Record promotion/coupon usage so maxUses limits are enforced across checkouts.
+      if (
+        resolved.promotion?.id &&
+        parseDecimalToScaled(resolved.quote.discountAmount || '0', 'discount') > 0n &&
+        typeof commerce.promotions?.recordUsage === 'function'
+      ) {
+        await commerce.promotions
+          .recordUsage(
+            resolved.promotion.id,
+            resolved.coupon?.id || null,
+            customer.id,
+            order.id,
+            null,
+            resolved.quote.discountAmount,
+            resolved.quote.currency,
+          )
+          .catch(() => undefined);
+      }
+
       let loyaltyAward = null;
-      if (typeof commerce.loyalty?.listPrograms === 'function') {
+      const deferLoyaltyUntilPayment =
+        selectedPaymentMethod === 'stripe_checkout' && dueScaled > 0n;
+      if (!deferLoyaltyUntilPayment && typeof commerce.loyalty?.listPrograms === 'function') {
         try {
           const programs = await safeCommerceList(() => commerce.loyalty.listPrograms());
           const activeProg = programs.find(
@@ -1405,6 +1540,7 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
         order_number: order.orderNumber || null,
         source: 'storefront',
         customer_email: email,
+        items: resolved.quote.items.map((it) => ({ sku: it.sku, quantity: it.quantity })),
         total: resolved.quote.total,
         amount_due: resolved.quote.amountDue,
         gift_card_applied: resolved.quote.giftCardApplied,
@@ -1472,18 +1608,22 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
 
       if (idempotencyKey && requestHash) {
         store.saveStorefrontIdempotency(idempotencyKey, requestHash, 201, responsePayload);
+        idempotencySaved = true;
       }
 
-      const usedPayLink =
-        typeof body.paymentLinkSlug === 'string' ? body.paymentLinkSlug.trim().toLowerCase() : '';
       if (usedPayLink) {
         store.recordPaymentLinkUse(usedPayLink);
       }
 
       sendJson(res, 201, responsePayload);
     } catch (err) {
-      sendJson(res, err.statusCode || 400, {
-        error: err instanceof Error ? err.message : String(err),
+      releaseClaimIfUnsaved();
+      const message = err instanceof Error ? err.message : String(err);
+      const status =
+        err?.statusCode ||
+        (/insufficient.*(stock|inventory)|out of stock/i.test(message) ? 409 : 400);
+      sendJson(res, status, {
+        error: message,
       });
     }
     return true;
@@ -1502,7 +1642,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 503, { error: 'Commerce store unavailable.' });
       return true;
     }
-    const ref = decodeURIComponent(storefrontReturnMatch[1]).trim();
+    const decodedRef = safeDecodeParam(storefrontReturnMatch[1]);
+    if (decodedRef === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in order reference.' });
+      return true;
+    }
+    const ref = decodedRef.trim();
     const body = await readJsonBody(req);
     const emailParam = String(body.email || '')
       .trim()
@@ -1647,7 +1792,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 503, { error: 'Commerce store unavailable.' });
       return true;
     }
-    const ref = decodeURIComponent(storefrontReceiptMatch[1]).trim();
+    const decodedRef = safeDecodeParam(storefrontReceiptMatch[1]);
+    if (decodedRef === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in order reference.' });
+      return true;
+    }
+    const ref = decodedRef.trim();
     const emailParam = String(url.searchParams.get('email') || '')
       .trim()
       .toLowerCase();
@@ -1791,7 +1941,12 @@ export async function handleStorefrontRoutes(req, res, pathname, method, url, ct
       sendJson(res, 503, { error: 'Commerce store unavailable.' });
       return true;
     }
-    const ref = decodeURIComponent(storefrontOrderMatch[1]).trim();
+    const decodedRef = safeDecodeParam(storefrontOrderMatch[1]);
+    if (decodedRef === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in order reference.' });
+      return true;
+    }
+    const ref = decodedRef.trim();
     const emailParam = String(url.searchParams.get('email') || '')
       .trim()
       .toLowerCase();

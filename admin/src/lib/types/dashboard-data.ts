@@ -672,6 +672,12 @@ export interface ReconciliationTransaction {
 }
 
 export interface FinancialReconciliationData {
+  dataSource?: 'live-ledger' | 'simulated';
+  trialBalance?: {
+    totalDebits: string;
+    totalCredits: string;
+    isBalanced: boolean;
+  } | null;
   summary: ReconciliationSummary;
   cashFlow?: CashFlowEntry[];
   reconciliationRate?: {

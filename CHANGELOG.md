@@ -6,8 +6,20 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-22
+
+[Release notes](docs/releases/2.8.0.md)
+
 ### Security
 
+- **Asymmetric Ed25519 + CNSA 2.0 ML-DSA-87 WASM Connector Signing & KRL**
+  (`cli/src/connectors/publisher-keys.js`, `cli/test/unit/wasm-connector-asymmetric-pqc.test.js`):
+  verifies WASM connector manifests with Ed25519 and FIPS 204 `ML-DSA-87`
+  publisher keys and enforces Key Revocation Lists fail-closed.
+- **Production MCP HTTP Hardening** (`cli/src/mcp/http-production.js`,
+  `cli/test/unit/mcp-http-production.test.js`): adds strict host/origin
+  validation, per-client rate limiting, payload caps, and security headers for
+  hosted Streamable HTTP MCP deployments.
 - **Bundled SQLite 3.54.1** (`Cargo.toml`, `Cargo.lock`, `bindings/php/Cargo.lock`):
   `rusqlite` 0.32 to 0.43 and `libsqlite3-sys` 0.30 to 0.40 fix
   `CVE-2026-119375` (RUSTSEC-2026-0459). The bundled SQLite 3.46.0 could return
@@ -31,7 +43,7 @@ This project follows Keep a Changelog and Semantic Versioning.
   listing) were in the catalog that `createNativeToolkit` and the framework
   adapters serve to a model, and the listing tool was offered without
   `allowApply`. The generator now leaves out the whole module, so a new audit
-  method stays an operator API. The catalog has 1,242 tools, down from 1,251.
+  method stays an operator API.
 - **No yanked `serde`** (`bindings/php/Cargo.lock`, `bindings/ruby/Cargo.lock`,
   `crates/stateset-crypto/fuzz/Cargo.lock`): the three standalone lockfiles
   held `serde` 1.0.229, which was yanked. They now hold 1.0.228, as the
@@ -39,6 +51,67 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- **Unified Durable Transactional Outbox (`Commerce::outbox()`) & HTTP Control Plane**
+  (`crates/stateset-db/src/kernel_outbox.rs`,
+  `crates/stateset-db/src/{sqlite,postgres}/kernel_outbox.rs`,
+  `crates/stateset-embedded/src/commerce/outbox.rs`,
+  `crates/stateset-http/src/routes/{kernel,health}.rs`): backend-neutral durable
+  outbox consumer with atomic leases, bounded exponential backoff
+  (`deliver_batch_with_backoff`), dead-letter inspection/redrive endpoints
+  (`GET /api/v1/kernel/outbox/health`, `GET /api/v1/kernel/outbox/dead-letters`,
+  `POST /api/v1/kernel/outbox/dead-letters/{id}/redrive`), and live
+  `stateset_kernel_outbox_*` Prometheus gauges on `/metrics`.
+- **Persistent Multi-Agent Approval Queue, Escalation Notifier & Admin Control Panel**
+  (`crates/stateset-core/src/kernel.rs`,
+  `crates/stateset-migrations/migrations/127_kernel_approvals.sql`,
+  `crates/stateset-db/src/postgres/migrations/139_kernel_approvals.sql`,
+  `crates/stateset-db/src/{sqlite,postgres}/kernel_approvals.rs`,
+  `crates/stateset-embedded/src/commerce/approvals.rs`,
+  `crates/stateset-http/src/routes/kernel.rs`,
+  `cli/src/kernel-host/approval-notifier.js`,
+  `admin/src/components/governance/approval-outbox-panel.tsx`): persistent
+  human-in-the-loop approval queue emitting `kernel.approval.*` outbox facts,
+  non-self-approval enforcement, `ApprovalEvidence` minting, SSRF-checked
+  Slack/Teams/HMAC-SHA256 escalation webhooks, and a preview-first Admin UI
+  approval queue and dead-letter redrive panel.
+- **Live Host-Effect Kernel Adapters (Shippo, Avalara, TaxJar)**
+  (`cli/src/kernel-host/live-adapters.js`, `cli/src/kernel-host/provider-handler.js`,
+  `cli/test/unit/kernel-live-adapters.test.js`): production HTTPS adapters with
+  Ed25519-signed provider receipts and atomic uncertain-dispatch reconciliation.
+- **Multi-Tenant Single-Flight & Pool Stress Hardening**
+  (`crates/stateset-http/src/state.rs`,
+  `crates/stateset-http/tests/multitenant_pool_stress.rs`,
+  `crates/stateset-db/tests/postgres_multitenant_outbox_approvals.rs`,
+  `scripts/ci/run_postgres_parity_matrix.sh`): lock-free `AtomicU64` LRU ticks
+  on a shared read-lock fast path, per-tenant single-flight cold-start guards,
+  off-runtime blocking tenant initialization, and multi-tenant isolation/LRU/idempotency
+  storm stress tests wired into the Postgres parity matrix.
+- **Admin Live SSE Proxy & Real Exact-Decimal Ledger Reconciliation**
+  (`admin/src/app/api/events/stream/route.ts`,
+  `admin/src/components/operations/audit-log-client.tsx`,
+  `admin/src/app/actions/commerce.ts`,
+  `admin/src/components/finance/financial-reconciliation.tsx`): authenticated
+  SSE proxy for live Operations audit streaming and exact-decimal reconciliation
+  across orders, captured payments, returns, subscriptions, and GL trial balance.
+- **Complete Exact-Decimal Parity Across Node, Python & Framework Toolkits**
+  (`bindings/node/src/domains/`, `bindings/node/native-toolkit.mjs`,
+  `bindings/node/test/exact-money-parity.js`,
+  `bindings/python/src/`, `bindings/python/python/stateset_embedded/agent_toolkit.py`,
+  `bindings/python/tests/test_exact_money.py`): exact base-10 decimal inputs
+  across all remaining Node and Python domains, fail-closed `validateExactDecimalFields`
+  in Node toolkits, `parse_decimal_any` (`Decimal | str | int | finite float`)
+  and `DecimalLike` stubs in Python, and end-to-end exact-money parity tests.
+- **`chrono` → `jiff` Timestamp Foundation**
+  (`crates/stateset-primitives/src/timestamp.rs`,
+  `docs/src/migration/chrono-to-jiff.md`): `jiff v0.2.35`-backed `Timestamp` and
+  `CalendarDate` primitives with SQLite/PostgreSQL codec round-trip helpers and
+  a phased migration guide.
+- **`create-stateset-app` v2 Production Kit**
+  (`packages/create-stateset-app/templates/{b2b-wholesale,subscriptions}/`,
+  `packages/create-stateset-app/src/{deploy-kit.js,backup-sqlite.js}`,
+  `packages/create-stateset-app/test/production-kit-v2.test.js`): adds B2B
+  wholesale and subscriptions starter templates, production deploy kits, and
+  hot SQLite backup scripts.
 - **A gate for list filters the engine ignores**
   (`crates/stateset-db/tests/filter_fields_applied_gate.rs`): every backend
   function that takes a core `*Filter` must read each of its fields, and each

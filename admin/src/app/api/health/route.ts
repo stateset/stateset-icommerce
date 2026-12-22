@@ -35,6 +35,7 @@ async function checkRedis(): Promise<DependencyStatus> {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(['PING']),
+      redirect: 'error',
       signal: AbortSignal.timeout(3000),
     });
 
@@ -61,6 +62,7 @@ async function checkStateSetAPI(): Promise<DependencyStatus> {
   try {
     const response = await fetch(`${apiUrl}/health`, {
       method: 'GET',
+      redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
 

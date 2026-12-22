@@ -15,7 +15,7 @@ inventory this builds on is [Binding API Inventory](binding-api-inventory.md).
 - **Domains** are the `Commerce` accessors that return a handle (`commerce.orders()`,
   `commerce.promotions()`, ...) plus the root `commerce` methods. Each domain's engine methods are
   the `pub fn` methods with a `self` receiver on the returned type. The engine exposes
-  70 domains and 1277 methods.
+  72 domains and 1295 methods.
 - **Traced bindings** (Node, Python, Go): an engine method is *exposed* only when an exported
   binding method (or a helper it calls) actually calls it — `commerce.promotions().get_by_code(`.
   Names do not matter, so renames (`GetLevel` → `get_stock`) are credited correctly. A class
@@ -41,16 +41,16 @@ described as supported for production. A binding moves up a tier by being added 
 
 | Binding | Tier | Evidence | Gated | Exposed | Coverage | Parity vs Node |
 | --- | --- | --- | --- | --- | --- | --- |
-| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1252/1269 | 98.7% | reference |
-| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1255/1269 | 98.9% | 100% |
-| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1255/1269 | 98.9% | 100% |
-| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1269 | 4.6% | 4.5% |
-| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1269 | 6.9% | 6.8% |
-| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1269 | 5.7% | 5.5% |
-| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1269 | 14.7% | 14.7% |
-| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1269 | 0% | 0% |
-| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1269 | 4.9% | 4.7% |
-| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1269 | 0% | 0% |
+| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1252/1287 | 97.3% | reference |
+| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1255/1287 | 97.5% | 100% |
+| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1255/1287 | 97.5% | 100% |
+| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1287 | 4.6% | 4.5% |
+| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1287 | 6.8% | 6.8% |
+| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1287 | 5.6% | 5.5% |
+| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1287 | 14.5% | 14.7% |
+| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1287 | 0% | 0% |
+| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1287 | 4.8% | 4.7% |
+| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1287 | 0% | 0% |
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
 methods the binding also exposes.
@@ -59,9 +59,9 @@ methods the binding also exposes.
 
 | Binding | Host methods | Name-matched | Coverage | Unmatched host methods |
 | --- | --- | --- | --- | --- |
-| .NET | 245 | 220/1269 | 17.3% | 7 |
-| Swift | 71 | 71/1269 | 5.6% | 0 |
-| WASM | 148 | 134/1269 | 10.6% | 14 |
+| .NET | 245 | 220/1287 | 17.1% | 7 |
+| Swift | 71 | 71/1287 | 5.5% | 0 |
+| WASM | 148 | 134/1287 | 10.4% | 14 |
 
 ## Per-domain matrix
 
@@ -75,6 +75,7 @@ Cells are exposed / applicable engine methods.
 | `activity_logs` | 5 | 0 | 5/5 | 5/5 | 5/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
 | `agent` | 6 | 4 | 2/2 | 2/2 | 2/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 |
 | `analytics` | 14 | 0 | 14/14 | 14/14 | 14/14 | 3/14 | 1/14 | 3/14 | 1/14 | 0/14 | 3/14 | 0/14 |
+| `approvals` | 8 | 0 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `backorder` | 21 | 0 | 21/21 | 21/21 | 21/21 | 2/21 | 4/21 | 2/21 | 5/21 | 0/21 | 2/21 | 0/21 |
 | `bom` | 13 | 0 | 13/13 | 13/13 | 13/13 | 0/13 | 0/13 | 0/13 | 9/13 | 0/13 | 0/13 | 0/13 |
 | `carts` | 33 | 0 | 33/33 | 33/33 | 33/33 | 3/33 | 4/33 | 3/33 | 5/33 | 0/33 | 3/33 | 0/33 |
@@ -102,6 +103,7 @@ Cells are exposed / applicable engine methods.
 | `loyalty` | 14 | 0 | 14/14 | 14/14 | 14/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 |
 | `maintenance` | 10 | 0 | 10/10 | 10/10 | 10/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
 | `orders` | 19 | 0 | 19/19 | 19/19 | 19/19 | 4/19 | 8/19 | 6/19 | 8/19 | 0/19 | 4/19 | 0/19 |
+| `outbox` | 10 | 0 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
 | `payment_obligations` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `payments` | 33 | 0 | 29/33 | 29/33 | 29/33 | 1/33 | 1/33 | 3/33 | 1/33 | 0/33 | 1/33 | 0/33 |
 | `prepayments` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
@@ -295,6 +297,7 @@ name-matched surfaces.
 | node | `RevenueRecognition.recognize` | `revenue_recognition.recognize_period` | yes |
 | node | `Shipments.deliver` | `shipments.mark_delivered`, `shipments.update` | yes |
 | node | `Subscriptions.skipBilling` | `subscriptions.skip_next_cycle` | yes |
+| node | `Tax.calculateForItemExact` | `tax.calculate_for_item` | no |
 | node | `VectorSearch.indexAllCustomers` | `vector.index_customers` | yes |
 | node | `VectorSearch.indexAllInventory` | `vector.index_inventory_items` | yes |
 | node | `VectorSearch.indexAllOrders` | `vector.index_orders` | yes |
@@ -525,6 +528,19 @@ None found.
 | `sales_summary` | yes | yes | yes |
 | `top_customers` | yes | yes | yes |
 | `top_products` | yes | yes | yes |
+
+### `commerce.approvals()`
+
+| Engine method | Node.js | Python | Go |
+| --- | --- | --- | --- |
+| `approve` | — | — | — |
+| `create` | — | — | — |
+| `deny` | — | — | — |
+| `evidence_for` | — | — | — |
+| `expire_stale` | — | — | — |
+| `get` | — | — | — |
+| `get_by_idempotency_key` | — | — | — |
+| `list` | — | — | — |
 
 ### `commerce.backorder()`
 
@@ -1158,6 +1174,21 @@ None found.
 | `ship_lines` | yes | yes | yes |
 | `update` | yes | yes | yes |
 | `update_status` | yes | yes | yes |
+
+### `commerce.outbox()`
+
+| Engine method | Node.js | Python | Go |
+| --- | --- | --- | --- |
+| `claim_pending` | — | — | — |
+| `dead_letters` | — | — | — |
+| `deliver_batch_with_backoff` | — | — | — |
+| `delivery_health` | — | — | — |
+| `mark_published` | — | — | — |
+| `mark_published_by` | — | — | — |
+| `pending` | — | — | — |
+| `record_failure` | — | — | — |
+| `record_failure_by` | — | — | — |
+| `redrive_dead_letter` | — | — | — |
 
 ### `commerce.payment_obligations()`
 

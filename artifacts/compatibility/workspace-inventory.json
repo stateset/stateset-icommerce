@@ -5,7 +5,7 @@
     "adminPackage": "admin/package.json"
   },
   "workspace": {
-    "version": "2.7.0",
+    "version": "2.8.0",
     "memberCount": 31,
     "defaultMemberCount": 19,
     "rustCrateCount": 23,
@@ -584,7 +584,7 @@
     "topLevelSourceCounts": [
       {
         "name": "tools",
-        "count": 100
+        "count": 102
       },
       {
         "name": "commands",
@@ -592,7 +592,7 @@
       },
       {
         "name": "a2a",
-        "count": 78
+        "count": 85
       },
       {
         "name": "server",
@@ -600,7 +600,7 @@
       },
       {
         "name": "mcp",
-        "count": 41
+        "count": 42
       },
       {
         "name": "channels",
@@ -608,7 +608,7 @@
       },
       {
         "name": "kernel-host",
-        "count": 27
+        "count": 29
       },
       {
         "name": "adapters",
@@ -640,7 +640,7 @@
       },
       {
         "name": "connectors",
-        "count": 6
+        "count": 7
       },
       {
         "name": "knowledge",
@@ -1075,8 +1075,8 @@
         "count": 1
       }
     ],
-    "toolModuleCount": 100,
-    "a2aModuleCount": 78
+    "toolModuleCount": 102,
+    "a2aModuleCount": 85
   },
   "admin": {
     "dependencyCount": 26,

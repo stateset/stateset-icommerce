@@ -5516,7 +5516,7 @@
     },
     {
       "name": "get_fulfillment_metrics",
-      "description": "Get fulfillment performance metrics for a selected period.",
+      "description": "Get fulfillment performance for a period: average time to ship (order placed to handed to the carrier) and to deliver, in hours, and on-time delivery percent against each shipment's estimated delivery. A figure is absent when nothing shipped or was delivered in the period. shippedToday and awaitingShipment are current counts, whatever the period.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_fulfillment_metrics",
@@ -6191,7 +6191,7 @@
     },
     {
       "name": "get_sales_summary",
-      "description": "Get sales summary for a time period. Returns total revenue, order count, average order value, items sold, and unique customers.",
+      "description": "Get sales summary for a time period. Returns total revenue, order count, average order value, items sold and unique customers, the dates the period covers, and the percentage change in revenue and orders from the period of the same length before it.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__get_sales_summary",

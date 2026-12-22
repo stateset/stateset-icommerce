@@ -1,7 +1,7 @@
 //! Review endpoints.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::error::{ErrorBody, HttpError};
+use crate::ownership::CustomerPrincipal;
 use crate::state::{AppState, tenant_id_from_headers};
 
 // ============================================================================
@@ -129,28 +130,50 @@ pub fn router() -> Router<AppState> {
 pub(crate) async fn create_review(
     State(state): State<AppState>,
     headers: HeaderMap,
+    customer_principal: Option<Extension<CustomerPrincipal>>,
     Json(req): Json<CreateReviewRequest>,
 ) -> Result<(StatusCode, Json<ReviewResponse>), HttpError> {
+    let is_customer = customer_principal.is_some();
     let tenant_id = tenant_id_from_headers(&headers);
     state
         .run_blocking(tenant_id.as_deref(), move |commerce| {
             if req.rating < 1 || req.rating > 5 {
                 return Err(HttpError::BadRequest("Rating must be between 1 and 5".to_string()));
             }
+            let product_id: stateset_core::ProductId = req
+                .product_id
+                .parse()
+                .map_err(|e| HttpError::BadRequest(format!("Invalid product_id: {e}")))?;
+            let customer_id: stateset_core::CustomerId = req
+                .customer_id
+                .parse()
+                .map_err(|e| HttpError::BadRequest(format!("Invalid customer_id: {e}")))?;
+            let verified_purchase = if is_customer {
+                // Customer principals cannot self-assert verified_purchase; derive it from
+                // the customer's non-cancelled, non-refunded order history.
+                let orders = commerce.orders().list(stateset_core::OrderFilter {
+                    customer_id: Some(customer_id),
+                    limit: Some(500),
+                    ..Default::default()
+                })?;
+                orders.iter().any(|o| {
+                    !matches!(
+                        o.status,
+                        stateset_core::OrderStatus::Cancelled
+                            | stateset_core::OrderStatus::Refunded
+                    ) && o.items.iter().any(|item| item.product_id == product_id)
+                })
+            } else {
+                req.verified_purchase.unwrap_or(false)
+            };
 
             let review = commerce.reviews().create(stateset_core::CreateReview {
-                product_id: req
-                    .product_id
-                    .parse()
-                    .map_err(|e| HttpError::BadRequest(format!("Invalid product_id: {e}")))?,
-                customer_id: req
-                    .customer_id
-                    .parse()
-                    .map_err(|e| HttpError::BadRequest(format!("Invalid customer_id: {e}")))?,
+                product_id,
+                customer_id,
                 rating: req.rating,
                 title: req.title,
                 body: req.body,
-                verified_purchase: req.verified_purchase.unwrap_or(false),
+                verified_purchase,
             })?;
 
             Ok((StatusCode::CREATED, Json(review_to_response(review))))

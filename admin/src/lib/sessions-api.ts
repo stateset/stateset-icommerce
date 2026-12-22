@@ -6,9 +6,19 @@
  */
 
 import { getPublicStateSetApiUrl } from '@/lib/stateset-api-url';
+import { safeIdSchema } from '@/lib/shared/schemas';
 
 const API_URL = getPublicStateSetApiUrl();
-const TOKEN_KEY = 'stateset_admin_token';
+const LEGACY_TOKEN_KEY = 'stateset_admin_token';
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+function assertSafeSessionId(id: string): string {
+  const parsed = safeIdSchema.safeParse(id);
+  if (!parsed.success) {
+    throw new Error('Invalid session ID');
+  }
+  return encodeURIComponent(parsed.data);
+}
 
 // ============================================
 // Types matching the Sandbox API
@@ -100,16 +110,13 @@ class SessionsApi {
   private token: string | null = null;
 
   setToken(token: string) {
-    this.token = token.trim();
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(TOKEN_KEY, this.token);
-    }
+    this.token = token.trim() || null;
   }
 
   getToken(): string | null {
     if (this.token) return this.token;
     if (typeof window !== 'undefined') {
-      return localStorage.getItem(TOKEN_KEY);
+      return null;
     }
     return process.env.STATESET_API_TOKEN || null;
   }
@@ -117,7 +124,11 @@ class SessionsApi {
   clearToken() {
     this.token = null;
     if (typeof window !== 'undefined') {
-      localStorage.removeItem(TOKEN_KEY);
+      try {
+        localStorage.removeItem(LEGACY_TOKEN_KEY);
+      } catch {
+        // Ignore storage errors in restricted browser contexts.
+      }
     }
   }
 
@@ -146,6 +157,8 @@ class SessionsApi {
     const response = await fetch(`${API_URL}${endpoint}`, {
       ...options,
       headers,
+      redirect: 'error',
+      signal: options.signal ?? AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -177,7 +190,7 @@ class SessionsApi {
   }
 
   async getSession(id: string): Promise<AgentSessionDetailResponse> {
-    return this.fetch(`/api/admin/agent-sessions/${id}`);
+    return this.fetch(`/api/admin/agent-sessions/${assertSafeSessionId(id)}`);
   }
 
   async getSessionSummary(): Promise<AgentSessionSummary> {
@@ -185,7 +198,9 @@ class SessionsApi {
   }
 
   async cancelSession(id: string): Promise<{ session_id: string; status: string }> {
-    return this.fetch(`/api/admin/agent-sessions/${id}/cancel`, { method: 'POST' });
+    return this.fetch(`/api/admin/agent-sessions/${assertSafeSessionId(id)}/cancel`, {
+      method: 'POST',
+    });
   }
 
   async getSessionEvents(
@@ -197,7 +212,7 @@ class SessionsApi {
       offset: params?.offset,
       after_sequence: params?.after_sequence,
     });
-    return this.fetch(`/api/admin/agent-sessions/${sessionId}/events${query}`);
+    return this.fetch(`/api/admin/agent-sessions/${assertSafeSessionId(sessionId)}/events${query}`);
   }
 
   // ============================================

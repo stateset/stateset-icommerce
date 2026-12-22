@@ -326,7 +326,7 @@ export function createStatesetMcpServer({
     dbPath !== ':memory:' &&
     !dbPath.startsWith('file::memory:') &&
     !(strictKernelBoundary && /^file:.*[?&]mode=memory(?:&|$)/.test(dbPath));
-  const legacyPolicyPath = dbPath
+  const legacyPolicyPath = isFileBackedDb
     ? path.join(path.dirname(path.resolve(dbPath)), '.stateset')
     : null;
   let stateDir = policyStorePath || legacyPolicyPath;
@@ -447,8 +447,7 @@ export function createStatesetMcpServer({
   // JSONL append log, and filtered listing — all live in
   // `./mcp/replay-log.js`. We instantiate one per server with `signAuditArtifact`
   // (module-level) and the active stream injected.
-  const fallbackAgenticDir = stateDir || path.join(process.cwd(), '.stateset');
-  const agenticReplayLogPath = path.join(fallbackAgenticDir, AGENTIC_REPLAY_LOG_FILE);
+  const agenticReplayLogPath = stateDir ? path.join(stateDir, AGENTIC_REPLAY_LOG_FILE) : null;
 
   const replayLog = createReplayLog({
     logPath: agenticReplayLogPath,

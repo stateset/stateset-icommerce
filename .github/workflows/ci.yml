@@ -745,6 +745,7 @@ jobs:
           - db-postgres
           - db-postgres-saga
           - embedded-postgres
+          - http-multitenant-stress
     services:
       postgres:
         image: postgres:16

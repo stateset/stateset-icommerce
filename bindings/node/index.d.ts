@@ -585,7 +585,15 @@ export interface CommerceHealthOutput {
   checkedAt: string
 }
 export interface AnalyticsQueryInput {
-  /** Reporting window. Defaults to the last 30 days. */
+  /**
+   * Reporting window. Defaults to the last 30 days.
+   *
+   * `last_7_days` and `last_30_days` end now. `today`, `this_month`,
+   * `this_quarter` and `this_year` run from the start of the calendar
+   * period to now. `yesterday`, `last_month`, `last_quarter` and
+   * `last_year` are the whole calendar period before the current one.
+   * Days are UTC days.
+   */
   period?: AnalyticsPeriod
   /** Bucket size for period breakdowns. Defaults to `day`. */
   granularity?: AnalyticsGranularity
@@ -604,6 +612,24 @@ export interface SalesSummaryOutput {
   averageOrderValueExact: string
   itemsSold: number
   uniqueCustomers: number
+  /**
+   * Change in revenue from the period of the same length that ended where
+   * this one starts, in percent. 100 when that period had no revenue and
+   * this one has some.
+   */
+  revenueChangePercent?: number
+  /**
+   * Change in the number of orders from the period of the same length that
+   * ended where this one starts, in percent.
+   */
+  orderCountChangePercent?: number
+  /** The first instant the summary covers (RFC 3339, UTC). */
+  periodStart?: string
+  /**
+   * The last instant the summary covers (RFC 3339, UTC). A period that is
+   * still running ends at the time of the call.
+   */
+  periodEnd?: string
 }
 export interface RevenueByPeriodOutput {
   period: string
@@ -733,11 +759,38 @@ export interface OrderStatusBreakdownOutput {
   refunded: number
 }
 export interface FulfillmentMetricsOutput {
+  /**
+   * Mean hours from an order being placed to its shipment being handed to
+   * the carrier, over the shipments shipped in the period. Absent when
+   * nothing shipped in the period.
+   */
   avgTimeToShipHours?: number
+  /**
+   * Mean hours from a shipment being handed to the carrier to its
+   * delivery, over the shipments delivered in the period. Absent when
+   * nothing was delivered in the period.
+   */
   avgTimeToDeliverHours?: number
+  /**
+   * Always absent: nothing records the date an order was promised to ship
+   * by.
+   */
   onTimeShippingPercent?: number
+  /**
+   * Of the shipments delivered in the period that carried an estimated
+   * delivery time, the percentage delivered at or before it. Absent when
+   * there were none.
+   */
   onTimeDeliveryPercent?: number
+  /**
+   * Orders now in `shipped` status that were last updated today (UTC),
+   * whatever period was asked for.
+   */
   shippedToday: number
+  /**
+   * Orders now in `confirmed` or `processing` status, whatever period was
+   * asked for.
+   */
   awaitingShipment: number
 }
 export interface ReturnMetricsOutput {
@@ -918,6 +971,8 @@ export interface AddCartItemInput {
   /** Exact base-10 original price. Takes precedence over `original_price` when present. */
   originalPriceExact?: string
   weight?: number
+  /** Exact base-10 item weight. Takes precedence over `weight` when present. */
+  weightExact?: string
   requiresShipping?: boolean
 }
 /** Exact-money cart item input. Monetary values are base-10 strings. */
@@ -1660,8 +1715,10 @@ export interface ConvertCurrencyInput {
   from: string
   /** Target currency code */
   to: string
-  /** Amount to convert */
-  amount: number
+  /** Legacy float amount. Prefer `amountExact` for exact decimal money. */
+  amount?: number
+  /** Exact base-10 decimal amount. Takes precedence over `amount` when present. */
+  amountExact?: string
 }
 export interface ExchangeRateFilterInput {
   /** Filter by base currency */
@@ -3150,8 +3207,11 @@ export interface CreateInventoryItemInput {
   sku: string
   name: string
   description?: string
-  initialQuantity?: number
-  reorderPoint?: number
+  unitOfMeasure?: string
+  initialQuantity?: string | number
+  locationId?: number
+  reorderPoint?: string | number
+  safetyStock?: string | number
 }
 export interface InventoryItemOutput {
   id: number
@@ -4669,12 +4729,16 @@ export interface CreatePromotionInput {
   getQuantity?: number
   /** Discount on "get" items (1.0 = free, 0.5 = 50% off) */
   getDiscountPercent?: number
+  /** Exact base-10 discount percent on "get" items. Takes precedence over `getDiscountPercent`. */
+  getDiscountPercentExact?: string
   /** Tiered discount rules as JSON */
   tiers?: string
   /** Bundle product IDs as JSON array */
   bundleProductIds?: Array<string>
   /** Bundle discount */
   bundleDiscount?: number
+  /** Exact base-10 bundle discount. Takes precedence over `bundleDiscount`. */
+  bundleDiscountExact?: string
   /** Start date (RFC3339) */
   startsAt?: string
   /** End date (RFC3339) */
@@ -4856,8 +4920,14 @@ export interface ApplyPromotionsInput {
   customerId?: string
   couponCodes?: Array<string>
   lineItems: Array<PromotionLineItemInput>
-  subtotal: number
+  /** Legacy float subtotal. Prefer `subtotalExact` for money. */
+  subtotal?: number
+  /** Exact base-10 subtotal; takes precedence over `subtotal`. */
+  subtotalExact?: string
+  /** Legacy float shipping amount. Prefer `shippingAmountExact` for money. */
   shippingAmount?: number
+  /** Exact base-10 shipping amount; takes precedence over `shippingAmount`. */
+  shippingAmountExact?: string
   shippingCountry?: string
   shippingState?: string
   currency?: string
@@ -4870,8 +4940,14 @@ export interface PromotionLineItemInput {
   sku?: string
   categoryIds?: Array<string>
   quantity: number
-  unitPrice: number
-  lineTotal: number
+  /** Legacy float unit price. Prefer `unitPriceExact` for money. */
+  unitPrice?: number
+  /** Exact base-10 unit price; takes precedence over `unitPrice`. */
+  unitPriceExact?: string
+  /** Legacy float line total. Prefer `lineTotalExact` for money. */
+  lineTotal?: number
+  /** Exact base-10 line total; takes precedence over `lineTotal`. */
+  lineTotalExact?: string
 }
 /** Result of applying promotions */
 export interface ApplyPromotionsOutput {
@@ -4974,7 +5050,10 @@ export interface SupplierOutput {
 export interface CreatePurchaseOrderItemInput {
   sku: string
   name: string
-  quantity: number
+  /** Legacy float quantity. Prefer `quantityExact` for exact decimal quantities. */
+  quantity?: number
+  /** Exact base-10 quantity; takes precedence over `quantity`. */
+  quantityExact?: string
   /** Legacy float input. Prefer `unitCostExact` for money. */
   unitCost?: number
   /** Exact base-10 unit cost; takes precedence over `unitCost`. */
@@ -5960,6 +6039,11 @@ export interface CreateShipmentInput {
   trackingNumber?: string
   recipientEmail?: string
   recipientPhone?: string
+  /**
+   * When the shipment is expected to arrive, as an RFC 3339 timestamp.
+   * On-time delivery is measured against it.
+   */
+  estimatedDelivery?: string
   /** Order-linked manifest items, validated atomically with shipment creation. */
   items?: Array<CreateShipmentItemInput>
 }
@@ -5969,7 +6053,9 @@ export interface CreateShipmentItemInput {
   sku: string
   name: string
   /** Positive integer, at most 2147483647; fractional values are refused. */
-  quantity: number
+  quantity?: number
+  /** Exact integer quantity string; takes precedence over `quantity`. */
+  quantityExact?: string
 }
 export interface ShipmentItemOutput {
   id: string
@@ -5994,6 +6080,12 @@ export interface ShipmentOutput {
   recipientPhone?: string
   shippingAddress: string
   notes?: string
+  /** When the shipment was handed to the carrier, as an RFC 3339 timestamp. */
+  shippedAt?: string
+  /** When the shipment is expected to arrive, as an RFC 3339 timestamp. */
+  estimatedDelivery?: string
+  /** When the shipment was delivered, as an RFC 3339 timestamp. */
+  deliveredAt?: string
   /** Persisted tracking contents; does not reserve inventory or fulfill order lines. */
   items: Array<ShipmentItemOutput>
   version: number
@@ -6011,6 +6103,8 @@ export interface UpdateShipmentInput {
   recipientEmail?: string
   recipientPhone?: string
   shippingAddress?: string
+  /** When the shipment is expected to arrive, as an RFC 3339 timestamp. */
+  estimatedDelivery?: string
   notes?: string
 }
 export interface AddShipmentEventInput {
@@ -6277,19 +6371,31 @@ export interface CreateSubscriptionPlanInput {
   minCycles?: number
   maxCycles?: number
   discountPercent?: number
+  /** Exact base-10 discount percent; takes precedence over `discountPercent`. */
+  discountPercentExact?: string
   discountAmount?: number
+  /** Exact base-10 discount amount; takes precedence over `discountAmount`. */
+  discountAmountExact?: string
 }
 export interface UpdateSubscriptionPlanInput {
   name?: string
   description?: string
   price?: number
+  /** Exact base-10 price; takes precedence over `price`. */
+  priceExact?: string
   setupFee?: number
+  /** Exact base-10 setup fee; takes precedence over `setupFee`. */
+  setupFeeExact?: string
   trialDays?: number
   trialRequiresPaymentMethod?: boolean
   minCycles?: number
   maxCycles?: number
   discountPercent?: number
+  /** Exact base-10 discount percent; takes precedence over `discountPercent`. */
+  discountPercentExact?: string
   discountAmount?: number
+  /** Exact base-10 discount amount; takes precedence over `discountAmount`. */
+  discountAmountExact?: string
 }
 export interface SubscriptionPlanFilterInput {
   status?: SubscriptionPlanStatus
@@ -6333,16 +6439,24 @@ export interface CreateSubscriptionInput {
   paymentMethodId?: string
   skipTrial?: boolean
   price?: number
+  /** Exact base-10 subscription price; takes precedence over `price`. */
+  priceExact?: string
   couponCode?: string
   startDate?: string
 }
 export interface UpdateSubscriptionInput {
   status?: SubscriptionStatus
   price?: number
+  /** Exact base-10 subscription price; takes precedence over `price`. */
+  priceExact?: string
   paymentMethodId?: string
   nextBillingDate?: string
   discountPercent?: number
+  /** Exact base-10 discount percent; takes precedence over `discountPercent`. */
+  discountPercentExact?: string
   discountAmount?: number
+  /** Exact base-10 discount amount; takes precedence over `discountAmount`. */
+  discountAmountExact?: string
   couponCode?: string
 }
 export interface SubscriptionFilterInput {
@@ -6514,9 +6628,17 @@ export interface TaxLineItemInput {
   id: string
   sku?: string
   productId?: string
-  quantity: number
-  unitPrice: number
+  /** Legacy float quantity. Prefer `quantityExact` for exact decimal quantities. */
+  quantity?: number
+  /** Exact base-10 quantity; takes precedence over `quantity`. */
+  quantityExact?: string
+  /** Legacy float unit price. Prefer `unitPriceExact` for money. */
+  unitPrice?: number
+  /** Exact base-10 unit price; takes precedence over `unitPrice`. */
+  unitPriceExact?: string
   discountAmount?: number
+  /** Exact base-10 discount amount; takes precedence over `discountAmount`. */
+  discountAmountExact?: string
   taxCategory?: ProductTaxCategory
   taxCode?: string
   description?: string
@@ -6527,6 +6649,8 @@ export interface TaxCalculationInput {
   billingAddress?: TaxAddressInput
   customerId?: string
   shippingAmount?: number
+  /** Exact base-10 shipping amount; takes precedence over `shippingAmount`. */
+  shippingAmountExact?: string
   currency?: string
   transactionDate?: string
   pricesIncludeTax?: boolean
@@ -6554,8 +6678,14 @@ export interface CreateTaxRateInput {
   isCompound?: boolean
   priority?: number
   thresholdMin?: number
+  /** Exact base-10 threshold minimum; takes precedence over `thresholdMin`. */
+  thresholdMinExact?: string
   thresholdMax?: number
+  /** Exact base-10 threshold maximum; takes precedence over `thresholdMax`. */
+  thresholdMaxExact?: string
   fixedAmount?: number
+  /** Exact base-10 fixed tax amount; takes precedence over `fixedAmount`. */
+  fixedAmountExact?: string
   effectiveFrom: string
   effectiveTo?: string
 }
@@ -8517,7 +8647,7 @@ export declare class Analytics {
   /** Get inventory health summary */
   inventoryHealth(): Promise<InventoryHealthOutput>
   /** Get low stock items */
-  lowStockItems(threshold?: number | undefined | null): Promise<Array<LowStockItemOutput>>
+  lowStockItems(threshold?: string | number | undefined | null): Promise<Array<LowStockItemOutput>>
   /** Get inventory movement summary */
   inventoryMovement(query?: AnalyticsQueryInput | undefined | null): Promise<Array<InventoryMovementOutput>>
   /** Get demand forecast for inventory items */
@@ -8834,8 +8964,8 @@ export declare class CurrencyOperations {
    * two: JPY, KRW and VND have none, BTC and ETH have eight.
    */
   decimalPlaces(currencyCode: string): number
-  /** Format an amount with currency symbol */
-  format(amount: number, currencyCode: string): Promise<string>
+  /** Format an amount with currency symbol (accepts exact decimal string or finite number) */
+  format(amount: string | number, currencyCode: string): Promise<string>
   /** Convert an exact decimal amount string between currencies, returning an exact decimal string. */
   convertAmount(amount: string, from: string, to: string): Promise<string>
 }
@@ -9344,8 +9474,8 @@ export declare class IntegrationMappings {
 export declare class Inventory {
   createItem(input: CreateInventoryItemInput): Promise<InventoryItemOutput>
   getStock(sku: string): Promise<StockLevelOutput | null>
-  adjust(sku: string, quantity: number, reason: string): Promise<void>
-  reserve(sku: string, quantity: number, referenceType: string, referenceId: string, expiresInSeconds?: number | undefined | null): Promise<ReservationOutput>
+  adjust(sku: string, quantity: string | number, reason: string): Promise<void>
+  reserve(sku: string, quantity: string | number, referenceType: string, referenceId: string, expiresInSeconds?: number | undefined | null): Promise<ReservationOutput>
   confirmReservation(reservationId: string): Promise<void>
   /**
    * Atomically consume confirmed holds after full shipment. Safe to retry;
@@ -10320,8 +10450,10 @@ export declare class SupplierSkus {
 export declare class Tax {
   /** Calculate tax for a transaction */
   calculate(input: TaxCalculationInput): Promise<TaxCalculationOutput>
-  /** Calculate tax for a single item */
-  calculateForItem(unitPrice: number, quantity: number, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<number>
+  /** Calculate tax for a single item (accepts exact decimal strings or finite numbers) */
+  calculateForItem(unitPrice: string | number, quantity: string | number, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<number>
+  /** Calculate tax for a single item without any floating-point conversion, returning an exact decimal string. */
+  calculateForItemExact(unitPrice: string, quantity: string, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<string>
   /** Get the effective tax rate for an address and category */
   getEffectiveRate(address: TaxAddressInput, category?: string | undefined | null): Promise<number>
   /** Get a jurisdiction by ID */
@@ -10667,7 +10799,7 @@ export declare class WorkOrders {
   /** List work orders for a BOM */
   forBom(bomId: string): Promise<Array<WorkOrderOutput>>
   start(id: string): Promise<WorkOrderOutput>
-  complete(id: string, quantityCompleted: number): Promise<WorkOrderOutput>
+  complete(id: string, quantityCompleted: string | number): Promise<WorkOrderOutput>
   /** Put a work order on hold */
   hold(id: string): Promise<WorkOrderOutput>
   /** Resume a held work order */
