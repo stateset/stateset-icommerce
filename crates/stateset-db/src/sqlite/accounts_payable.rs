@@ -886,6 +886,177 @@ impl SqliteAccountsPayableRepository {
         Self::read_bill_tx(tx, id)
     }
 
+    pub(super) fn update_bill_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: &UpdateBill,
+    ) -> rusqlite::Result<Bill> {
+        let id_str = id.to_string();
+        let existing = tx
+            .query_row("SELECT * FROM ap_bills WHERE id = ?1", params![&id_str], Self::row_to_bill)
+            .optional()?
+            .ok_or_else(|| super::bins::smuggle(CommerceError::NotFound))?;
+
+        if matches!(existing.status, BillStatus::Paid | BillStatus::Cancelled) {
+            return Err(super::bins::smuggle(CommerceError::Conflict(format!(
+                "Cannot update bill in {} status",
+                existing.status
+            ))));
+        }
+
+        let due_date = ap_date_rfc3339(input.due_date.unwrap_or(existing.due_date));
+        let payment_terms = input.payment_terms.clone().or(existing.payment_terms);
+        let rows = tx.execute(
+            "UPDATE ap_bills SET due_date = ?1, payment_terms = ?2, reference_number = ?3, memo = ?4 WHERE id = ?5",
+            params![
+                &due_date,
+                &payment_terms,
+                input.reference_number.clone().or(existing.reference_number),
+                input.memo.clone().or(existing.memo),
+                &id_str,
+            ],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let updated = tx.query_row(
+            "SELECT * FROM ap_bills WHERE id = ?1",
+            params![&id_str],
+            Self::row_to_bill,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.updated",
+                aggregate_type: "bill",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "due_date": due_date,
+                    "payment_terms": payment_terms,
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+
+    pub(super) fn add_bill_item_tx(
+        tx: &rusqlite::Transaction<'_>,
+        bill_id: Uuid,
+        item: &CreateBillItem,
+    ) -> rusqlite::Result<BillItem> {
+        let now = Utc::now().to_rfc3339();
+        let id = Uuid::new_v4();
+        let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        let status: String = tx.query_row(
+            "SELECT status FROM ap_bills WHERE id = ?1",
+            params![bill_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let bill_status: BillStatus = status.parse().map_err(|e| {
+            to_rusqlite(CommerceError::DatabaseError(format!(
+                "Invalid bill status '{status}' while adding bill item: {e}"
+            )))
+        })?;
+        if !matches!(bill_status, BillStatus::Draft | BillStatus::Pending) {
+            return Err(to_rusqlite(CommerceError::Conflict(format!(
+                "Cannot add items to a bill in status '{status}'; only draft or pending bills may be edited"
+            ))));
+        }
+
+        Self::insert_bill_item_with_conn(tx, id, bill_id, item, &now)?;
+        Self::recalculate_bill_with_conn(tx, bill_id).map_err(to_rusqlite)?;
+
+        tx.query_row(
+            "SELECT * FROM ap_bill_items WHERE id = ?1",
+            params![id.to_string()],
+            Self::row_to_bill_item,
+        )
+    }
+
+    pub(super) fn remove_bill_item_tx(
+        tx: &rusqlite::Transaction<'_>,
+        item_id: Uuid,
+    ) -> rusqlite::Result<Uuid> {
+        let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        let (bill_id, status): (String, String) = tx.query_row(
+            "SELECT b.id, b.status FROM ap_bill_items i JOIN ap_bills b ON b.id = i.bill_id WHERE i.id = ?1",
+            params![item_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let bill_status: BillStatus = status.parse().map_err(|e| {
+            to_rusqlite(CommerceError::DatabaseError(format!(
+                "Invalid bill status '{status}' while removing bill item: {e}"
+            )))
+        })?;
+        if !matches!(bill_status, BillStatus::Draft | BillStatus::Pending) {
+            return Err(to_rusqlite(CommerceError::Conflict(format!(
+                "Cannot remove items from a bill in status '{status}'; only draft or pending bills may be edited"
+            ))));
+        }
+
+        let rows =
+            tx.execute("DELETE FROM ap_bill_items WHERE id = ?1", params![item_id.to_string()])?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+
+        let bill_uuid = parse_uuid(&bill_id, "bill_item", "bill_id").map_err(to_rusqlite)?;
+        Self::recalculate_bill_with_conn(tx, bill_uuid).map_err(to_rusqlite)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bill.item_removed",
+                aggregate_type: "bill",
+                aggregate_id: &bill_id,
+                payload: serde_json::json!({
+                    "bill_id": bill_id,
+                    "item_id": item_id,
+                }),
+            },
+        )?;
+        Ok(bill_uuid)
+    }
+
+    pub(super) fn clear_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<BillPayment> {
+        let id_str = id.to_string();
+        // Status-guarded UPDATE (same pattern as `void_payment`): only a payment
+        // still in flight (pending/processed) can clear the bank — a voided,
+        // failed, or already-cleared payment cannot.
+        let rows = tx.execute(
+            "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status IN ('pending', 'processed')",
+            params![PaymentStatusAP::Cleared.to_string(), &id_str],
+        )?;
+        if rows == 0 {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Payment not found or not in a clearable status".into(),
+            )));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.cleared",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": PaymentStatusAP::Cleared.to_string(),
+                }),
+            },
+        )?;
+        tx.query_row(
+            "SELECT * FROM ap_payments WHERE id = ?1",
+            params![&id_str],
+            Self::row_to_payment,
+        )
+    }
+
     fn read_bill_tx(tx: &rusqlite::Transaction<'_>, id: Uuid) -> rusqlite::Result<Bill> {
         tx.query_row("SELECT * FROM ap_bills WHERE id=?1", [id.to_string()], Self::row_to_bill)
     }
@@ -1360,60 +1531,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn update_bill(&self, id: Uuid, input: UpdateBill) -> Result<Bill> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            let existing = tx
-                .query_row(
-                    "SELECT * FROM ap_bills WHERE id = ?1",
-                    params![&id_str],
-                    Self::row_to_bill,
-                )
-                .optional()?
-                .ok_or_else(|| super::bins::smuggle(CommerceError::NotFound))?;
-
-            if matches!(existing.status, BillStatus::Paid | BillStatus::Cancelled) {
-                return Err(super::bins::smuggle(CommerceError::Conflict(format!(
-                    "Cannot update bill in {} status",
-                    existing.status
-                ))));
-            }
-
-            let due_date = ap_date_rfc3339(input.due_date.unwrap_or(existing.due_date));
-            let payment_terms = input.payment_terms.clone().or(existing.payment_terms);
-            let rows = tx.execute(
-                "UPDATE ap_bills SET due_date = ?1, payment_terms = ?2, reference_number = ?3, memo = ?4 WHERE id = ?5",
-                params![
-                    &due_date,
-                    &payment_terms,
-                    input.reference_number.clone().or(existing.reference_number),
-                    input.memo.clone().or(existing.memo),
-                    &id_str,
-                ],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = tx.query_row(
-                "SELECT * FROM ap_bills WHERE id = ?1",
-                params![&id_str],
-                Self::row_to_bill,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bill.updated",
-                    aggregate_type: "bill",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "due_date": due_date,
-                        "payment_terms": payment_terms,
-                        "status": updated.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(updated)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_bill_tx(tx, id, &input))
     }
 
     fn list_bills(&self, filter: BillFilter) -> Result<Vec<Bill>> {
@@ -1513,44 +1631,13 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn add_bill_item(&self, bill_id: Uuid, item: CreateBillItem) -> Result<BillItem> {
-        let now = Utc::now().to_rfc3339();
-        let id = Uuid::new_v4();
         // Item edits change the bill total, so only draft/pending bills may be
         // edited (payments cannot exist before approval, so `amount_due` can
         // never go negative under this guard). The status check shares the
         // mutation's transaction so a concurrent approval cannot slip between
         // the check and the insert. Previously unguarded: adding an item to a
         // paid bill created owed money invisible to outstanding/aging.
-        with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite =
-                |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-
-            let status: String = tx.query_row(
-                "SELECT status FROM ap_bills WHERE id = ?1",
-                params![bill_id.to_string()],
-                |row| row.get(0),
-            )?;
-            let bill_status: BillStatus = status.parse().map_err(|e| {
-                to_rusqlite(CommerceError::DatabaseError(format!(
-                    "Invalid bill status '{status}' while adding bill item: {e}"
-                )))
-            })?;
-            if !matches!(bill_status, BillStatus::Draft | BillStatus::Pending) {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Cannot add items to a bill in status '{status}'; only draft or pending bills may be edited"
-                ))));
-            }
-
-            Self::insert_bill_item_with_conn(tx, id, bill_id, &item, &now)?;
-
-            Self::recalculate_bill_with_conn(tx, bill_id).map_err(to_rusqlite)?;
-
-            tx.query_row(
-                "SELECT * FROM ap_bill_items WHERE id = ?1",
-                params![id.to_string()],
-                Self::row_to_bill_item,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::add_bill_item_tx(tx, bill_id, &item))
     }
 
     fn remove_bill_item(&self, item_id: Uuid) -> Result<()> {
@@ -1558,46 +1645,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
         // items removed. Previously unguarded: removing an item from a fully
         // paid bill drove `amount_due` negative while status stayed 'paid'.
         with_immediate_transaction(&self.pool, |tx| {
-            let to_rusqlite =
-                |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-
-            let (bill_id, status): (String, String) = tx.query_row(
-                "SELECT b.id, b.status FROM ap_bill_items i JOIN ap_bills b ON b.id = i.bill_id WHERE i.id = ?1",
-                params![item_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let bill_status: BillStatus = status.parse().map_err(|e| {
-                to_rusqlite(CommerceError::DatabaseError(format!(
-                    "Invalid bill status '{status}' while removing bill item: {e}"
-                )))
-            })?;
-            if !matches!(bill_status, BillStatus::Draft | BillStatus::Pending) {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Cannot remove items from a bill in status '{status}'; only draft or pending bills may be edited"
-                ))));
-            }
-
-            let rows = tx
-                .execute("DELETE FROM ap_bill_items WHERE id = ?1", params![item_id.to_string()])?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-
-            let bill_uuid = parse_uuid(&bill_id, "bill_item", "bill_id").map_err(to_rusqlite)?;
-            Self::recalculate_bill_with_conn(tx, bill_uuid).map_err(to_rusqlite)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bill.item_removed",
-                    aggregate_type: "bill",
-                    aggregate_id: &bill_id,
-                    payload: serde_json::json!({
-                        "bill_id": bill_id,
-                        "item_id": item_id,
-                    }),
-                },
-            )?;
-            Ok(())
+            Self::remove_bill_item_tx(tx, item_id).map(|_| ())
         })
     }
 
@@ -1689,38 +1737,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
     }
 
     fn clear_payment(&self, id: Uuid) -> Result<BillPayment> {
-        let id_str = id.to_string();
-        with_immediate_transaction(&self.pool, |tx| {
-            // Status-guarded UPDATE (same pattern as `void_payment`): only a payment
-            // still in flight (pending/processed) can clear the bank — a voided,
-            // failed, or already-cleared payment cannot.
-            let rows = tx.execute(
-                "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status IN ('pending', 'processed')",
-                params![PaymentStatusAP::Cleared.to_string(), &id_str],
-            )?;
-            if rows == 0 {
-                return Err(super::bins::smuggle(CommerceError::Conflict(
-                    "Payment not found or not in a clearable status".into(),
-                )));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ap_payment.cleared",
-                    aggregate_type: "ap_payment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "status": PaymentStatusAP::Cleared.to_string(),
-                    }),
-                },
-            )?;
-            tx.query_row(
-                "SELECT * FROM ap_payments WHERE id = ?1",
-                params![&id_str],
-                Self::row_to_payment,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::clear_payment_tx(tx, id))
     }
 
     fn get_payment_allocations(&self, payment_id: Uuid) -> Result<Vec<PaymentAllocation>> {

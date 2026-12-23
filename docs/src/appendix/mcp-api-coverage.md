@@ -15,20 +15,20 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1082 |
+| Domain tools | 1097 |
 | Commerce getters | 70 |
 | Mapped getters | 70 |
 | Audited classes | 32 |
 | Audited methods | 809 |
-| Mapped audited methods | 679 |
+| Mapped audited methods | 694 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
 
 | Getter | Mapped module | Tools |
 | --- | --- | --- |
-| `accountsPayable` | `accounts-payable` | 27 |
-| `accountsReceivable` | `accounts-receivable` | 19 |
+| `accountsPayable` | `accounts-payable` | 31 |
+| `accountsReceivable` | `accounts-receivable` | 22 |
 | `activityLogs` | `activity-logs` | 5 |
 | `analytics` | `analytics` | 14 |
 | `approvals` | `audit` | 16 |
@@ -55,7 +55,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `integrationFieldMappings` | `integration-field-mappings` | 8 |
 | `integrationMappings` | `integration-mappings` | 7 |
 | `inventory` | `inventory` | 12 |
-| `invoices` | `invoices` | 7 |
+| `invoices` | `invoices` | 15 |
 | `lots` | `lots` | 17 |
 | `loyalty` | `loyalty` | 8 |
 | `maintenance` | `maintenance` | 5 |
@@ -102,8 +102,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 
 | Class | Methods | Mapped | Uncovered | Stale mappings | Invalid tool refs |
 | --- | --- | --- | --- | --- | --- |
-| `AccountsPayable` | 36 | 32 | 4 | 0 | 0 |
-| `AccountsReceivable` | 27 | 24 | 3 | 0 | 0 |
+| `AccountsPayable` | 36 | 36 | 0 | 0 | 0 |
+| `AccountsReceivable` | 27 | 27 | 0 | 0 | 0 |
 | `Analytics` | 14 | 14 | 0 | 0 | 0 |
 | `Backorders` | 21 | 21 | 0 | 0 | 0 |
 | `Bom` | 12 | 9 | 3 | 0 | 0 |
@@ -116,7 +116,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Fulfillment` | 44 | 27 | 17 | 0 | 0 |
 | `GeneralLedger` | 36 | 36 | 0 | 0 | 0 |
 | `Inventory` | 16 | 16 | 0 | 0 | 0 |
-| `Invoices` | 22 | 14 | 8 | 0 | 0 |
+| `Invoices` | 22 | 22 | 0 | 0 | 0 |
 | `Lots` | 29 | 19 | 10 | 0 | 0 |
 | `Orders` | 18 | 18 | 0 | 0 | 0 |
 | `Payments` | 24 | 24 | 0 | 0 | 0 |
@@ -145,13 +145,6 @@ None.
 
 ## Uncovered Audited Methods
 
-- `AccountsPayable.addBillItem`
-- `AccountsPayable.clearPayment`
-- `AccountsPayable.removeBillItem`
-- `AccountsPayable.updateBill`
-- `AccountsReceivable.logCollectionActivity`
-- `AccountsReceivable.sendDunningLetter`
-- `AccountsReceivable.updateCollectionStatus`
 - `Bom.removeComponent`
 - `Bom.update`
 - `Bom.updateComponent`
@@ -190,14 +183,6 @@ None.
 - `Fulfillment.printLabel`
 - `Fulfillment.reportShort`
 - `Fulfillment.startPack`
-- `Invoices.addItem`
-- `Invoices.dispute`
-- `Invoices.markViewed`
-- `Invoices.recalculate`
-- `Invoices.removeItem`
-- `Invoices.update`
-- `Invoices.updateItem`
-- `Invoices.writeOff`
 - `Lots.addCertificate`
 - `Lots.adjust`
 - `Lots.confirmReservation`

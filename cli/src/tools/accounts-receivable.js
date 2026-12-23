@@ -294,6 +294,113 @@ export const accountsReceivableTools = withPolicyDomain('accounts_receivable', [
       return { success: true, statement };
     },
   },
+  {
+    name: 'log_collection_activity',
+    description: 'Log an accounts receivable collection activity or promise-to-pay on an invoice.',
+    permission: 'write',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+      activityType: z
+        .enum([
+          'dunning_letter_sent',
+          'phone_call',
+          'email',
+          'in_person_visit',
+          'promise_to_pay',
+          'payment_plan_created',
+          'sent_to_collections',
+          'write_off_approved',
+          'dispute_logged',
+          'dispute_resolved',
+          'note',
+        ])
+        .describe('Collection activity type'),
+      dunningLetterType: z
+        .enum(['reminder_1', 'reminder_2', 'reminder_3', 'demand_letter', 'collection_notice'])
+        .optional()
+        .describe('Optional dunning letter type'),
+      notes: z.string().max(2000).optional().describe('Activity notes'),
+      contactMethod: z.string().max(100).optional().describe('Contact method (e.g. phone, email)'),
+      contactResult: z.string().max(200).optional().describe('Contact outcome'),
+      promiseToPayDate: z.string().datetime().optional().describe('Promise-to-pay date (ISO 8601)'),
+      promiseToPayAmount: positiveDecimalString
+        .optional()
+        .describe('Promise-to-pay amount (exact decimal string)'),
+    },
+    handler: async ({ commerce, params, allowApply, actorId }) => {
+      if (!allowApply) {
+        return applyRequired('Log collection activity', params);
+      }
+      const activity = await commerce.accountsReceivable.logCollectionActivity({
+        invoiceId: params.invoiceId,
+        activityType: params.activityType,
+        dunningLetterType: params.dunningLetterType,
+        notes: params.notes,
+        contactMethod: params.contactMethod,
+        contactResult: params.contactResult,
+        promiseToPayDate: params.promiseToPayDate,
+        promiseToPayAmount: params.promiseToPayAmount,
+        performedBy: actorId || undefined,
+      });
+      return { success: true, message: 'Collection activity logged', activity };
+    },
+  },
+  {
+    name: 'update_collection_status',
+    description: 'Update the accounts receivable collection status of an invoice.',
+    permission: 'write',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+      status: z
+        .enum([
+          'none',
+          'reminder_1_sent',
+          'reminder_2_sent',
+          'reminder_3_sent',
+          'in_collections',
+          'sent_to_agency',
+          'written_off',
+          'promise_to_pay',
+          'payment_plan',
+        ])
+        .describe('Target AR collection status'),
+    },
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update collection status', params);
+      }
+      await commerce.accountsReceivable.updateCollectionStatus(params.invoiceId, params.status);
+      return {
+        success: true,
+        message: 'Collection status updated',
+        invoiceId: params.invoiceId,
+        status: params.status,
+      };
+    },
+  },
+  {
+    name: 'send_dunning_letter',
+    description:
+      'Record sending a dunning letter on an overdue invoice and advance its collection status.',
+    permission: 'write',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+      letterType: z
+        .enum(['reminder_1', 'reminder_2', 'reminder_3', 'demand_letter', 'collection_notice'])
+        .describe('Dunning letter type'),
+    },
+    handler: async ({ commerce, params, allowApply, actorId }) => {
+      if (!allowApply) {
+        return applyRequired('Send dunning letter', params);
+      }
+      const activity = await commerce.accountsReceivable.sendDunningLetter(
+        params.invoiceId,
+        params.letterType,
+        actorId || undefined,
+      );
+      return { success: true, message: 'Dunning letter recorded', activity };
+    },
+  },
 ]);
 
 export default accountsReceivableTools;

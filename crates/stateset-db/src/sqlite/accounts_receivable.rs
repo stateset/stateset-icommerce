@@ -32,6 +32,186 @@ pub struct SqliteAccountsReceivableRepository {
 }
 
 impl SqliteAccountsReceivableRepository {
+    pub(super) fn log_collection_activity_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateCollectionActivity,
+    ) -> rusqlite::Result<CollectionActivity> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let invoice_str = input.invoice_id.to_string();
+
+        let customer_str: String = tx.query_row(
+            "SELECT customer_id FROM invoices WHERE id = ?1",
+            params![&invoice_str],
+            |row| row.get(0),
+        )?;
+        let customer_id = parse_uuid_row(&customer_str, "invoice", "customer_id")?;
+
+        tx.execute(
+            "INSERT INTO ar_collection_activities (id, invoice_id, customer_id, activity_type, activity_date, dunning_letter_type, notes, contact_method, contact_result, promise_to_pay_date, promise_to_pay_amount, performed_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                &id_str,
+                &invoice_str,
+                &customer_str,
+                input.activity_type.to_string(),
+                &now_str,
+                input.dunning_letter_type.map(|d| d.to_string()),
+                &input.notes,
+                &input.contact_method,
+                &input.contact_result,
+                input.promise_to_pay_date.map(|d| d.to_rfc3339()),
+                input.promise_to_pay_amount.map(|a| a.to_string()),
+                &input.performed_by,
+                &now_str
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_collection.activity_logged",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "invoice_id": input.invoice_id,
+                    "customer_id": customer_id,
+                    "activity_type": input.activity_type.to_string(),
+                    "dunning_letter_type": input.dunning_letter_type.map(|d| d.to_string()),
+                }),
+            },
+        )?;
+        Ok(CollectionActivity {
+            id,
+            invoice_id: input.invoice_id,
+            customer_id,
+            activity_type: input.activity_type,
+            activity_date: now,
+            dunning_letter_type: input.dunning_letter_type,
+            notes: input.notes.clone(),
+            contact_method: input.contact_method.clone(),
+            contact_result: input.contact_result.clone(),
+            promise_to_pay_date: input.promise_to_pay_date,
+            promise_to_pay_amount: input.promise_to_pay_amount,
+            performed_by: input.performed_by.clone(),
+            created_at: now,
+        })
+    }
+
+    pub(super) fn update_collection_status_tx(
+        tx: &rusqlite::Transaction<'_>,
+        invoice_id: InvoiceId,
+        status: CollectionStatus,
+    ) -> rusqlite::Result<()> {
+        let invoice_str = invoice_id.to_string();
+        let rows = tx.execute(
+            "UPDATE invoices SET collection_status = ?1 WHERE id = ?2",
+            params![status.to_string(), &invoice_str],
+        )?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "invoice.collection_status_changed",
+                    aggregate_type: "invoice",
+                    aggregate_id: &invoice_str,
+                    payload: serde_json::json!({
+                        "invoice_id": invoice_str,
+                        "collection_status": status.to_string(),
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn send_dunning_letter_tx(
+        tx: &rusqlite::Transaction<'_>,
+        invoice_id: InvoiceId,
+        letter_type: DunningLetterType,
+        sent_by: Option<&str>,
+    ) -> rusqlite::Result<CollectionActivity> {
+        let new_status = match letter_type {
+            DunningLetterType::Reminder1 => CollectionStatus::Reminder1Sent,
+            DunningLetterType::Reminder2 => CollectionStatus::Reminder2Sent,
+            DunningLetterType::Reminder3 => CollectionStatus::Reminder3Sent,
+            DunningLetterType::DemandLetter | DunningLetterType::CollectionNotice => {
+                CollectionStatus::InCollections
+            }
+            _ => CollectionStatus::InCollections,
+        };
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let invoice_uuid: Uuid = invoice_id.into();
+        let invoice_str = invoice_uuid.to_string();
+        let notes = Some(format!("Sent {letter_type} dunning letter"));
+        let performed_by = sent_by.map(std::string::ToString::to_string);
+
+        let customer_str: String = tx.query_row(
+            "SELECT customer_id FROM invoices WHERE id = ?1",
+            params![&invoice_str],
+            |row| row.get(0),
+        )?;
+        let customer_id = parse_uuid_row(&customer_str, "invoice", "customer_id")?;
+        let rows = tx.execute(
+            "UPDATE invoices SET last_dunning_date = datetime('now'), dunning_count = COALESCE(dunning_count, 0) + 1, collection_status = ?1 WHERE id = ?2",
+            params![new_status.to_string(), &invoice_str],
+        )?;
+        if rows != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        tx.execute(
+            "INSERT INTO ar_collection_activities (id, invoice_id, customer_id, activity_type, activity_date, dunning_letter_type, notes, contact_method, contact_result, promise_to_pay_date, promise_to_pay_amount, performed_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, NULL, NULL, ?8, ?9)",
+            params![
+                &id_str,
+                &invoice_str,
+                &customer_str,
+                CollectionActivityType::DunningLetterSent.to_string(),
+                &now_str,
+                letter_type.to_string(),
+                &notes,
+                &performed_by,
+                &now_str
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ar_dunning.letter_sent",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_str,
+                payload: serde_json::json!({
+                    "activity_id": id_str,
+                    "invoice_id": invoice_uuid,
+                    "customer_id": customer_id,
+                    "letter_type": letter_type.to_string(),
+                    "collection_status": new_status.to_string(),
+                }),
+            },
+        )?;
+
+        Ok(CollectionActivity {
+            id,
+            invoice_id: invoice_uuid,
+            customer_id,
+            activity_type: CollectionActivityType::DunningLetterSent,
+            activity_date: now,
+            dunning_letter_type: Some(letter_type),
+            notes,
+            contact_method: None,
+            contact_result: None,
+            promise_to_pay_date: None,
+            promise_to_pay_amount: None,
+            performed_by,
+            created_at: now,
+        })
+    }
+
     pub(super) fn void_credit_memo_tx(
         tx: &rusqlite::Transaction<'_>,
         id: Uuid,
@@ -1168,72 +1348,7 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
         &self,
         input: CreateCollectionActivity,
     ) -> Result<CollectionActivity> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let invoice_str = input.invoice_id.to_string();
-
-        let customer_id = with_immediate_transaction(&self.pool, |tx| {
-            let customer_str: String = tx.query_row(
-                "SELECT customer_id FROM invoices WHERE id = ?1",
-                params![&invoice_str],
-                |row| row.get(0),
-            )?;
-            let customer_id = parse_uuid_row(&customer_str, "invoice", "customer_id")?;
-
-            tx.execute(
-                "INSERT INTO ar_collection_activities (id, invoice_id, customer_id, activity_type, activity_date, dunning_letter_type, notes, contact_method, contact_result, promise_to_pay_date, promise_to_pay_amount, performed_by, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![
-                    &id_str,
-                    &invoice_str,
-                    &customer_str,
-                    input.activity_type.to_string(),
-                    &now_str,
-                    input.dunning_letter_type.map(|d| d.to_string()),
-                    &input.notes,
-                    &input.contact_method,
-                    &input.contact_result,
-                    input.promise_to_pay_date.map(|d| d.to_rfc3339()),
-                    input.promise_to_pay_amount.map(|a| a.to_string()),
-                    &input.performed_by,
-                    &now_str
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ar_collection.activity_logged",
-                    aggregate_type: "invoice",
-                    aggregate_id: &invoice_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "invoice_id": input.invoice_id,
-                        "customer_id": customer_id,
-                        "activity_type": input.activity_type.to_string(),
-                        "dunning_letter_type": input.dunning_letter_type.map(|d| d.to_string()),
-                    }),
-                },
-            )?;
-            Ok(customer_id)
-        })?;
-
-        Ok(CollectionActivity {
-            id,
-            invoice_id: input.invoice_id,
-            customer_id,
-            activity_type: input.activity_type,
-            activity_date: now,
-            dunning_letter_type: input.dunning_letter_type,
-            notes: input.notes,
-            contact_method: input.contact_method,
-            contact_result: input.contact_result,
-            promise_to_pay_date: input.promise_to_pay_date,
-            promise_to_pay_amount: input.promise_to_pay_amount,
-            performed_by: input.performed_by,
-            created_at: now,
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::log_collection_activity_tx(tx, &input))
     }
 
     fn list_collection_activities(
@@ -1292,27 +1407,8 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
         invoice_id: InvoiceId,
         status: CollectionStatus,
     ) -> Result<()> {
-        let invoice_str = invoice_id.to_string();
         with_immediate_transaction(&self.pool, |tx| {
-            let rows = tx.execute(
-                "UPDATE invoices SET collection_status = ?1 WHERE id = ?2",
-                params![status.to_string(), &invoice_str],
-            )?;
-            if rows > 0 {
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "invoice.collection_status_changed",
-                        aggregate_type: "invoice",
-                        aggregate_id: &invoice_str,
-                        payload: serde_json::json!({
-                            "invoice_id": invoice_str,
-                            "collection_status": status.to_string(),
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
+            Self::update_collection_status_tx(tx, invoice_id, status)
         })
     }
 
@@ -1436,85 +1532,8 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
         letter_type: DunningLetterType,
         sent_by: Option<&str>,
     ) -> Result<CollectionActivity> {
-        let new_status = match letter_type {
-            DunningLetterType::Reminder1 => CollectionStatus::Reminder1Sent,
-            DunningLetterType::Reminder2 => CollectionStatus::Reminder2Sent,
-            DunningLetterType::Reminder3 => CollectionStatus::Reminder3Sent,
-            DunningLetterType::DemandLetter | DunningLetterType::CollectionNotice => {
-                CollectionStatus::InCollections
-            }
-            _ => CollectionStatus::InCollections,
-        };
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let invoice_uuid: Uuid = invoice_id.into();
-        let invoice_str = invoice_uuid.to_string();
-        let notes = Some(format!("Sent {letter_type} dunning letter"));
-        let performed_by = sent_by.map(std::string::ToString::to_string);
-
-        let customer_id = with_immediate_transaction(&self.pool, |tx| {
-            let customer_str: String = tx.query_row(
-                "SELECT customer_id FROM invoices WHERE id = ?1",
-                params![&invoice_str],
-                |row| row.get(0),
-            )?;
-            let customer_id = parse_uuid_row(&customer_str, "invoice", "customer_id")?;
-            let rows = tx.execute(
-                "UPDATE invoices SET last_dunning_date = datetime('now'), dunning_count = COALESCE(dunning_count, 0) + 1, collection_status = ?1 WHERE id = ?2",
-                params![new_status.to_string(), &invoice_str],
-            )?;
-            if rows != 1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            tx.execute(
-                "INSERT INTO ar_collection_activities (id, invoice_id, customer_id, activity_type, activity_date, dunning_letter_type, notes, contact_method, contact_result, promise_to_pay_date, promise_to_pay_amount, performed_by, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, NULL, NULL, ?8, ?9)",
-                params![
-                    &id_str,
-                    &invoice_str,
-                    &customer_str,
-                    CollectionActivityType::DunningLetterSent.to_string(),
-                    &now_str,
-                    letter_type.to_string(),
-                    &notes,
-                    &performed_by,
-                    &now_str
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ar_dunning.letter_sent",
-                    aggregate_type: "invoice",
-                    aggregate_id: &invoice_str,
-                    payload: serde_json::json!({
-                        "activity_id": id_str,
-                        "invoice_id": invoice_uuid,
-                        "customer_id": customer_id,
-                        "letter_type": letter_type.to_string(),
-                        "collection_status": new_status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(customer_id)
-        })?;
-
-        Ok(CollectionActivity {
-            id,
-            invoice_id: invoice_uuid,
-            customer_id,
-            activity_type: CollectionActivityType::DunningLetterSent,
-            activity_date: now,
-            dunning_letter_type: Some(letter_type),
-            notes,
-            contact_method: None,
-            contact_result: None,
-            promise_to_pay_date: None,
-            promise_to_pay_amount: None,
-            performed_by,
-            created_at: now,
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::send_dunning_letter_tx(tx, invoice_id, letter_type, sent_by)
         })
     }
 

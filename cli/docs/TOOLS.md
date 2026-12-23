@@ -5,25 +5,25 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1082 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1097 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 225 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 606 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 621 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1097 | every domain |
+| all | 1112 | every domain |
 | checkout | 177 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 225 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 255 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
-| finance | 193 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
+| finance | 208 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
@@ -57,7 +57,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [agent-runtime](#agent-runtime) | experimental | 29 |
 | [shipments](#shipments) | core | 21 |
 | [suppliers](#suppliers) | extended | 12 |
-| [invoices](#invoices) | extended | 7 |
+| [invoices](#invoices) | extended | 15 |
 | [warranties](#warranties) | extended | 10 |
 | [import](#import) | experimental | 12 |
 | [policies](#policies) | extended | 5 |
@@ -97,8 +97,8 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [warehouse](#warehouse) | extended | 20 |
 | [receiving](#receiving) | extended | 17 |
 | [fulfillment](#fulfillment) | extended | 20 |
-| [accounts-payable](#accounts-payable) | extended | 27 |
-| [accounts-receivable](#accounts-receivable) | extended | 19 |
+| [accounts-payable](#accounts-payable) | extended | 31 |
+| [accounts-receivable](#accounts-receivable) | extended | 22 |
 | [cost-accounting](#cost-accounting) | extended | 14 |
 | [credit](#credit) | extended | 15 |
 | [backorders](#backorders) | extended | 20 |
@@ -710,6 +710,14 @@ Tier: **extended**
 | `void_invoice` | extended | admin | Void an invoice so it can no longer be paid or collected. |
 | `record_invoice_payment` | extended | admin | Record payment on an invoice. |
 | `get_overdue_invoices` | extended | read | Get all overdue invoices. |
+| `update_invoice` | extended | write | Update mutable fields on a draft invoice. |
+| `mark_invoice_viewed` | extended | write | Mark a sent invoice as viewed by the customer. |
+| `dispute_invoice` | extended | admin | Mark an invoice as disputed. |
+| `write_off_invoice` | extended | admin | Write off the remaining open receivable balance of an invoice as uncollectible bad debt. |
+| `add_invoice_item` | extended | write | Add a line item to a draft invoice. |
+| `update_invoice_item` | extended | write | Update a line item on a draft invoice. |
+| `remove_invoice_item` | extended | write | Remove a line item from a draft invoice. |
+| `recalculate_invoice` | extended | write | Recalculate totals and balance due on an invoice from its line items. |
 
 ## warranties
 
@@ -1423,6 +1431,10 @@ Tier: **extended**
 | `get_ap_supplier_summary` | extended | read | Get accounts payable outstanding balance, overdue total, and payment summary for a supplier. |
 | `get_bill_payment_allocations` | extended | read | List bill allocations showing how an AP payment was distributed across supplier bills. |
 | `get_payment_run_bills` | extended | read | List supplier bills included in an AP payment run. |
+| `update_bill` | extended | write | Update mutable metadata on an open accounts payable bill. |
+| `add_bill_item` | extended | write | Add a line item to a draft or pending accounts payable bill. |
+| `remove_bill_item` | extended | write | Remove a line item from a draft or pending accounts payable bill. |
+| `clear_bill_payment` | extended | admin | Mark a pending or processed accounts payable payment as cleared by the bank. |
 
 ## accounts-receivable
 
@@ -1449,6 +1461,9 @@ Tier: **extended**
 | `get_invoices_due_for_dunning` | extended | read | List overdue invoices eligible for dunning reminders and collection follow-up. |
 | `list_collection_activities` | extended | read | List AR collection and dunning activities with optional customer, invoice, and status filters. |
 | `generate_ar_statement` | extended | read | Generate a customer accounts receivable statement for an optional date range. |
+| `log_collection_activity` | extended | write | Log an accounts receivable collection activity or promise-to-pay on an invoice. |
+| `update_collection_status` | extended | write | Update the accounts receivable collection status of an invoice. |
+| `send_dunning_letter` | extended | write | Record sending a dunning letter on an overdue invoice and advance its collection status. |
 
 ## cost-accounting
 

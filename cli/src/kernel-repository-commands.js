@@ -1817,6 +1817,37 @@ export const repositoryCommands = Object.freeze({
     entity: 'bill',
     payload: (params) => fields(params, ['billId']),
   },
+  update_bill: {
+    capability: 'ap.bill.update',
+    entity: 'bill',
+    payload: (params) => ({
+      bill_id: params.billId,
+      update: fields(params, ['dueDate', 'paymentTerms', 'referenceNumber', 'memo']),
+    }),
+  },
+  add_bill_item: {
+    capability: 'ap.bill.item.add',
+    entity: 'item',
+    payload: (params) => ({
+      bill_id: params.billId,
+      item: fields(params, [
+        'description',
+        'accountCode',
+        'quantity',
+        'unitPrice',
+        'taxRate',
+        'poLineId',
+      ]),
+    }),
+  },
+  remove_bill_item: {
+    capability: 'ap.bill.item.remove',
+    payload: (params) => fields(params, ['itemId']),
+  },
+  clear_bill_payment: {
+    capability: 'ap.payment.clear',
+    payload: (params) => fields(params, ['paymentId']),
+  },
   create_invoice: {
     capability: 'invoices.create',
     entity: 'invoice',
@@ -1845,6 +1876,73 @@ export const repositoryCommands = Object.freeze({
       invoice_id: params.invoiceId,
       payment: fields(params, ['amount', 'paymentId', 'paymentMethod', 'reference']),
     }),
+  },
+  update_invoice: {
+    capability: 'invoices.update',
+    entity: 'invoice',
+    payload: (params) => ({
+      invoice_id: params.invoiceId,
+      update: fields(params, [
+        'dueDate',
+        'paymentTerms',
+        'billingName',
+        'billingEmail',
+        'billingAddress',
+        'billingCity',
+        'billingState',
+        'billingPostalCode',
+        'billingCountry',
+        'discountAmount',
+        'discountPercent',
+        'taxAmount',
+        'taxRate',
+        'shippingAmount',
+        'poNumber',
+        'notes',
+        'terms',
+        'footer',
+      ]),
+    }),
+  },
+  mark_invoice_viewed: {
+    capability: 'invoices.mark_viewed',
+    entity: 'invoice',
+    payload: (params) => fields(params, ['invoiceId']),
+  },
+  dispute_invoice: {
+    capability: 'invoices.dispute',
+    entity: 'invoice',
+    payload: (params) => fields(params, ['invoiceId']),
+  },
+  write_off_invoice: {
+    capability: 'invoices.write_off',
+    entity: 'invoice',
+    payload: (params) => fields(params, ['invoiceId']),
+  },
+  add_invoice_item: {
+    capability: 'invoices.item.add',
+    entity: 'item',
+    payload: (params) => ({
+      invoice_id: params.invoiceId,
+      item: fields(params, ['sku', 'description', 'quantity', 'unitPrice']),
+    }),
+  },
+  update_invoice_item: {
+    capability: 'invoices.item.update',
+    entity: 'item',
+    payload: (params) => ({
+      item_id: params.itemId,
+      item: fields(params, ['sku', 'description', 'quantity', 'unitPrice']),
+    }),
+  },
+  remove_invoice_item: {
+    capability: 'invoices.item.remove',
+    payload: (params) => fields(params, ['itemId']),
+  },
+  recalculate_invoice: {
+    capability: 'invoices.recalculate',
+    entity: 'invoice',
+    payload: (params) => fields(params, ['invoiceId']),
   },
   create_credit_memo: {
     capability: 'ar.credit_memo.create',
@@ -1892,6 +1990,30 @@ export const repositoryCommands = Object.freeze({
   unapply_invoice_payment: {
     capability: 'ar.payment.unapply',
     payload: (params) => fields(params, ['applicationId']),
+  },
+  log_collection_activity: {
+    capability: 'ar.collection.log',
+    entity: 'activity',
+    payload: (params) =>
+      fields(params, [
+        'invoiceId',
+        'activityType',
+        'dunningLetterType',
+        'notes',
+        'contactMethod',
+        'contactResult',
+        'promiseToPayDate',
+        'promiseToPayAmount',
+      ]),
+  },
+  update_collection_status: {
+    capability: 'ar.collection.status.update',
+    payload: (params) => fields(params, ['invoiceId', 'status']),
+  },
+  send_dunning_letter: {
+    capability: 'ar.dunning.send',
+    entity: 'activity',
+    payload: (params) => fields(params, ['invoiceId', 'letterType']),
   },
   create_journal_entry: {
     capability: 'ledger.journal.draft',

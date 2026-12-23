@@ -55,12 +55,15 @@ pub enum CollectionStatus {
     None,
     /// First payment reminder has been sent to the customer.
     #[strum(serialize = "reminder_1_sent")]
+    #[serde(alias = "reminder_1_sent")]
     Reminder1Sent,
     /// Second payment reminder has been sent to the customer.
     #[strum(serialize = "reminder_2_sent")]
+    #[serde(alias = "reminder_2_sent")]
     Reminder2Sent,
     /// Third and final reminder has been sent before escalation.
     #[strum(serialize = "reminder_3_sent")]
+    #[serde(alias = "reminder_3_sent")]
     Reminder3Sent,
     /// Account has been escalated to an internal collections team.
     InCollections,
@@ -85,12 +88,15 @@ pub enum DunningLetterType {
     /// Friendly first reminder sent shortly after the due date.
     #[default]
     #[strum(serialize = "reminder_1")]
+    #[serde(alias = "reminder_1")]
     Reminder1,
     /// Second reminder with a stronger tone.
     #[strum(serialize = "reminder_2")]
+    #[serde(alias = "reminder_2")]
     Reminder2,
     /// Final reminder before formal demand.
     #[strum(serialize = "reminder_3")]
+    #[serde(alias = "reminder_3")]
     Reminder3,
     /// Formal demand for immediate payment.
     DemandLetter,

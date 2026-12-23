@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:a590f732ba56cdfa673f9071b5f05d18a83431be177e1fae3f84c2a44e6b164f",
+  "digest": "sha256:c642013ad2cf4b7c9311058d9ef96dcde8f5e992d0d97965153e0362b6459b4b",
   "counts": {
-    "total": 1097,
+    "total": 1112,
     "readOnly": 560,
-    "mutations": 537,
-    "governed": 535,
+    "mutations": 552,
+    "governed": 550,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -1122,6 +1122,13 @@
       "commandType": "subscriptions.plan.activate"
     },
     {
+      "name": "add_bill_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "ap.bill.item.add"
+    },
+    {
       "name": "add_bom_component",
       "permission": "write",
       "mutation": true,
@@ -1141,6 +1148,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "customers.address.add"
+    },
+    {
+      "name": "add_invoice_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "invoices.item.add"
     },
     {
       "name": "add_order_item",
@@ -2405,6 +2419,13 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "clear_bill_payment",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "ap.payment.clear"
+    },
+    {
       "name": "clear_cart_items",
       "permission": "delete",
       "mutation": true,
@@ -3535,6 +3556,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "ap.bill.dispute"
+    },
+    {
+      "name": "dispute_invoice",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "invoices.dispute"
     },
     {
       "name": "earn_points",
@@ -6353,6 +6381,13 @@
       "commandType": "ledger.period.lock"
     },
     {
+      "name": "log_collection_activity",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "ar.collection.log"
+    },
+    {
       "name": "map_purgatory_line",
       "permission": "write",
       "mutation": true,
@@ -6393,6 +6428,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "warehouse.inbound.in_transit"
+    },
+    {
+      "name": "mark_invoice_viewed",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "invoices.mark_viewed"
     },
     {
       "name": "mark_payment_processing",
@@ -6599,6 +6641,13 @@
       "commandType": "carts.recalculate"
     },
     {
+      "name": "recalculate_invoice",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "invoices.recalculate"
+    },
+    {
       "name": "receive_inbound_shipment_line",
       "permission": "write",
       "mutation": true,
@@ -6794,6 +6843,13 @@
       "commandType": "inventory.reservation.release"
     },
     {
+      "name": "remove_bill_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "ap.bill.item.remove"
+    },
+    {
       "name": "remove_cart_discount",
       "permission": "delete",
       "mutation": true,
@@ -6813,6 +6869,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "wishlists.remove_item"
+    },
+    {
+      "name": "remove_invoice_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "invoices.item.remove"
     },
     {
       "name": "remove_order_item",
@@ -6966,6 +7029,13 @@
       "mutation": false,
       "disposition": "read_only",
       "commandType": null
+    },
+    {
+      "name": "send_dunning_letter",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "ar.dunning.send"
     },
     {
       "name": "send_invoice",
@@ -7470,6 +7540,13 @@
       "commandType": "backorders.update"
     },
     {
+      "name": "update_bill",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "ap.bill.update"
+    },
+    {
       "name": "update_cart",
       "permission": "write",
       "mutation": true,
@@ -7490,6 +7567,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "channels.update"
+    },
+    {
+      "name": "update_collection_status",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "ar.collection.status.update"
     },
     {
       "name": "update_company",
@@ -7563,6 +7647,20 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "integration_mappings.update"
+    },
+    {
+      "name": "update_invoice",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "invoices.update"
+    },
+    {
+      "name": "update_invoice_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "invoices.item.update"
     },
     {
       "name": "update_order_status",
@@ -7938,6 +8036,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "assets.write_off"
+    },
+    {
+      "name": "write_off_invoice",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "invoices.write_off"
     },
     {
       "name": "x402_circuit_status",

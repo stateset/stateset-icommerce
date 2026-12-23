@@ -1154,3 +1154,201 @@ test('strict subledgers post exact depreciation, asset disposal and revenue reco
   assert.ok(recognized.entries.every((e) => e.status === 'recognized'));
   assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });
+
+test('strict AP bill editing, line items, and payment clearing persist atomically', async (t) => {
+  const { maker, checker, commerce } = await fixture(t, 'finance', [
+    'ap.bill.create',
+    'ap.bill.update',
+    'ap.bill.item.add',
+    'ap.bill.item.remove',
+    'ap.bill.approve',
+    'ap.payment.create',
+    'ap.payment.clear',
+  ]);
+
+  const supplier = await commerce.purchaseOrders.createSupplier({
+    name: 'Acme Components',
+    email: 'ap@acme.example',
+  });
+  const dueDate = new Date(Date.now() + 14 * 86_400_000).toISOString();
+  const newDueDate = new Date(Date.now() + 30 * 86_400_000).toISOString();
+
+  const { bill } = await call(maker, 'create_bill', {
+    supplierId: supplier.id,
+    dueDate,
+    currency: 'USD',
+    paymentTerms: 'NET15',
+    items: [{ description: 'Base chassis', quantity: '2', unitPrice: '100.00' }],
+  });
+
+  const { bill: updatedBill } = await call(maker, 'update_bill', {
+    billId: bill.id,
+    dueDate: newDueDate,
+    paymentTerms: 'NET30',
+    referenceNumber: 'INV-ACME-42',
+    memo: 'Updated terms after review',
+  });
+  assert.equal(updatedBill.payment_terms, 'NET30');
+  assert.equal(updatedBill.reference_number, 'INV-ACME-42');
+
+  const { item: addedItem } = await call(maker, 'add_bill_item', {
+    billId: bill.id,
+    description: 'Expedited freight',
+    quantity: '1',
+    unitPrice: '50.00',
+  });
+  assert.equal(addedItem.bill_id, bill.id);
+  const afterAdd = await commerce.accountsPayable.getBill(bill.id);
+  assert.match(afterAdd.totalAmount, /^250(?:\.0+)?$/);
+
+  const removed = await maker.executeTool('remove_bill_item', { itemId: addedItem.id });
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+  assert.equal(removed.result.receipt.status, 'succeeded');
+  const afterRemove = await commerce.accountsPayable.getBill(bill.id);
+  assert.match(afterRemove.totalAmount, /^200(?:\.0+)?$/);
+
+  await call(checker, 'approve_bill', { billId: bill.id });
+  const paymentRes = await checker.executeTool('create_bill_payment', {
+    supplierId: supplier.id,
+    paymentMethod: 'ach',
+    amount: '200.00',
+    currency: 'USD',
+    allocations: [{ billId: bill.id, amount: '200.00' }],
+  });
+  assert.equal(paymentRes.ok, true, JSON.stringify(paymentRes));
+  const paymentId = paymentRes.result.result.id;
+
+  const clearedRes = await checker.executeTool('clear_bill_payment', { paymentId });
+  assert.equal(clearedRes.ok, true, JSON.stringify(clearedRes));
+  assert.equal(clearedRes.result.result.status, 'cleared');
+
+  const storedPayment = await commerce.accountsPayable.getPayment(paymentId);
+  assert.equal(storedPayment.status, 'cleared');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict invoice lifecycle, line item edits, write-off, and AR collections & dunning', async (t) => {
+  const { checker, commerce } = await fixture(t, 'finance', [
+    'invoices.create',
+    'invoices.update',
+    'invoices.item.add',
+    'invoices.item.update',
+    'invoices.item.remove',
+    'invoices.recalculate',
+    'invoices.send',
+    'invoices.mark_viewed',
+    'invoices.dispute',
+    'invoices.write_off',
+    'ar.collection.log',
+    'ar.collection.status.update',
+    'ar.dunning.send',
+  ]);
+
+  const customer = await commerce.customers.create({
+    email: 'billing@northstar.example',
+    firstName: 'Nora',
+    lastName: 'Vance',
+  });
+
+  const { invoice } = await call(checker, 'create_invoice', {
+    customerId: customer.id,
+    currency: 'USD',
+    items: JSON.stringify([
+      { description: 'Annual platform license', quantity: '1', unitPrice: '100.00' },
+    ]),
+  });
+
+  const { invoice: updated } = await call(checker, 'update_invoice', {
+    invoiceId: invoice.id,
+    paymentTerms: 'NET30',
+    poNumber: 'PO-9001',
+    billingName: 'Northstar Labs',
+    notes: 'Updated draft terms',
+  });
+  assert.equal(updated.payment_terms, 'NET30');
+  assert.equal(updated.po_number, 'PO-9001');
+
+  const { item: extraLine } = await call(checker, 'add_invoice_item', {
+    invoiceId: invoice.id,
+    description: 'Onboarding package',
+    sku: 'SVC-ONBOARD',
+    quantity: '1',
+    unitPrice: '50.00',
+  });
+  assert.equal(extraLine.invoice_id, invoice.id);
+
+  const { item: editedLine } = await call(checker, 'update_invoice_item', {
+    itemId: extraLine.id,
+    description: 'Enterprise onboarding package',
+    sku: 'SVC-ONBOARD-ENT',
+    quantity: '2',
+    unitPrice: '40.00',
+  });
+  assert.equal(editedLine.description, 'Enterprise onboarding package');
+
+  const { invoice: recalculated } = await call(checker, 'recalculate_invoice', {
+    invoiceId: invoice.id,
+  });
+  assert.match(recalculated.total, /^180(?:\.0+)?$/);
+
+  const removedLine = await checker.executeTool('remove_invoice_item', { itemId: extraLine.id });
+  assert.equal(removedLine.ok, true, JSON.stringify(removedLine));
+  const afterLineRemove = await commerce.invoices.get(invoice.id);
+  assert.match(afterLineRemove.total, /^100(?:\.0+)?$/);
+
+  await call(checker, 'send_invoice', { invoiceId: invoice.id });
+  const { invoice: viewed } = await call(checker, 'mark_invoice_viewed', {
+    invoiceId: invoice.id,
+  });
+  assert.equal(viewed.status, 'viewed');
+
+  const { activity: logged } = await call(checker, 'log_collection_activity', {
+    invoiceId: invoice.id,
+    activityType: 'promise_to_pay',
+    notes: 'Customer committed to wire next week',
+    contactMethod: 'phone',
+    contactResult: 'reached_ap',
+    promiseToPayDate: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    promiseToPayAmount: '100.00',
+  });
+  assert.equal(logged.invoice_id, invoice.id);
+  assert.equal(logged.activity_type, 'promise_to_pay');
+  assert.ok(logged.performed_by, 'kernel binds performed_by from operator principal');
+
+  const statusRes = await checker.executeTool('update_collection_status', {
+    invoiceId: invoice.id,
+    status: 'promise_to_pay',
+  });
+  assert.equal(statusRes.ok, true, JSON.stringify(statusRes));
+  assert.equal(statusRes.result.result, 'promise_to_pay');
+
+  const { activity: dunning } = await call(checker, 'send_dunning_letter', {
+    invoiceId: invoice.id,
+    letterType: 'reminder_1',
+  });
+  assert.equal(dunning.invoice_id, invoice.id);
+  assert.equal(dunning.activity_type, 'dunning_letter_sent');
+  assert.ok(dunning.performed_by, 'kernel binds sent_by from operator principal');
+
+  const { invoice: disputed } = await call(checker, 'dispute_invoice', { invoiceId: invoice.id });
+  assert.equal(disputed.status, 'disputed');
+
+  const { invoice: badDebt } = await call(checker, 'create_invoice', {
+    customerId: customer.id,
+    currency: 'USD',
+    items: JSON.stringify([
+      { description: 'Uncollectible consulting', quantity: '1', unitPrice: '75.00' },
+    ]),
+  });
+  await call(checker, 'send_invoice', { invoiceId: badDebt.id });
+  const { invoice: writtenOff } = await call(checker, 'write_off_invoice', {
+    invoiceId: badDebt.id,
+  });
+  assert.equal(writtenOff.status, 'written_off');
+  assert.match(writtenOff.balance_due, /^0(?:\.0+)?$/);
+
+  const writeOffs = await commerce.accountsReceivable.listWriteOffs({ invoiceId: badDebt.id });
+  assert.equal(writeOffs.length, 1);
+  assert.match(writeOffs[0].amount, /^75(?:\.0+)?$/);
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});

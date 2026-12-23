@@ -1219,6 +1219,70 @@ impl SqliteKernelExecutor {
         })
     }
 
+    /// Execute `ap.bill.update` under the configured kernel policy.
+    pub fn execute_update_bill(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateBillCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Bill>> {
+        self.repository_step(command, "ap.bill.update", "bill", "ap.bill.update.v1", |tx| {
+            let p = &command.payload;
+            let result =
+                ApRepo::update_bill_tx(tx, p.bill_id, &p.update).map_err(db::map_db_error)?;
+            Ok((result.id.to_string(), result))
+        })
+    }
+
+    /// Execute `ap.bill.item.add` under the configured kernel policy.
+    pub fn execute_add_bill_item(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddBillItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::BillItem>> {
+        self.repository_step(command, "ap.bill.item.add", "bill", "ap.bill.item.add.v1", |tx| {
+            let p = &command.payload;
+            let result =
+                ApRepo::add_bill_item_tx(tx, p.bill_id, &p.item).map_err(db::map_db_error)?;
+            Ok((result.bill_id.to_string(), result))
+        })
+    }
+
+    /// Execute `ap.bill.item.remove` under the configured kernel policy.
+    pub fn execute_remove_bill_item(
+        &self,
+        command: &CommandEnvelope<stateset_core::BillItemTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "ap.bill.item.remove",
+            "bill",
+            "ap.bill.item.remove.v1",
+            |tx| {
+                let p = &command.payload;
+                let bill_id =
+                    ApRepo::remove_bill_item_tx(tx, p.item_id).map_err(db::map_db_error)?;
+                Ok((bill_id.to_string(), p.item_id))
+            },
+        )
+    }
+
+    /// Execute `ap.payment.clear` under the configured kernel policy.
+    pub fn execute_clear_bill_payment(
+        &self,
+        command: &CommandEnvelope<stateset_core::BillPaymentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::BillPayment>> {
+        self.repository_step(
+            command,
+            "ap.payment.clear",
+            "ap_payment",
+            "ap.payment.clear.v1",
+            |tx| {
+                let p = &command.payload;
+                let result =
+                    ApRepo::clear_payment_tx(tx, p.payment_id).map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
     /// Execute `ap.run.create` under the configured kernel policy.
     pub fn execute_create_bill_payment_run(
         &self,
@@ -1447,6 +1511,78 @@ impl SqliteKernelExecutor {
             },
         )
     }
+
+    /// Execute `ar.collection.log` under the configured kernel policy.
+    pub fn execute_log_collection_activity(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateCollectionActivity>,
+    ) -> Result<ExecutionReceipt<stateset_core::CollectionActivity>> {
+        self.repository_step(
+            command,
+            "ar.collection.log",
+            "ar_collection_activity",
+            "ar.collection.log.v1",
+            |tx| {
+                let p = &command.payload;
+                let request = stateset_core::CreateCollectionActivity {
+                    performed_by: Some(command.principal.id.clone()),
+                    ..p.clone()
+                };
+                let result = db::SqliteAccountsReceivableRepository::log_collection_activity_tx(
+                    tx, &request,
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `ar.collection.status.update` under the configured kernel policy.
+    pub fn execute_update_collection_status(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateCollectionStatusCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::CollectionStatus>> {
+        self.repository_step(
+            command,
+            "ar.collection.status.update",
+            "invoice",
+            "ar.collection.status.update.v1",
+            |tx| {
+                let p = &command.payload;
+                db::SqliteAccountsReceivableRepository::update_collection_status_tx(
+                    tx,
+                    p.invoice_id,
+                    p.status,
+                )
+                .map_err(db::map_db_error)?;
+                Ok((p.invoice_id.to_string(), p.status))
+            },
+        )
+    }
+
+    /// Execute `ar.dunning.send` under the configured kernel policy.
+    pub fn execute_send_dunning_letter(
+        &self,
+        command: &CommandEnvelope<stateset_core::SendDunningLetterCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::CollectionActivity>> {
+        self.repository_step(
+            command,
+            "ar.dunning.send",
+            "ar_collection_activity",
+            "ar.dunning.send.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteAccountsReceivableRepository::send_dunning_letter_tx(
+                    tx,
+                    p.invoice_id,
+                    p.letter_type,
+                    Some(command.principal.id.as_str()),
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
     /// Execute `invoices.create` under the configured kernel policy.
     pub fn execute_create_invoice(
         &self,
@@ -1511,6 +1647,142 @@ impl SqliteKernelExecutor {
                 let (amount, currency) = (p.payment.amount, result.currency);
                 let counterparty = Some(format!("customer:{}", result.customer_id));
                 Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Execute `invoices.update` under the configured kernel policy.
+    pub fn execute_update_invoice(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateInvoiceCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_step(command, "invoices.update", "invoice", "invoices.update.v1", |tx| {
+            let p = &command.payload;
+            let result = db::SqliteInvoiceRepository::update_tx(tx, p.invoice_id, &p.update)?;
+            Ok((result.id.to_string(), result))
+        })
+    }
+
+    /// Execute `invoices.mark_viewed` under the configured kernel policy.
+    pub fn execute_mark_invoice_viewed(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_step(
+            command,
+            "invoices.mark_viewed",
+            "invoice",
+            "invoices.mark_viewed.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteInvoiceRepository::mark_viewed_tx(tx, p.invoice_id)
+                    .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `invoices.dispute` under the configured kernel policy.
+    pub fn execute_dispute_invoice(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_step(command, "invoices.dispute", "invoice", "invoices.dispute.v1", |tx| {
+            let p = &command.payload;
+            let result = db::SqliteInvoiceRepository::dispute_tx(tx, p.invoice_id)
+                .map_err(db::map_db_error)?;
+            Ok((result.id.to_string(), result))
+        })
+    }
+
+    /// Execute `invoices.write_off` under the configured kernel policy.
+    pub fn execute_write_off_invoice(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_money_step(
+            command,
+            "invoices.write_off",
+            "invoice",
+            "invoices.write_off.v1",
+            |tx| {
+                let p = &command.payload;
+                let (result, amount) = db::SqliteInvoiceRepository::write_off_tx(tx, p.invoice_id)?;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Execute `invoices.item.add` under the configured kernel policy.
+    pub fn execute_add_invoice_item(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddInvoiceItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::InvoiceItem>> {
+        self.repository_step(
+            command,
+            "invoices.item.add",
+            "invoice",
+            "invoices.item.add.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteInvoiceRepository::add_item_tx(tx, p.invoice_id, &p.item)?;
+                Ok((result.invoice_id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `invoices.item.update` under the configured kernel policy.
+    pub fn execute_update_invoice_item(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateInvoiceItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::InvoiceItem>> {
+        self.repository_step(
+            command,
+            "invoices.item.update",
+            "invoice",
+            "invoices.item.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteInvoiceRepository::update_item_tx(tx, p.item_id, &p.item)?;
+                Ok((result.invoice_id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `invoices.item.remove` under the configured kernel policy.
+    pub fn execute_remove_invoice_item(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceItemTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "invoices.item.remove",
+            "invoice",
+            "invoices.item.remove.v1",
+            |tx| {
+                let p = &command.payload;
+                let invoice_id = db::SqliteInvoiceRepository::remove_item_tx(tx, p.item_id)?;
+                Ok((invoice_id.to_string(), p.item_id))
+            },
+        )
+    }
+
+    /// Execute `invoices.recalculate` under the configured kernel policy.
+    pub fn execute_recalculate_invoice(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_step(
+            command,
+            "invoices.recalculate",
+            "invoice",
+            "invoices.recalculate.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteInvoiceRepository::recalculate_tx(tx, p.invoice_id)?;
+                Ok((result.id.to_string(), result))
             },
         )
     }

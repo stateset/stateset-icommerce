@@ -287,6 +287,360 @@ impl SqliteInvoiceRepository {
         )
     }
 
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InvoiceId,
+        input: &UpdateInvoice,
+    ) -> Result<Invoice> {
+        Self::require_draft(tx, id)?;
+        let now = chrono::Utc::now();
+        let invoice = tx
+            .query_row(
+                "SELECT * FROM invoices WHERE id = ?",
+                [id.to_string()],
+                Self::row_to_invoice,
+            )
+            .map_err(map_db_error)?;
+
+        let id_str = id.to_string();
+        let updated = tx
+            .execute(
+                "UPDATE invoices SET due_date = ?, payment_terms = ?, billing_name = ?, billing_email = ?,
+                 billing_address = ?, billing_city = ?, billing_state = ?, billing_postal_code = ?,
+                 billing_country = ?, discount_amount = ?, discount_percent = ?, tax_amount = ?,
+                 tax_rate = ?, shipping_amount = ?, po_number = ?, notes = ?, terms = ?, footer = ?,
+                 updated_at = ? WHERE id = ?",
+                params![
+                    input.due_date.map_or_else(|| invoice.due_date.to_rfc3339(), |d| d.to_rfc3339()),
+                    input.payment_terms.clone().or(invoice.payment_terms),
+                    input.billing_name.clone().or(invoice.billing_name),
+                    input.billing_email.clone().or(invoice.billing_email),
+                    input.billing_address.clone().or(invoice.billing_address),
+                    input.billing_city.clone().or(invoice.billing_city),
+                    input.billing_state.clone().or(invoice.billing_state),
+                    input.billing_postal_code.clone().or(invoice.billing_postal_code),
+                    input.billing_country.clone().or(invoice.billing_country),
+                    input.discount_amount.unwrap_or(invoice.discount_amount).to_string(),
+                    input.discount_percent.map(|d| d.to_string()).or(invoice.discount_percent.map(|d| d.to_string())),
+                    input.tax_amount.unwrap_or(invoice.tax_amount).to_string(),
+                    input.tax_rate.map(|d| d.to_string()).or(invoice.tax_rate.map(|d| d.to_string())),
+                    input.shipping_amount.unwrap_or(invoice.shipping_amount).to_string(),
+                    input.po_number.clone().or(invoice.po_number),
+                    input.notes.clone().or(invoice.notes),
+                    input.terms.clone().or(invoice.terms),
+                    input.footer.clone().or(invoice.footer),
+                    now.to_rfc3339(),
+                    &id_str,
+                ],
+            )
+            .map_err(map_db_error)?;
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 invoice row updated, affected {updated}"
+            )));
+        }
+
+        Self::recalculate_with_conn(tx, id)?;
+        let invoice = Self::get_invoice_with_conn(tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.updated",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "status": invoice.status.to_string(),
+                    "subtotal": invoice.subtotal.to_string(),
+                    "discount_amount": invoice.discount_amount.to_string(),
+                    "tax_amount": invoice.tax_amount.to_string(),
+                    "shipping_amount": invoice.shipping_amount.to_string(),
+                    "total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                    "currency": invoice.currency.as_str(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(invoice)
+    }
+
+    pub(super) fn mark_viewed_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InvoiceId,
+    ) -> rusqlite::Result<Invoice> {
+        let now = chrono::Utc::now();
+        let now_str = now.to_rfc3339();
+        let id_str = id.to_string();
+
+        let updated = tx.execute(
+            "UPDATE invoices SET status = CASE WHEN status = 'sent' THEN 'viewed' ELSE status END,
+             viewed_at = COALESCE(viewed_at, ?), updated_at = ? WHERE id = ?",
+            params![&now_str, &now_str, &id_str],
+        )?;
+        if updated != 1 {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM invoices WHERE id = ?)",
+                [&id_str],
+                |row| row.get(0),
+            )?;
+            return Err(Self::to_rusqlite(if exists {
+                CommerceError::DatabaseError(format!(
+                    "Expected 1 invoice row updated marking viewed, affected {updated}"
+                ))
+            } else {
+                CommerceError::NotFound
+            }));
+        }
+
+        let invoice = Self::get_invoice_with_conn(tx, id)
+            .map_err(Self::to_rusqlite)?
+            .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound))?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.viewed",
+                aggregate_type: "invoice",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &id_str,
+                    "invoice_number": &invoice.invoice_number,
+                    "status": invoice.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(invoice)
+    }
+
+    pub(super) fn write_off_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: InvoiceId,
+    ) -> Result<(Invoice, Decimal)> {
+        let invoice = Self::get_invoice_with_conn(tx, id)?.ok_or(CommerceError::NotFound)?;
+        if !crate::rules::invoices::open_for_write_off(invoice.status) {
+            return Err(CommerceError::Conflict(format!(
+                "Cannot write off invoice {} with status {}",
+                invoice.id, invoice.status
+            )));
+        }
+        let amount = invoice.balance_due;
+        let input = stateset_core::CreateWriteOff {
+            invoice_id: invoice.id.into(),
+            amount,
+            reason: stateset_core::WriteOffReason::Uncollectible,
+            notes: Some("Invoice write-off".into()),
+            approved_by: None,
+        };
+        super::accounts_receivable::SqliteAccountsReceivableRepository::create_write_off_tx(
+            tx, &input,
+        )
+        .map_err(map_db_error)?;
+        let updated = Self::get_invoice_with_conn(tx, id)?.ok_or(CommerceError::NotFound)?;
+        Ok((updated, amount))
+    }
+
+    pub(super) fn add_item_tx(
+        tx: &rusqlite::Transaction<'_>,
+        invoice_id: InvoiceId,
+        item: &CreateInvoiceItem,
+    ) -> Result<InvoiceItem> {
+        Self::require_draft(tx, invoice_id)?;
+        let id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+        let line_total = item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
+            + item.tax_amount.unwrap_or_default();
+
+        let inserted = tx
+            .execute(
+                "INSERT INTO invoice_items (id, invoice_id, order_item_id, product_id, sku, description,
+                 quantity, unit_of_measure, unit_price, discount_amount, tax_amount, line_total,
+                 sort_order, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    id.to_string(),
+                    invoice_id.to_string(),
+                    item.order_item_id.map(|id| id.to_string()),
+                    item.product_id.map(|id| id.to_string()),
+                    &item.sku,
+                    &item.description,
+                    item.quantity.to_string(),
+                    &item.unit_of_measure,
+                    item.unit_price.to_string(),
+                    item.discount_amount.unwrap_or_default().to_string(),
+                    item.tax_amount.unwrap_or_default().to_string(),
+                    line_total.to_string(),
+                    item.sort_order.unwrap_or(0),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if inserted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 invoice_item row inserted, affected {inserted}"
+            )));
+        }
+
+        let mut stmt =
+            tx.prepare("SELECT * FROM invoice_items WHERE id = ?").map_err(map_db_error)?;
+        let created =
+            stmt.query_row([id.to_string()], Self::row_to_invoice_item).map_err(map_db_error)?;
+        drop(stmt);
+        Self::recalculate_with_conn(tx, invoice_id)?;
+        let invoice =
+            Self::get_invoice_with_conn(tx, invoice_id)?.ok_or(CommerceError::NotFound)?;
+        let invoice_id_str = invoice_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.item_added",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &invoice_id_str,
+                    "item_id": created.id.to_string(),
+                    "sku": &created.sku,
+                    "quantity": created.quantity.to_string(),
+                    "unit_price": created.unit_price.to_string(),
+                    "line_total": created.line_total.to_string(),
+                    "invoice_total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(created)
+    }
+
+    pub(super) fn update_item_tx(
+        tx: &rusqlite::Transaction<'_>,
+        item_id: Uuid,
+        item: &CreateInvoiceItem,
+    ) -> Result<InvoiceItem> {
+        let invoice_id: String = tx
+            .query_row(
+                "SELECT invoice_id FROM invoice_items WHERE id=?1",
+                [item_id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(map_db_error)?;
+        let invoice_id = invoice_id
+            .parse::<InvoiceId>()
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        Self::require_draft(tx, invoice_id)?;
+        let now = chrono::Utc::now();
+        let line_total = item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
+            + item.tax_amount.unwrap_or_default();
+
+        let updated = tx
+            .execute(
+                "UPDATE invoice_items SET sku = ?, description = ?, quantity = ?, unit_of_measure = ?,
+                 unit_price = ?, discount_amount = ?, tax_amount = ?, line_total = ?, sort_order = ?,
+                 updated_at = ? WHERE id = ?",
+                params![
+                    &item.sku,
+                    &item.description,
+                    item.quantity.to_string(),
+                    &item.unit_of_measure,
+                    item.unit_price.to_string(),
+                    item.discount_amount.unwrap_or_default().to_string(),
+                    item.tax_amount.unwrap_or_default().to_string(),
+                    line_total.to_string(),
+                    item.sort_order.unwrap_or(0),
+                    now.to_rfc3339(),
+                    item_id.to_string(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if updated != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 invoice_item row updated, affected {updated}"
+            )));
+        }
+
+        let mut stmt =
+            tx.prepare("SELECT * FROM invoice_items WHERE id = ?").map_err(map_db_error)?;
+        let updated_item = stmt
+            .query_row([item_id.to_string()], Self::row_to_invoice_item)
+            .map_err(map_db_error)?;
+        drop(stmt);
+        Self::recalculate_with_conn(tx, invoice_id)?;
+        let invoice =
+            Self::get_invoice_with_conn(tx, invoice_id)?.ok_or(CommerceError::NotFound)?;
+        let invoice_id_str = invoice_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.item_updated",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &invoice_id_str,
+                    "item_id": updated_item.id.to_string(),
+                    "sku": &updated_item.sku,
+                    "quantity": updated_item.quantity.to_string(),
+                    "unit_price": updated_item.unit_price.to_string(),
+                    "line_total": updated_item.line_total.to_string(),
+                    "invoice_total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated_item)
+    }
+
+    pub(super) fn remove_item_tx(
+        tx: &rusqlite::Transaction<'_>,
+        item_id: Uuid,
+    ) -> Result<InvoiceId> {
+        let invoice_id: String = tx
+            .query_row(
+                "SELECT invoice_id FROM invoice_items WHERE id=?1",
+                [item_id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(map_db_error)?;
+        let invoice_id = invoice_id
+            .parse::<InvoiceId>()
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        Self::require_draft(tx, invoice_id)?;
+        let deleted = tx
+            .execute("DELETE FROM invoice_items WHERE id = ?", [item_id.to_string()])
+            .map_err(map_db_error)?;
+        if deleted != 1 {
+            return Err(CommerceError::DatabaseError(format!(
+                "Expected 1 invoice_item row deleted, affected {deleted}"
+            )));
+        }
+        Self::recalculate_with_conn(tx, invoice_id)?;
+        let invoice =
+            Self::get_invoice_with_conn(tx, invoice_id)?.ok_or(CommerceError::NotFound)?;
+        let invoice_id_str = invoice_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "invoice.item_removed",
+                aggregate_type: "invoice",
+                aggregate_id: &invoice_id_str,
+                payload: serde_json::json!({
+                    "invoice_id": &invoice_id_str,
+                    "item_id": item_id.to_string(),
+                    "invoice_total": invoice.total.to_string(),
+                    "balance_due": invoice.balance_due.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(invoice_id)
+    }
+
+    pub(super) fn recalculate_tx(tx: &rusqlite::Transaction<'_>, id: InvoiceId) -> Result<Invoice> {
+        Self::recalculate_with_conn(tx, id)?;
+        Self::get_invoice_with_conn(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
     pub(super) fn create_tx(
         tx: &rusqlite::Transaction<'_>,
         input: &CreateInvoice,
@@ -958,81 +1312,9 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     }
 
     fn update(&self, id: InvoiceId, input: UpdateInvoice) -> Result<Invoice> {
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        Self::require_draft(&tx, id)?;
-        let now = chrono::Utc::now();
-        let invoice = tx
-            .query_row(
-                "SELECT * FROM invoices WHERE id = ?",
-                [id.to_string()],
-                Self::row_to_invoice,
-            )
-            .map_err(map_db_error)?;
-
-        let id_str = id.to_string();
-        let updated = tx
-            .execute(
-                "UPDATE invoices SET due_date = ?, payment_terms = ?, billing_name = ?, billing_email = ?,
-                 billing_address = ?, billing_city = ?, billing_state = ?, billing_postal_code = ?,
-                 billing_country = ?, discount_amount = ?, discount_percent = ?, tax_amount = ?,
-                 tax_rate = ?, shipping_amount = ?, po_number = ?, notes = ?, terms = ?, footer = ?,
-                 updated_at = ? WHERE id = ?",
-                params![
-                    input.due_date.map_or_else(|| invoice.due_date.to_rfc3339(), |d| d.to_rfc3339()),
-                    input.payment_terms.or(invoice.payment_terms),
-                    input.billing_name.or(invoice.billing_name),
-                    input.billing_email.or(invoice.billing_email),
-                    input.billing_address.or(invoice.billing_address),
-                    input.billing_city.or(invoice.billing_city),
-                    input.billing_state.or(invoice.billing_state),
-                    input.billing_postal_code.or(invoice.billing_postal_code),
-                    input.billing_country.or(invoice.billing_country),
-                    input.discount_amount.unwrap_or(invoice.discount_amount).to_string(),
-                    input.discount_percent.map(|d| d.to_string()).or(invoice.discount_percent.map(|d| d.to_string())),
-                    input.tax_amount.unwrap_or(invoice.tax_amount).to_string(),
-                    input.tax_rate.map(|d| d.to_string()).or(invoice.tax_rate.map(|d| d.to_string())),
-                    input.shipping_amount.unwrap_or(invoice.shipping_amount).to_string(),
-                    input.po_number.or(invoice.po_number),
-                    input.notes.or(invoice.notes),
-                    input.terms.or(invoice.terms),
-                    input.footer.or(invoice.footer),
-                    now.to_rfc3339(),
-                    &id_str,
-                ],
-            )
-            .map_err(map_db_error)?;
-        if updated != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 invoice row updated, affected {updated}"
-            )));
-        }
-
-        Self::recalculate_with_conn(&tx, id)?;
-        let invoice = Self::get_invoice_with_conn(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "invoice.updated",
-                aggregate_type: "invoice",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "invoice_id": &id_str,
-                    "invoice_number": &invoice.invoice_number,
-                    "status": invoice.status.to_string(),
-                    "subtotal": invoice.subtotal.to_string(),
-                    "discount_amount": invoice.discount_amount.to_string(),
-                    "tax_amount": invoice.tax_amount.to_string(),
-                    "shipping_amount": invoice.shipping_amount.to_string(),
-                    "total": invoice.total.to_string(),
-                    "balance_due": invoice.balance_due.to_string(),
-                    "currency": invoice.currency.as_str(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-        tx.commit().map_err(map_db_error)?;
-        Ok(invoice)
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::update_tx(tx, id, &input).map_err(Self::to_rusqlite)
+        })
     }
 
     fn list(&self, filter: InvoiceFilter) -> Result<Vec<Invoice>> {
@@ -1132,49 +1414,7 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     }
 
     fn mark_viewed(&self, id: InvoiceId) -> Result<Invoice> {
-        let now = chrono::Utc::now();
-        let now_str = now.to_rfc3339();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let updated = tx.execute(
-                "UPDATE invoices SET status = CASE WHEN status = 'sent' THEN 'viewed' ELSE status END,
-                 viewed_at = COALESCE(viewed_at, ?), updated_at = ? WHERE id = ?",
-                params![&now_str, &now_str, &id_str],
-            )?;
-            if updated != 1 {
-                let exists: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM invoices WHERE id = ?)",
-                    [&id_str],
-                    |row| row.get(0),
-                )?;
-                return Err(Self::to_rusqlite(if exists {
-                    CommerceError::DatabaseError(format!(
-                        "Expected 1 invoice row updated marking viewed, affected {updated}"
-                    ))
-                } else {
-                    CommerceError::NotFound
-                }));
-            }
-
-            let invoice = Self::get_invoice_with_conn(tx, id)
-                .map_err(Self::to_rusqlite)?
-                .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound))?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "invoice.viewed",
-                    aggregate_type: "invoice",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "invoice_id": &id_str,
-                        "invoice_number": &invoice.invoice_number,
-                        "status": invoice.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(invoice)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::mark_viewed_tx(tx, id))
     }
 
     fn record_payment(&self, id: InvoiceId, payment: RecordInvoicePayment) -> Result<Invoice> {
@@ -1186,27 +1426,9 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     }
 
     fn write_off(&self, id: InvoiceId) -> Result<Invoice> {
-        let invoice = self.get(id)?.ok_or(CommerceError::NotFound)?;
-        // The direct write-off keeps its contract: a closed invoice is a conflict
-        // that names its status. The receivables write-off does the rest.
-        if !crate::rules::invoices::open_for_write_off(invoice.status) {
-            return Err(CommerceError::Conflict(format!(
-                "Cannot write off invoice {} with status {}",
-                invoice.id, invoice.status
-            )));
-        }
-        let input = stateset_core::CreateWriteOff {
-            invoice_id: invoice.id.into(),
-            amount: invoice.balance_due,
-            reason: stateset_core::WriteOffReason::Uncollectible,
-            notes: Some("Invoice write-off".into()),
-            approved_by: None,
-        };
-        stateset_core::AccountsReceivableRepository::create_write_off(
-            &super::accounts_receivable::SqliteAccountsReceivableRepository::new(self.pool.clone()),
-            input,
-        )?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::write_off_tx(tx, id).map(|(invoice, _)| invoice).map_err(Self::to_rusqlite)
+        })
     }
 
     fn dispute(&self, id: InvoiceId) -> Result<Invoice> {
@@ -1214,197 +1436,21 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     }
 
     fn add_item(&self, invoice_id: InvoiceId, item: CreateInvoiceItem) -> Result<InvoiceItem> {
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        Self::require_draft(&tx, invoice_id)?;
-        let id = Uuid::new_v4();
-        let now = chrono::Utc::now();
-        let line_total = item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
-            + item.tax_amount.unwrap_or_default();
-
-        let inserted = tx
-            .execute(
-                "INSERT INTO invoice_items (id, invoice_id, order_item_id, product_id, sku, description,
-                 quantity, unit_of_measure, unit_price, discount_amount, tax_amount, line_total,
-                 sort_order, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    id.to_string(),
-                    invoice_id.to_string(),
-                    item.order_item_id.map(|id| id.to_string()),
-                    item.product_id.map(|id| id.to_string()),
-                    item.sku,
-                    item.description,
-                    item.quantity.to_string(),
-                    item.unit_of_measure,
-                    item.unit_price.to_string(),
-                    item.discount_amount.unwrap_or_default().to_string(),
-                    item.tax_amount.unwrap_or_default().to_string(),
-                    line_total.to_string(),
-                    item.sort_order.unwrap_or(0),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if inserted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 invoice_item row inserted, affected {inserted}"
-            )));
-        }
-
-        let mut stmt =
-            tx.prepare("SELECT * FROM invoice_items WHERE id = ?").map_err(map_db_error)?;
-        let item =
-            stmt.query_row([id.to_string()], Self::row_to_invoice_item).map_err(map_db_error)?;
-        drop(stmt);
-        Self::recalculate_with_conn(&tx, invoice_id)?;
-        let invoice =
-            Self::get_invoice_with_conn(&tx, invoice_id)?.ok_or(CommerceError::NotFound)?;
-        let invoice_id_str = invoice_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "invoice.item_added",
-                aggregate_type: "invoice",
-                aggregate_id: &invoice_id_str,
-                payload: serde_json::json!({
-                    "invoice_id": &invoice_id_str,
-                    "item_id": item.id.to_string(),
-                    "sku": &item.sku,
-                    "quantity": item.quantity.to_string(),
-                    "unit_price": item.unit_price.to_string(),
-                    "line_total": item.line_total.to_string(),
-                    "invoice_total": invoice.total.to_string(),
-                    "balance_due": invoice.balance_due.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-        tx.commit().map_err(map_db_error)?;
-        Ok(item)
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::add_item_tx(tx, invoice_id, &item).map_err(Self::to_rusqlite)
+        })
     }
 
     fn update_item(&self, item_id: Uuid, item: CreateInvoiceItem) -> Result<InvoiceItem> {
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let invoice_id: String = tx
-            .query_row(
-                "SELECT invoice_id FROM invoice_items WHERE id=?1",
-                [item_id.to_string()],
-                |r| r.get(0),
-            )
-            .map_err(map_db_error)?;
-        let invoice_id = invoice_id
-            .parse::<InvoiceId>()
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        Self::require_draft(&tx, invoice_id)?;
-        let now = chrono::Utc::now();
-        let line_total = item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
-            + item.tax_amount.unwrap_or_default();
-
-        let updated = tx
-            .execute(
-                "UPDATE invoice_items SET sku = ?, description = ?, quantity = ?, unit_of_measure = ?,
-                 unit_price = ?, discount_amount = ?, tax_amount = ?, line_total = ?, sort_order = ?,
-                 updated_at = ? WHERE id = ?",
-                params![
-                    item.sku,
-                    item.description,
-                    item.quantity.to_string(),
-                    item.unit_of_measure,
-                    item.unit_price.to_string(),
-                    item.discount_amount.unwrap_or_default().to_string(),
-                    item.tax_amount.unwrap_or_default().to_string(),
-                    line_total.to_string(),
-                    item.sort_order.unwrap_or(0),
-                    now.to_rfc3339(),
-                    item_id.to_string(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if updated != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 invoice_item row updated, affected {updated}"
-            )));
-        }
-
-        let mut stmt =
-            tx.prepare("SELECT * FROM invoice_items WHERE id = ?").map_err(map_db_error)?;
-        let item = stmt
-            .query_row([item_id.to_string()], Self::row_to_invoice_item)
-            .map_err(map_db_error)?;
-        drop(stmt);
-        Self::recalculate_with_conn(&tx, invoice_id)?;
-        let invoice =
-            Self::get_invoice_with_conn(&tx, invoice_id)?.ok_or(CommerceError::NotFound)?;
-        let invoice_id_str = invoice_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "invoice.item_updated",
-                aggregate_type: "invoice",
-                aggregate_id: &invoice_id_str,
-                payload: serde_json::json!({
-                    "invoice_id": &invoice_id_str,
-                    "item_id": item.id.to_string(),
-                    "sku": &item.sku,
-                    "quantity": item.quantity.to_string(),
-                    "unit_price": item.unit_price.to_string(),
-                    "line_total": item.line_total.to_string(),
-                    "invoice_total": invoice.total.to_string(),
-                    "balance_due": invoice.balance_due.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-        tx.commit().map_err(map_db_error)?;
-        Ok(item)
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::update_item_tx(tx, item_id, &item).map_err(Self::to_rusqlite)
+        })
     }
 
     fn remove_item(&self, item_id: Uuid) -> Result<()> {
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let invoice_id: String = tx
-            .query_row(
-                "SELECT invoice_id FROM invoice_items WHERE id=?1",
-                [item_id.to_string()],
-                |r| r.get(0),
-            )
-            .map_err(map_db_error)?;
-        let invoice_id = invoice_id
-            .parse::<InvoiceId>()
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        Self::require_draft(&tx, invoice_id)?;
-        let deleted = tx
-            .execute("DELETE FROM invoice_items WHERE id = ?", [item_id.to_string()])
-            .map_err(map_db_error)?;
-        if deleted != 1 {
-            return Err(CommerceError::DatabaseError(format!(
-                "Expected 1 invoice_item row deleted, affected {deleted}"
-            )));
-        }
-        Self::recalculate_with_conn(&tx, invoice_id)?;
-        let invoice =
-            Self::get_invoice_with_conn(&tx, invoice_id)?.ok_or(CommerceError::NotFound)?;
-        let invoice_id_str = invoice_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "invoice.item_removed",
-                aggregate_type: "invoice",
-                aggregate_id: &invoice_id_str,
-                payload: serde_json::json!({
-                    "invoice_id": &invoice_id_str,
-                    "item_id": item_id.to_string(),
-                    "invoice_total": invoice.total.to_string(),
-                    "balance_due": invoice.balance_due.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-        tx.commit().map_err(map_db_error)?;
-        Ok(())
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::remove_item_tx(tx, item_id).map(|_| ()).map_err(Self::to_rusqlite)
+        })
     }
 
     fn get_items(&self, invoice_id: InvoiceId) -> Result<Vec<InvoiceItem>> {
@@ -1412,13 +1458,9 @@ impl InvoiceRepository for SqliteInvoiceRepository {
     }
 
     fn recalculate(&self, id: InvoiceId) -> Result<Invoice> {
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        Self::recalculate_with_conn(&tx, id)?;
-        tx.commit().map_err(map_db_error)?;
-
-        Self::get_invoice_with_conn(&conn, id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::recalculate_tx(tx, id).map_err(Self::to_rusqlite)
+        })
     }
 
     fn get_overdue(&self) -> Result<Vec<Invoice>> {

@@ -177,6 +177,178 @@ export const invoiceTools = [
       return { success: true, count: invoices.length, overdueInvoices: invoices };
     },
   },
+
+  {
+    name: 'update_invoice',
+    description: 'Update mutable fields on a draft invoice.',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+      dueDate: z.string().datetime().optional().describe('Due date (ISO 8601)'),
+      paymentTerms: z.string().max(100).optional().describe('Payment terms'),
+      billingName: z.string().max(200).optional().describe('Billing name'),
+      billingEmail: z.string().email().optional().describe('Billing email'),
+      billingAddress: z.string().max(500).optional().describe('Billing street address'),
+      billingCity: z.string().max(100).optional().describe('Billing city'),
+      billingState: z.string().max(100).optional().describe('Billing state/province'),
+      billingPostalCode: z.string().max(40).optional().describe('Billing postal code'),
+      billingCountry: z.string().max(100).optional().describe('Billing country'),
+      discountAmount: nonnegativeDecimalString
+        .optional()
+        .describe('Discount amount (exact decimal string)'),
+      discountPercent: nonnegativeDecimalString
+        .optional()
+        .describe('Discount percentage (exact decimal string)'),
+      taxAmount: nonnegativeDecimalString.optional().describe('Tax amount (exact decimal string)'),
+      taxRate: nonnegativeDecimalString.optional().describe('Tax rate (exact decimal string)'),
+      shippingAmount: nonnegativeDecimalString
+        .optional()
+        .describe('Shipping amount (exact decimal string)'),
+      poNumber: z.string().max(100).optional().describe('Customer PO number'),
+      notes: z.string().max(2000).optional().describe('Invoice notes'),
+      terms: z.string().max(2000).optional().describe('Invoice terms'),
+      footer: z.string().max(1000).optional().describe('Invoice footer'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update invoice', params);
+      }
+      const { invoiceId, ...update } = params;
+      const invoice = await commerce.invoices.update(invoiceId, update);
+      return { success: true, message: 'Invoice updated', invoice };
+    },
+  },
+
+  {
+    name: 'mark_invoice_viewed',
+    description: 'Mark a sent invoice as viewed by the customer.',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Mark invoice viewed', params);
+      }
+      const invoice = await commerce.invoices.markViewed(params.invoiceId);
+      return { success: true, message: 'Invoice marked viewed', invoice };
+    },
+  },
+
+  {
+    name: 'dispute_invoice',
+    description: 'Mark an invoice as disputed.',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Dispute invoice', params);
+      }
+      const invoice = await commerce.invoices.dispute(params.invoiceId);
+      return { success: true, message: 'Invoice disputed', invoice };
+    },
+  },
+
+  {
+    name: 'write_off_invoice',
+    description:
+      'Write off the remaining open receivable balance of an invoice as uncollectible bad debt.',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Write off invoice', params);
+      }
+      const invoice = await commerce.invoices.writeOff(params.invoiceId);
+      return { success: true, message: 'Invoice written off', invoice };
+    },
+  },
+
+  {
+    name: 'add_invoice_item',
+    description: 'Add a line item to a draft invoice.',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+      description: z.string().min(1).describe('Line item description'),
+      quantity: positiveDecimalString.describe('Item quantity'),
+      unitPrice: nonnegativeDecimalString.describe('Unit price (exact decimal string)'),
+      sku: z.string().max(100).optional().describe('SKU'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Add invoice item', params);
+      }
+      const item = await commerce.invoices.addItem(params.invoiceId, {
+        description: params.description,
+        quantity: params.quantity,
+        unitPrice: params.unitPrice,
+        sku: params.sku,
+      });
+      return { success: true, message: 'Invoice item added', item };
+    },
+  },
+
+  {
+    name: 'update_invoice_item',
+    description: 'Update a line item on a draft invoice.',
+    inputSchema: {
+      itemId: z.string().uuid().describe('Invoice line item ID'),
+      description: z.string().min(1).describe('Updated line item description'),
+      quantity: positiveDecimalString.describe('Updated item quantity'),
+      unitPrice: nonnegativeDecimalString.describe('Updated unit price (exact decimal string)'),
+      sku: z.string().max(100).optional().describe('Updated SKU'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update invoice item', params);
+      }
+      const item = await commerce.invoices.updateItem(params.itemId, {
+        description: params.description,
+        quantity: params.quantity,
+        unitPrice: params.unitPrice,
+        sku: params.sku,
+      });
+      return { success: true, message: 'Invoice item updated', item };
+    },
+  },
+
+  {
+    name: 'remove_invoice_item',
+    description: 'Remove a line item from a draft invoice.',
+    inputSchema: {
+      itemId: z.string().uuid().describe('Invoice line item ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Remove invoice item', params);
+      }
+      await commerce.invoices.removeItem(params.itemId);
+      return { success: true, message: 'Invoice item removed', itemId: params.itemId };
+    },
+  },
+
+  {
+    name: 'recalculate_invoice',
+    description: 'Recalculate totals and balance due on an invoice from its line items.',
+    inputSchema: {
+      invoiceId: z.string().uuid().describe('Invoice ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Recalculate invoice', params);
+      }
+      const invoice = await commerce.invoices.recalculate(params.invoiceId);
+      return { success: true, message: 'Invoice recalculated', invoice };
+    },
+  },
 ];
 
 export default invoiceTools;

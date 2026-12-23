@@ -456,9 +456,19 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn update_bill_async(&self, id: Uuid, input: UpdateBill) -> Result<Bill> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let bill = Self::update_bill_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(bill)
+    }
+
+    pub(super) async fn update_bill_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateBill,
+    ) -> Result<Bill> {
         let due_date = input.due_date.map(to_date);
         let id_str = id.to_string();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         let existing_row =
             sqlx::query_as::<_, BillRow>("SELECT * FROM ap_bills WHERE id = $1 FOR UPDATE")
@@ -519,7 +529,6 @@ impl PgAccountsPayableRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(bill)
     }
 
@@ -798,17 +807,20 @@ impl PgAccountsPayableRepository {
         bill_id: Uuid,
         item: CreateBillItem,
     ) -> Result<BillItem> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let created = Self::add_bill_item_tx(&mut tx, bill_id, item).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(created)
+    }
+
+    pub(super) async fn add_bill_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        bill_id: Uuid,
+        item: CreateBillItem,
+    ) -> Result<BillItem> {
         let now = Utc::now();
         let id = Uuid::new_v4();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        // Item edits change the bill total, so only draft/pending bills may be
-        // edited (payments cannot exist before approval, so `amount_due` can
-        // never go negative under this guard). `FOR UPDATE` inside the same
-        // transaction as the insert so a concurrent approval cannot slip
-        // between the check and the mutation. Previously unguarded: adding an
-        // item to a paid bill created owed money invisible to outstanding/aging.
         let status: (String,) =
             sqlx::query_as("SELECT status FROM ap_bills WHERE id = $1 FOR UPDATE")
                 .bind(bill_id)
@@ -829,15 +841,15 @@ impl PgAccountsPayableRepository {
             )));
         }
 
-        Self::insert_bill_item_tx(&mut tx, id, bill_id, &item, now).await?;
+        Self::insert_bill_item_tx(tx, id, bill_id, &item, now).await?;
+        Self::recalculate_bill_tx(tx, bill_id).await?;
 
-        Self::recalculate_bill_tx(&mut tx, bill_id).await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_bill_item_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to create bill item".into()))
+        let row = sqlx::query_as::<_, BillItemRow>("SELECT * FROM ap_bill_items WHERE id = $1")
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        Ok(Self::row_to_bill_item(row))
     }
 
     /// Insert one bill line (next line number, computed amounts) on the given
@@ -906,22 +918,17 @@ impl PgAccountsPayableRepository {
         Ok(())
     }
 
-    async fn get_bill_item_async(&self, id: Uuid) -> Result<Option<BillItem>> {
-        let row = sqlx::query_as::<_, BillItemRow>("SELECT * FROM ap_bill_items WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map_db_error)?;
-
-        Ok(row.map(Self::row_to_bill_item))
-    }
-
     pub async fn remove_bill_item_async(&self, item_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::remove_bill_item_tx(&mut tx, item_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
 
-        // Same guard as `add_bill_item_async`: only draft/pending bills may
-        // have items removed. Previously unguarded: removing an item from a
-        // fully paid bill drove `amount_due` negative while status stayed 'paid'.
+    pub(super) async fn remove_bill_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item_id: Uuid,
+    ) -> Result<Uuid> {
         let row = sqlx::query_as::<_, (Uuid, String)>(
             "SELECT b.id, b.status FROM ap_bill_items i
              JOIN ap_bills b ON b.id = i.bill_id
@@ -956,7 +963,7 @@ impl PgAccountsPayableRepository {
             return Err(CommerceError::NotFound);
         }
 
-        Self::recalculate_bill_tx(&mut tx, row.0).await?;
+        Self::recalculate_bill_tx(tx, row.0).await?;
 
         let bill_str = row.0.to_string();
         super::kernel_outbox::record_outbox_fact(
@@ -973,9 +980,7 @@ impl PgAccountsPayableRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        Ok(())
+        Ok(row.0)
     }
 
     pub async fn count_bills_async(&self, filter: BillFilter) -> Result<u64> {
@@ -1392,11 +1397,17 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn clear_payment_async(&self, id: Uuid) -> Result<BillPayment> {
-        let id_str = id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        // Status-guarded UPDATE (same pattern as `void_payment_async`): only a
-        // payment still in flight (pending/processed) can clear the bank — a
-        // voided, failed, or already-cleared payment cannot.
+        let payment = Self::clear_payment_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(payment)
+    }
+
+    pub(super) async fn clear_payment_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<BillPayment> {
+        let id_str = id.to_string();
         let updated = sqlx::query(
             "UPDATE ap_payments SET status = $1 WHERE id = $2 AND status IN ('pending','processed')",
         )
@@ -1424,11 +1435,8 @@ impl PgAccountsPayableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_payment_async(id)
-            .await?
-            .ok_or_else(|| CommerceError::DatabaseError("Failed to clear payment".into()))
+        Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
     pub async fn get_payment_allocations_async(

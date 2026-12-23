@@ -313,6 +313,20 @@ macro_rules! dispatch {
                 execute_resolve_bill_dispute,
                 execute_resolve_bill_dispute_async
             ),
+            "ap.bill.item.add" => {
+                $run!(AddBillItemCommand, execute_add_bill_item, execute_add_bill_item_async)
+            }
+            "ap.bill.item.remove" => {
+                $run!(BillItemTarget, execute_remove_bill_item, execute_remove_bill_item_async)
+            }
+            "ap.bill.update" => {
+                $run!(UpdateBillCommand, execute_update_bill, execute_update_bill_async)
+            }
+            "ap.payment.clear" => $run!(
+                BillPaymentTarget,
+                execute_clear_bill_payment,
+                execute_clear_bill_payment_async
+            ),
             "ap.payment.create" => $run!(
                 CreateBillPayment,
                 execute_create_bill_payment,
@@ -341,6 +355,16 @@ macro_rules! dispatch {
                 execute_process_bill_payment_run,
                 execute_process_bill_payment_run_async
             ),
+            "ar.collection.log" => $run!(
+                CreateCollectionActivity,
+                execute_log_collection_activity,
+                execute_log_collection_activity_async
+            ),
+            "ar.collection.status.update" => $run!(
+                UpdateCollectionStatusCommand,
+                execute_update_collection_status,
+                execute_update_collection_status_async
+            ),
             "ar.credit_memo.apply" => {
                 $run!(ApplyCreditMemo, execute_apply_credit_memo, execute_apply_credit_memo_async)
             }
@@ -352,6 +376,11 @@ macro_rules! dispatch {
             "ar.credit_memo.void" => {
                 $run!(CreditMemoTarget, execute_void_credit_memo, execute_void_credit_memo_async)
             }
+            "ar.dunning.send" => $run!(
+                SendDunningLetterCommand,
+                execute_send_dunning_letter,
+                execute_send_dunning_letter_async
+            ),
             "ar.payment.apply" => $run!(
                 ApplyPaymentToInvoices,
                 execute_apply_payment_to_invoices,
@@ -728,16 +757,46 @@ macro_rules! dispatch {
             "invoices.create" => {
                 $run!(CreateInvoice, execute_create_invoice, execute_create_invoice_async)
             }
+            "invoices.dispute" => {
+                $run!(InvoiceTarget, execute_dispute_invoice, execute_dispute_invoice_async)
+            }
+            "invoices.item.add" => $run!(
+                AddInvoiceItemCommand,
+                execute_add_invoice_item,
+                execute_add_invoice_item_async
+            ),
+            "invoices.item.remove" => $run!(
+                InvoiceItemTarget,
+                execute_remove_invoice_item,
+                execute_remove_invoice_item_async
+            ),
+            "invoices.item.update" => $run!(
+                UpdateInvoiceItemCommand,
+                execute_update_invoice_item,
+                execute_update_invoice_item_async
+            ),
+            "invoices.mark_viewed" => {
+                $run!(InvoiceTarget, execute_mark_invoice_viewed, execute_mark_invoice_viewed_async)
+            }
             "invoices.payment.record" => $run!(
                 RecordInvoicePaymentCommand,
                 execute_record_invoice_payment,
                 execute_record_invoice_payment_async
             ),
+            "invoices.recalculate" => {
+                $run!(InvoiceTarget, execute_recalculate_invoice, execute_recalculate_invoice_async)
+            }
             "invoices.send" => {
                 $run!(InvoiceTarget, execute_send_invoice, execute_send_invoice_async)
             }
+            "invoices.update" => {
+                $run!(UpdateInvoiceCommand, execute_update_invoice, execute_update_invoice_async)
+            }
             "invoices.void" => {
                 $run!(InvoiceTarget, execute_void_invoice, execute_void_invoice_async)
+            }
+            "invoices.write_off" => {
+                $run!(InvoiceTarget, execute_write_off_invoice, execute_write_off_invoice_async)
             }
             "ledger.account.create" => {
                 $run!(CreateGlAccount, execute_create_gl_account, execute_create_gl_account_async)

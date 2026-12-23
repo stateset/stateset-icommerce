@@ -1251,6 +1251,76 @@ impl PgKernelExecutor {
         .await
     }
 
+    /// Execute `ap.bill.update` under the configured kernel policy.
+    pub async fn execute_update_bill_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateBillCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Bill>> {
+        self.repository_step(command, "ap.bill.update", "bill", "ap.bill.update.v1", async |tx| {
+            let p = &command.payload;
+            let result = ApRepo::update_bill_tx(tx, p.bill_id, p.update.clone()).await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `ap.bill.item.add` under the configured kernel policy.
+    pub async fn execute_add_bill_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddBillItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::BillItem>> {
+        self.repository_step(
+            command,
+            "ap.bill.item.add",
+            "bill",
+            "ap.bill.item.add.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = ApRepo::add_bill_item_tx(tx, p.bill_id, p.item.clone()).await?;
+                Ok((result.bill_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `ap.bill.item.remove` under the configured kernel policy.
+    pub async fn execute_remove_bill_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::BillItemTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "ap.bill.item.remove",
+            "bill",
+            "ap.bill.item.remove.v1",
+            async |tx| {
+                let p = &command.payload;
+                let bill_id = ApRepo::remove_bill_item_tx(tx, p.item_id).await?;
+                Ok((bill_id.to_string(), p.item_id))
+            },
+        )
+        .await
+    }
+
+    /// Execute `ap.payment.clear` under the configured kernel policy.
+    pub async fn execute_clear_bill_payment_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::BillPaymentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::BillPayment>> {
+        self.repository_step(
+            command,
+            "ap.payment.clear",
+            "ap_payment",
+            "ap.payment.clear.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = ApRepo::clear_payment_tx(tx, p.payment_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
     /// Execute `ap.run.create` under the configured kernel policy.
     pub async fn execute_create_bill_payment_run_async(
         &self,
@@ -1486,6 +1556,80 @@ impl PgKernelExecutor {
         )
         .await
     }
+
+    /// Execute `ar.collection.log` under the configured kernel policy.
+    pub async fn execute_log_collection_activity_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateCollectionActivity>,
+    ) -> Result<ExecutionReceipt<stateset_core::CollectionActivity>> {
+        self.repository_step(
+            command,
+            "ar.collection.log",
+            "ar_collection_activity",
+            "ar.collection.log.v1",
+            async |tx| {
+                let p = &command.payload;
+                let request = stateset_core::CreateCollectionActivity {
+                    performed_by: Some(command.principal.id.clone()),
+                    ..p.clone()
+                };
+                let result =
+                    db::PgAccountsReceivableRepository::log_collection_activity_tx(tx, request)
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `ar.collection.status.update` under the configured kernel policy.
+    pub async fn execute_update_collection_status_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateCollectionStatusCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::CollectionStatus>> {
+        self.repository_step(
+            command,
+            "ar.collection.status.update",
+            "invoice",
+            "ar.collection.status.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                db::PgAccountsReceivableRepository::update_collection_status_tx(
+                    tx,
+                    p.invoice_id.into(),
+                    p.status,
+                )
+                .await?;
+                Ok((p.invoice_id.to_string(), p.status))
+            },
+        )
+        .await
+    }
+
+    /// Execute `ar.dunning.send` under the configured kernel policy.
+    pub async fn execute_send_dunning_letter_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::SendDunningLetterCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::CollectionActivity>> {
+        self.repository_step(
+            command,
+            "ar.dunning.send",
+            "ar_collection_activity",
+            "ar.dunning.send.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgAccountsReceivableRepository::send_dunning_letter_tx(
+                    tx,
+                    p.invoice_id.into(),
+                    p.letter_type,
+                    Some(command.principal.id.as_str()),
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
     /// Execute `invoices.create` under the configured kernel policy.
     pub async fn execute_create_invoice_async(
         &self,
@@ -1558,6 +1702,171 @@ impl PgKernelExecutor {
                 let (amount, currency) = (p.payment.amount, result.currency);
                 let counterparty = Some(format!("customer:{}", result.customer_id));
                 Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Execute `invoices.update` under the configured kernel policy.
+    pub async fn execute_update_invoice_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateInvoiceCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_step(
+            command,
+            "invoices.update",
+            "invoice",
+            "invoices.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgInvoiceRepository::update_tx(tx, p.invoice_id.into(), p.update.clone())
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `invoices.mark_viewed` under the configured kernel policy.
+    pub async fn execute_mark_invoice_viewed_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_step(
+            command,
+            "invoices.mark_viewed",
+            "invoice",
+            "invoices.mark_viewed.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgInvoiceRepository::mark_viewed_tx(tx, p.invoice_id.into()).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `invoices.dispute` under the configured kernel policy.
+    pub async fn execute_dispute_invoice_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_step(
+            command,
+            "invoices.dispute",
+            "invoice",
+            "invoices.dispute.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgInvoiceRepository::new(self.pool.clone())
+                    .dispute_tx(tx, p.invoice_id.into())
+                    .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `invoices.write_off` under the configured kernel policy.
+    pub async fn execute_write_off_invoice_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_money_step(
+            command,
+            "invoices.write_off",
+            "invoice",
+            "invoices.write_off.v1",
+            async |tx| {
+                let p = &command.payload;
+                let (result, amount) =
+                    db::PgInvoiceRepository::write_off_tx(tx, p.invoice_id.into()).await?;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Execute `invoices.item.add` under the configured kernel policy.
+    pub async fn execute_add_invoice_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddInvoiceItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::InvoiceItem>> {
+        self.repository_step(
+            command,
+            "invoices.item.add",
+            "invoice",
+            "invoices.item.add.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgInvoiceRepository::add_item_tx(tx, p.invoice_id.into(), p.item.clone())
+                        .await?;
+                Ok((result.invoice_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `invoices.item.update` under the configured kernel policy.
+    pub async fn execute_update_invoice_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateInvoiceItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::InvoiceItem>> {
+        self.repository_step(
+            command,
+            "invoices.item.update",
+            "invoice",
+            "invoices.item.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgInvoiceRepository::update_item_tx(tx, p.item_id, p.item.clone()).await?;
+                Ok((result.invoice_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `invoices.item.remove` under the configured kernel policy.
+    pub async fn execute_remove_invoice_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceItemTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "invoices.item.remove",
+            "invoice",
+            "invoices.item.remove.v1",
+            async |tx| {
+                let p = &command.payload;
+                let invoice_id = db::PgInvoiceRepository::remove_item_tx(tx, p.item_id).await?;
+                Ok((invoice_id.to_string(), p.item_id))
+            },
+        )
+        .await
+    }
+
+    /// Execute `invoices.recalculate` under the configured kernel policy.
+    pub async fn execute_recalculate_invoice_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::InvoiceTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Invoice>> {
+        self.repository_step(
+            command,
+            "invoices.recalculate",
+            "invoice",
+            "invoices.recalculate.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgInvoiceRepository::recalculate_invoice_tx(tx, p.invoice_id.into())
+                        .await?;
+                Ok((result.id.to_string(), result))
             },
         )
         .await

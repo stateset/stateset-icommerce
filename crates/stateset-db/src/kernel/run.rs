@@ -265,6 +265,7 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
             | "ar.payment.apply"
             | "invoices.create"
             | "invoices.payment.record"
+            | "invoices.write_off"
             | "procurement.create"
             | "gift_cards.create"
             | "gift_cards.charge"
@@ -305,6 +306,7 @@ fn supports_observed_counterparty_binding(command_type: &str) -> bool {
             | "ar.payment.apply"
             | "invoices.create"
             | "invoices.payment.record"
+            | "invoices.write_off"
             | "procurement.create"
             | "store_credits.create"
             | "store_credits.apply"
@@ -420,6 +422,7 @@ mod tests {
             "ar.payment.apply",
             "invoices.create",
             "invoices.payment.record",
+            "invoices.write_off",
             "procurement.create",
             "gift_cards.create",
             "store_credits.create",
@@ -450,6 +453,7 @@ mod tests {
             "ar.payment.apply",
             "invoices.create",
             "invoices.payment.record",
+            "invoices.write_off",
             "procurement.create",
             "store_credits.create",
             "prepayments.create",

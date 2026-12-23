@@ -656,12 +656,21 @@ impl PgAccountsReceivableRepository {
         &self,
         input: CreateCollectionActivity,
     ) -> Result<CollectionActivity> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let activity = Self::log_collection_activity_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(activity)
+    }
+
+    pub(super) async fn log_collection_activity_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateCollectionActivity,
+    ) -> Result<CollectionActivity> {
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         let now = Utc::now();
         let invoice_str = input.invoice_id.to_string();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let customer_id: Uuid =
             sqlx::query_scalar("SELECT customer_id FROM invoices WHERE id = $1")
                 .bind(input.invoice_id)
@@ -708,7 +717,6 @@ impl PgAccountsReceivableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CollectionActivity {
             id,
@@ -775,8 +783,18 @@ impl PgAccountsReceivableRepository {
         invoice_id: Uuid,
         status: CollectionStatus,
     ) -> Result<()> {
-        let invoice_str = invoice_id.to_string();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::update_collection_status_tx(&mut tx, invoice_id, status).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn update_collection_status_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        invoice_id: Uuid,
+        status: CollectionStatus,
+    ) -> Result<()> {
+        let invoice_str = invoice_id.to_string();
         let updated = sqlx::query("UPDATE invoices SET collection_status = $1 WHERE id = $2")
             .bind(status.to_string())
             .bind(invoice_id)
@@ -798,8 +816,6 @@ impl PgAccountsReceivableRepository {
             )
             .await?;
         }
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(())
     }
 
@@ -831,6 +847,19 @@ impl PgAccountsReceivableRepository {
         letter_type: DunningLetterType,
         sent_by: Option<&str>,
     ) -> Result<CollectionActivity> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let activity =
+            Self::send_dunning_letter_tx(&mut tx, invoice_id, letter_type, sent_by).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(activity)
+    }
+
+    pub(super) async fn send_dunning_letter_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        invoice_id: Uuid,
+        letter_type: DunningLetterType,
+        sent_by: Option<&str>,
+    ) -> Result<CollectionActivity> {
         let new_status = match letter_type {
             DunningLetterType::Reminder1 => CollectionStatus::Reminder1Sent,
             DunningLetterType::Reminder2 => CollectionStatus::Reminder2Sent,
@@ -847,7 +876,6 @@ impl PgAccountsReceivableRepository {
         let notes = Some(format!("Sent {} dunning letter", letter_type));
         let performed_by = sent_by.map(|s| s.to_string());
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let customer_id: Uuid =
             sqlx::query_scalar("SELECT customer_id FROM invoices WHERE id = $1 FOR UPDATE")
                 .bind(invoice_id)
@@ -904,7 +932,6 @@ impl PgAccountsReceivableRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(CollectionActivity {
             id,

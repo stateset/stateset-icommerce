@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1082,
+  "totalDomainTools": 1097,
   "totalCommerceGetters": 70,
   "mappedCommerceGetters": 70,
   "uncoveredCommerceGetters": [],
@@ -13,12 +13,12 @@
     {
       "getter": "accountsPayable",
       "module": "accounts-payable",
-      "toolCount": 27
+      "toolCount": 31
     },
     {
       "getter": "accountsReceivable",
       "module": "accounts-receivable",
-      "toolCount": 19
+      "toolCount": 22
     },
     {
       "getter": "activityLogs",
@@ -153,7 +153,7 @@
     {
       "getter": "invoices",
       "module": "invoices",
-      "toolCount": 7
+      "toolCount": 15
     },
     {
       "getter": "lots",
@@ -363,15 +363,8 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 809,
-  "mappedAuditedMethods": 679,
+  "mappedAuditedMethods": 694,
   "uncoveredAuditedMethods": [
-    "AccountsPayable.addBillItem",
-    "AccountsPayable.clearPayment",
-    "AccountsPayable.removeBillItem",
-    "AccountsPayable.updateBill",
-    "AccountsReceivable.logCollectionActivity",
-    "AccountsReceivable.sendDunningLetter",
-    "AccountsReceivable.updateCollectionStatus",
     "Bom.removeComponent",
     "Bom.update",
     "Bom.updateComponent",
@@ -410,14 +403,6 @@
     "Fulfillment.printLabel",
     "Fulfillment.reportShort",
     "Fulfillment.startPack",
-    "Invoices.addItem",
-    "Invoices.dispute",
-    "Invoices.markViewed",
-    "Invoices.recalculate",
-    "Invoices.removeItem",
-    "Invoices.update",
-    "Invoices.updateItem",
-    "Invoices.writeOff",
     "Lots.addCertificate",
     "Lots.adjust",
     "Lots.confirmReservation",
@@ -502,25 +487,16 @@
     {
       "className": "AccountsPayable",
       "methodCount": 36,
-      "mappedMethodCount": 32,
-      "uncoveredMethods": [
-        "addBillItem",
-        "clearPayment",
-        "removeBillItem",
-        "updateBill"
-      ],
+      "mappedMethodCount": 36,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
     {
       "className": "AccountsReceivable",
       "methodCount": 27,
-      "mappedMethodCount": 24,
-      "uncoveredMethods": [
-        "logCollectionActivity",
-        "sendDunningLetter",
-        "updateCollectionStatus"
-      ],
+      "mappedMethodCount": 27,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -665,17 +641,8 @@
     {
       "className": "Invoices",
       "methodCount": 22,
-      "mappedMethodCount": 14,
-      "uncoveredMethods": [
-        "addItem",
-        "dispute",
-        "markViewed",
-        "recalculate",
-        "removeItem",
-        "update",
-        "updateItem",
-        "writeOff"
-      ],
+      "mappedMethodCount": 22,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },

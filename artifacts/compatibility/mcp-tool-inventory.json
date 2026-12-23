@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1115,
+  "totalTools": 1130,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1097
+      "count": 1112
     },
     {
       "name": "stateset-scaffold",
@@ -43,11 +43,11 @@
     },
     {
       "name": "accounts_payable",
-      "count": 27
+      "count": 31
     },
     {
       "name": "accounts_receivable",
-      "count": 19
+      "count": 22
     },
     {
       "name": "activity_logs",
@@ -191,7 +191,7 @@
     },
     {
       "name": "invoices",
-      "count": 7
+      "count": 15
     },
     {
       "name": "lots",
@@ -389,7 +389,7 @@
   "permissions": [
     {
       "name": "admin",
-      "count": 105
+      "count": 108
     },
     {
       "name": "delete",
@@ -401,14 +401,14 @@
     },
     {
       "name": "write",
-      "count": 420
+      "count": 432
     }
   ],
   "permissionCounts": {
-    "admin": 105,
+    "admin": 108,
     "delete": 21,
     "read": 569,
-    "write": 420
+    "write": 432
   },
   "tools": [
     {
@@ -1699,6 +1699,15 @@
       "permission": "write"
     },
     {
+      "name": "add_bill_item",
+      "description": "Add a line item to a draft or pending accounts payable bill.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_bill_item",
+      "policyDomain": "accounts_payable",
+      "permission": "write"
+    },
+    {
       "name": "add_bom_component",
       "description": "Add a component/ingredient to a Bill of Materials.",
       "serverName": "stateset-commerce",
@@ -1723,6 +1732,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__add_customer_address",
       "policyDomain": "customers",
+      "permission": "write"
+    },
+    {
+      "name": "add_invoice_item",
+      "description": "Add a line item to a draft invoice.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_invoice_item",
+      "policyDomain": "invoices",
       "permission": "write"
     },
     {
@@ -3238,6 +3256,15 @@
       "permission": "write"
     },
     {
+      "name": "clear_bill_payment",
+      "description": "Mark a pending or processed accounts payable payment as cleared by the bank.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__clear_bill_payment",
+      "policyDomain": "accounts_payable",
+      "permission": "admin"
+    },
+    {
       "name": "clear_cart_items",
       "description": "Remove all items from a cart.",
       "serverName": "stateset-commerce",
@@ -4657,6 +4684,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__dispute_bill",
       "policyDomain": "accounts_payable",
+      "permission": "admin"
+    },
+    {
+      "name": "dispute_invoice",
+      "description": "Mark an invoice as disputed.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__dispute_invoice",
+      "policyDomain": "invoices",
       "permission": "admin"
     },
     {
@@ -8224,6 +8260,15 @@
       "permission": "admin"
     },
     {
+      "name": "log_collection_activity",
+      "description": "Log an accounts receivable collection activity or promise-to-pay on an invoice.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__log_collection_activity",
+      "policyDomain": "accounts_receivable",
+      "permission": "write"
+    },
+    {
       "name": "map_purgatory_line",
       "description": "Map a staged line to a product and/or toggle its flags.",
       "serverName": "stateset-commerce",
@@ -8275,6 +8320,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__mark_inbound_shipment_in_transit",
       "policyDomain": "inbound_shipments",
+      "permission": "write"
+    },
+    {
+      "name": "mark_invoice_viewed",
+      "description": "Mark a sent invoice as viewed by the customer.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__mark_invoice_viewed",
+      "policyDomain": "invoices",
       "permission": "write"
     },
     {
@@ -8530,6 +8584,15 @@
       "permission": "write"
     },
     {
+      "name": "recalculate_invoice",
+      "description": "Recalculate totals and balance due on an invoice from its line items.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__recalculate_invoice",
+      "policyDomain": "invoices",
+      "permission": "write"
+    },
+    {
       "name": "receive_inbound_shipment_line",
       "description": "Receive a quantity against an inbound shipment line.",
       "serverName": "stateset-commerce",
@@ -8773,6 +8836,15 @@
       "permission": "write"
     },
     {
+      "name": "remove_bill_item",
+      "description": "Remove a line item from a draft or pending accounts payable bill.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__remove_bill_item",
+      "policyDomain": "accounts_payable",
+      "permission": "write"
+    },
+    {
       "name": "remove_cart_discount",
       "description": "Remove the coupon or discount from a cart.",
       "serverName": "stateset-commerce",
@@ -8797,6 +8869,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__remove_from_wishlist",
       "policyDomain": "wishlists",
+      "permission": "write"
+    },
+    {
+      "name": "remove_invoice_item",
+      "description": "Remove a line item from a draft invoice.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__remove_invoice_item",
+      "policyDomain": "invoices",
       "permission": "write"
     },
     {
@@ -8987,6 +9068,15 @@
       "qualifiedName": "mcp__stateset-commerce__search_products",
       "policyDomain": "products",
       "permission": "read"
+    },
+    {
+      "name": "send_dunning_letter",
+      "description": "Record sending a dunning letter on an overdue invoice and advance its collection status.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__send_dunning_letter",
+      "policyDomain": "accounts_receivable",
+      "permission": "write"
     },
     {
       "name": "send_invoice",
@@ -9601,6 +9691,15 @@
       "permission": "write"
     },
     {
+      "name": "update_bill",
+      "description": "Update mutable metadata on an open accounts payable bill.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_bill",
+      "policyDomain": "accounts_payable",
+      "permission": "write"
+    },
+    {
       "name": "update_cart",
       "description": "Update cart customer details, shipping method, coupon code, or notes.",
       "serverName": "stateset-commerce",
@@ -9625,6 +9724,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__update_channel",
       "policyDomain": "channels",
+      "permission": "write"
+    },
+    {
+      "name": "update_collection_status",
+      "description": "Update the accounts receivable collection status of an invoice.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_collection_status",
+      "policyDomain": "accounts_receivable",
       "permission": "write"
     },
     {
@@ -9715,6 +9823,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__update_integration_mapping",
       "policyDomain": "integration-mappings",
+      "permission": "write"
+    },
+    {
+      "name": "update_invoice",
+      "description": "Update mutable fields on a draft invoice.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_invoice",
+      "policyDomain": "invoices",
+      "permission": "write"
+    },
+    {
+      "name": "update_invoice_item",
+      "description": "Update a line item on a draft invoice.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_invoice_item",
+      "policyDomain": "invoices",
       "permission": "write"
     },
     {
@@ -10147,6 +10273,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__write_off_fixed_asset",
       "policyDomain": "fixed_assets",
+      "permission": "admin"
+    },
+    {
+      "name": "write_off_invoice",
+      "description": "Write off the remaining open receivable balance of an invoice as uncollectible bad debt.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__write_off_invoice",
+      "policyDomain": "invoices",
       "permission": "admin"
     },
     {

@@ -445,6 +445,88 @@ export const accountsPayableTools = withPolicyDomain('accounts_payable', [
       return { success: true, runId: params.runId, count: bills.length, bills };
     },
   },
+  {
+    name: 'update_bill',
+    description: 'Update mutable metadata on an open accounts payable bill.',
+    permission: 'write',
+    inputSchema: {
+      billId: z.string().uuid().describe('Bill ID'),
+      dueDate: z.string().datetime().optional().describe('Updated due date (ISO 8601)'),
+      paymentTerms: z.string().min(1).optional().describe('Updated payment terms'),
+      referenceNumber: z.string().min(1).optional().describe('Updated reference number'),
+      memo: z.string().max(2000).optional().describe('Updated memo'),
+    },
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update bill', params);
+      }
+      const bill = await commerce.accountsPayable.updateBill(params.billId, {
+        dueDate: params.dueDate,
+        paymentTerms: params.paymentTerms,
+        referenceNumber: params.referenceNumber,
+        memo: params.memo,
+      });
+      return { success: true, message: 'Bill updated', bill };
+    },
+  },
+  {
+    name: 'add_bill_item',
+    description: 'Add a line item to a draft or pending accounts payable bill.',
+    permission: 'write',
+    inputSchema: {
+      billId: z.string().uuid().describe('Bill ID'),
+      description: z.string().min(1).describe('Line item description'),
+      accountCode: z.string().min(1).optional().describe('GL account code'),
+      quantity: positiveDecimalString.describe('Item quantity'),
+      unitPrice: nonnegativeDecimalString.describe('Unit price (exact decimal string)'),
+      taxRate: nonnegativeDecimalString.optional().describe('Tax rate percentage (e.g. "8.25")'),
+      poLineId: z.string().uuid().optional().describe('Linked purchase order line ID'),
+    },
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Add bill item', params);
+      }
+      const item = await commerce.accountsPayable.addBillItem(params.billId, {
+        description: params.description,
+        accountCode: params.accountCode,
+        quantity: params.quantity,
+        unitPrice: params.unitPrice,
+        taxRate: params.taxRate,
+        poLineId: params.poLineId,
+      });
+      return { success: true, message: 'Bill item added', item };
+    },
+  },
+  {
+    name: 'remove_bill_item',
+    description: 'Remove a line item from a draft or pending accounts payable bill.',
+    permission: 'write',
+    inputSchema: {
+      itemId: z.string().uuid().describe('Bill line item ID'),
+    },
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Remove bill item', params);
+      }
+      await commerce.accountsPayable.removeBillItem(params.itemId);
+      return { success: true, message: 'Bill item removed', itemId: params.itemId };
+    },
+  },
+  {
+    name: 'clear_bill_payment',
+    description: 'Mark a pending or processed accounts payable payment as cleared by the bank.',
+    permission: 'admin',
+    inputSchema: {
+      paymentId: z.string().uuid().describe('AP payment ID'),
+    },
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Clear bill payment', params);
+      }
+      const result = await commerce.accountsPayable.clearPayment(params.paymentId);
+      return { success: true, message: 'Bill payment cleared', result };
+    },
+  },
 ]);
 
 export default accountsPayableTools;

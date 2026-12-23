@@ -269,6 +269,26 @@ pub struct BillTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateBillCommand {
+    pub bill_id: Uuid,
+    pub update: super::UpdateBill,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddBillItemCommand {
+    pub bill_id: Uuid,
+    pub item: super::CreateBillItem,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BillItemTarget {
+    pub item_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BillPaymentTarget {
     pub payment_id: Uuid,
 }
@@ -293,8 +313,50 @@ pub struct CreditMemoTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateCollectionStatusCommand {
+    pub invoice_id: crate::InvoiceId,
+    pub status: super::CollectionStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendDunningLetterCommand {
+    pub invoice_id: crate::InvoiceId,
+    pub letter_type: super::DunningLetterType,
+    pub sent_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InvoiceTarget {
     pub invoice_id: crate::InvoiceId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateInvoiceCommand {
+    pub invoice_id: crate::InvoiceId,
+    pub update: super::UpdateInvoice,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddInvoiceItemCommand {
+    pub invoice_id: crate::InvoiceId,
+    pub item: super::CreateInvoiceItem,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateInvoiceItemCommand {
+    pub item_id: Uuid,
+    pub item: super::CreateInvoiceItem,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvoiceItemTarget {
+    pub item_id: Uuid,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

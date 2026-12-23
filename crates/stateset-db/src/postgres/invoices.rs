@@ -649,7 +649,17 @@ impl PgInvoiceRepository {
 
     pub async fn update_async(&self, id: Uuid, input: UpdateInvoice) -> Result<Invoice> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::require_draft_tx(&mut tx, id).await?;
+        let invoice = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(invoice)
+    }
+
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateInvoice,
+    ) -> Result<Invoice> {
+        Self::require_draft_tx(tx, id).await?;
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         let now = Utc::now();
 
@@ -686,12 +696,12 @@ impl PgInvoiceRepository {
         .await
         .map_err(map_db_error)?;
 
-        Self::recalculate_tx(&mut tx, id).await?;
+        Self::recalculate_tx(tx, id).await?;
 
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "invoice.updated",
                 aggregate_type: "invoice",
@@ -711,7 +721,6 @@ impl PgInvoiceRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
     }
 
@@ -843,9 +852,17 @@ impl PgInvoiceRepository {
     }
 
     pub async fn mark_viewed_async(&self, id: Uuid) -> Result<Invoice> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let invoice = Self::mark_viewed_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(invoice)
+    }
 
+    pub(super) async fn mark_viewed_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Invoice> {
+        let now = Utc::now();
         let updated = sqlx::query(
             r#"UPDATE invoices SET
                 status = CASE WHEN status = 'sent' THEN 'viewed' ELSE status END,
@@ -867,7 +884,7 @@ impl PgInvoiceRepository {
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "invoice.viewed",
                 aggregate_type: "invoice",
@@ -880,8 +897,6 @@ impl PgInvoiceRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(invoice)
     }
 
@@ -1089,26 +1104,35 @@ impl PgInvoiceRepository {
     }
 
     pub async fn write_off_async(&self, id: Uuid) -> Result<Invoice> {
-        let invoice = self.get_async(id).await?.ok_or(CommerceError::NotFound)?;
-        // The direct write-off keeps its contract: a closed invoice is a conflict
-        // that names its status. The receivables write-off does the rest.
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let (invoice, _) = Self::write_off_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(invoice)
+    }
+
+    pub(super) async fn write_off_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<(Invoice, Decimal)> {
+        let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         if !crate::rules::invoices::open_for_write_off(invoice.status) {
             return Err(CommerceError::Conflict(format!(
                 "Cannot write off invoice {} with status {}",
                 invoice.id, invoice.status
             )));
         }
+        let amount = invoice.balance_due;
         let input = stateset_core::CreateWriteOff {
             invoice_id: invoice.id.into(),
-            amount: invoice.balance_due,
+            amount,
             reason: stateset_core::WriteOffReason::Uncollectible,
             notes: Some("Invoice write-off".into()),
             approved_by: None,
         };
-        super::accounts_receivable::PgAccountsReceivableRepository::new(self.pool.clone())
-            .create_write_off_async(input)
+        super::accounts_receivable::PgAccountsReceivableRepository::create_write_off_tx(tx, input)
             .await?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        let updated = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
+        Ok((updated, amount))
     }
 
     pub async fn dispute_async(&self, id: Uuid) -> Result<Invoice> {
@@ -1144,7 +1168,17 @@ impl PgInvoiceRepository {
         item: CreateInvoiceItem,
     ) -> Result<InvoiceItem> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::require_draft_tx(&mut tx, invoice_id).await?;
+        let created_item = Self::add_item_tx(&mut tx, invoice_id, item).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(created_item)
+    }
+
+    pub(super) async fn add_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        invoice_id: Uuid,
+        item: CreateInvoiceItem,
+    ) -> Result<InvoiceItem> {
+        Self::require_draft_tx(tx, invoice_id).await?;
 
         let id = Uuid::new_v4();
         let now = Utc::now();
@@ -1184,11 +1218,11 @@ impl PgInvoiceRepository {
             .map_err(map_db_error)?;
         let created_item: InvoiceItem = row.into();
 
-        Self::recalculate_tx(&mut tx, invoice_id).await?;
+        Self::recalculate_tx(tx, invoice_id).await?;
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), invoice_id).await?;
         let invoice_id_str = invoice_id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "invoice.item_added",
                 aggregate_type: "invoice",
@@ -1206,7 +1240,6 @@ impl PgInvoiceRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(created_item)
     }
 
@@ -1216,13 +1249,23 @@ impl PgInvoiceRepository {
         item: CreateInvoiceItem,
     ) -> Result<InvoiceItem> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated_item = Self::update_item_tx(&mut tx, item_id, item).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated_item)
+    }
+
+    pub(super) async fn update_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item_id: Uuid,
+        item: CreateInvoiceItem,
+    ) -> Result<InvoiceItem> {
         let invoice_id: Uuid =
             sqlx::query_scalar("SELECT invoice_id FROM invoice_items WHERE id=$1")
                 .bind(item_id)
                 .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        Self::require_draft_tx(&mut tx, invoice_id).await?;
+        Self::require_draft_tx(tx, invoice_id).await?;
 
         let now = Utc::now();
         let line_total = item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
@@ -1257,11 +1300,11 @@ impl PgInvoiceRepository {
             .map_err(map_db_error)?;
         let updated_item: InvoiceItem = row.into();
 
-        Self::recalculate_tx(&mut tx, invoice_id).await?;
+        Self::recalculate_tx(tx, invoice_id).await?;
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), invoice_id).await?;
         let invoice_id_str = invoice_id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "invoice.item_updated",
                 aggregate_type: "invoice",
@@ -1279,19 +1322,27 @@ impl PgInvoiceRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(updated_item)
     }
 
     pub async fn remove_item_async(&self, item_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::remove_item_tx(&mut tx, item_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn remove_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item_id: Uuid,
+    ) -> Result<Uuid> {
         let invoice_id: Uuid =
             sqlx::query_scalar("SELECT invoice_id FROM invoice_items WHERE id=$1")
                 .bind(item_id)
                 .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        Self::require_draft_tx(&mut tx, invoice_id).await?;
+        Self::require_draft_tx(tx, invoice_id).await?;
 
         sqlx::query("DELETE FROM invoice_items WHERE id = $1")
             .bind(item_id)
@@ -1299,11 +1350,11 @@ impl PgInvoiceRepository {
             .await
             .map_err(map_db_error)?;
 
-        Self::recalculate_tx(&mut tx, invoice_id).await?;
+        Self::recalculate_tx(tx, invoice_id).await?;
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), invoice_id).await?;
         let invoice_id_str = invoice_id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &mut tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "invoice.item_removed",
                 aggregate_type: "invoice",
@@ -1317,8 +1368,7 @@ impl PgInvoiceRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-        Ok(())
+        Ok(invoice_id)
     }
 
     pub async fn get_items_async(&self, invoice_id: Uuid) -> Result<Vec<InvoiceItem>> {
@@ -1327,10 +1377,17 @@ impl PgInvoiceRepository {
 
     pub async fn recalculate_invoice_async(&self, id: Uuid) -> Result<Invoice> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::recalculate_tx(&mut tx, id).await?;
-        let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
+        let invoice = Self::recalculate_invoice_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
+    }
+
+    pub(super) async fn recalculate_invoice_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Invoice> {
+        Self::recalculate_tx(tx, id).await?;
+        Self::fetch_invoice_in_tx(tx.as_mut(), id).await
     }
 
     pub async fn get_overdue_async(&self) -> Result<Vec<Invoice>> {
