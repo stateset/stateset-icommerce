@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:bbac62a45078af6ffd3732e1d543e0b92f4cfe497fe9caa3abbd914ce2f404c0",
+  "digest": "sha256:5022bf579c1022db011f92807f9f05a5eb59f88851d43dca586fdbfbdf9c6ecb",
   "counts": {
-    "total": 1161,
-    "readOnly": 560,
-    "mutations": 601,
-    "governed": 599,
+    "total": 1182,
+    "readOnly": 561,
+    "mutations": 621,
+    "governed": 619,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -1164,6 +1164,13 @@
       "commandType": "invoices.item.add"
     },
     {
+      "name": "add_lot_certificate",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.certificate.add"
+    },
+    {
       "name": "add_order_item",
       "permission": "write",
       "mutation": true,
@@ -1245,6 +1252,13 @@
       "commandType": "manufacturing.work_order.task.add"
     },
     {
+      "name": "adjust_bin_level",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.bin.adjust_level"
+    },
+    {
       "name": "adjust_credit_limit",
       "permission": "admin",
       "mutation": true,
@@ -1257,6 +1271,20 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "inventory.adjust"
+    },
+    {
+      "name": "adjust_location_inventory",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.inventory.adjust"
+    },
+    {
+      "name": "adjust_lot",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.adjust"
     },
     {
       "name": "adjust_store_credit",
@@ -2716,11 +2744,25 @@
       "commandType": "backorders.allocation.confirm"
     },
     {
+      "name": "confirm_lot_reservation",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.reservation.confirm"
+    },
+    {
       "name": "confirm_reservation",
       "permission": "write",
       "mutation": true,
       "disposition": "governed",
       "commandType": "inventory.reservation.confirm"
+    },
+    {
+      "name": "consume_lot",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.consume"
     },
     {
       "name": "consume_work_order_material",
@@ -3384,6 +3426,20 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "warehouse.create"
+    },
+    {
+      "name": "create_warehouse_bin",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.bin.create"
+    },
+    {
+      "name": "create_warehouse_zone",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.zone.create"
     },
     {
       "name": "create_warranty",
@@ -6621,6 +6677,27 @@
       "commandType": null
     },
     {
+      "name": "merge_lots",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.merge"
+    },
+    {
+      "name": "move_between_bins",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.bin.move"
+    },
+    {
+      "name": "move_location_inventory",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.inventory.move"
+    },
+    {
       "name": "open_gl_period",
       "permission": "admin",
       "mutation": true,
@@ -6851,6 +6928,13 @@
       "commandType": null
     },
     {
+      "name": "reconcile_warehouse_bins",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "record_activity",
       "permission": "write",
       "mutation": true,
@@ -7025,6 +7109,13 @@
       "commandType": "lots.release_quarantine"
     },
     {
+      "name": "release_lot_reservation",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.reservation.release"
+    },
+    {
       "name": "release_quality_hold",
       "permission": "write",
       "mutation": true,
@@ -7144,6 +7235,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "inventory.reserve"
+    },
+    {
+      "name": "reserve_lot",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.reserve"
     },
     {
       "name": "resolve_bill_dispute",
@@ -7499,6 +7597,13 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "split_lot",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.split"
+    },
+    {
       "name": "start_cycle_count",
       "permission": "write",
       "mutation": true,
@@ -7712,6 +7817,13 @@
       "mutation": false,
       "disposition": "read_only",
       "commandType": null
+    },
+    {
+      "name": "transfer_lot",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.transfer"
     },
     {
       "name": "transfer_warranty",
@@ -7950,6 +8062,20 @@
       "commandType": "invoices.item.update"
     },
     {
+      "name": "update_location",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.location.update"
+    },
+    {
+      "name": "update_lot",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "lots.update"
+    },
+    {
       "name": "update_order_status",
       "permission": "write",
       "mutation": true,
@@ -8106,6 +8232,27 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "tax.settings.update"
+    },
+    {
+      "name": "update_warehouse",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.update"
+    },
+    {
+      "name": "update_warehouse_bin",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.bin.update"
+    },
+    {
+      "name": "update_warehouse_zone",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warehouse.zone.update"
     },
     {
       "name": "update_warranty",

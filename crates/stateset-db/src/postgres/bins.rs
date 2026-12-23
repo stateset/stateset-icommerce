@@ -275,7 +275,10 @@ impl PgBinRepository {
         }
     }
 
-    pub async fn create_bin_async(&self, input: CreateWarehouseBin) -> Result<WarehouseBin> {
+    pub(super) async fn create_bin_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CreateWarehouseBin,
+    ) -> Result<WarehouseBin> {
         let code = input.code.trim().to_string();
         if code.is_empty() {
             return Err(CommerceError::ValidationError("Bin code cannot be empty".into()));
@@ -283,7 +286,6 @@ impl PgBinRepository {
         if input.capacity.is_some_and(|c| c <= Decimal::ZERO) {
             return Err(CommerceError::ValidationError("Bin capacity must be positive".into()));
         }
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let exists: Option<i32> = sqlx::query_scalar("SELECT id FROM warehouses WHERE id = $1")
             .bind(input.warehouse_id)
             .fetch_optional(tx.as_mut())
@@ -330,6 +332,12 @@ impl PgBinRepository {
             },
         )
         .await?;
+        Ok(bin)
+    }
+
+    pub async fn create_bin_async(&self, input: CreateWarehouseBin) -> Result<WarehouseBin> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let bin = Self::create_bin_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(bin)
     }
@@ -361,8 +369,8 @@ impl PgBinRepository {
         .transpose()
     }
 
-    pub async fn update_bin_async(
-        &self,
+    pub(super) async fn update_bin_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
         id: i32,
         input: UpdateWarehouseBin,
     ) -> Result<WarehouseBin> {
@@ -398,7 +406,6 @@ impl PgBinRepository {
             builder.push(", capacity = ").push_bind(cap);
         }
         builder.push(" WHERE id = ").push_bind(id).push(" RETURNING *");
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let bin: WarehouseBin = builder
             .build_query_as::<BinRow>()
             .fetch_optional(tx.as_mut())
@@ -422,6 +429,16 @@ impl PgBinRepository {
             },
         )
         .await?;
+        Ok(bin)
+    }
+
+    pub async fn update_bin_async(
+        &self,
+        id: i32,
+        input: UpdateWarehouseBin,
+    ) -> Result<WarehouseBin> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let bin = Self::update_bin_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(bin)
     }
@@ -550,8 +567,10 @@ impl PgBinRepository {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    pub async fn adjust_bin_level_async(&self, input: AdjustBinLevel) -> Result<BinLevel> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+    pub(super) async fn adjust_bin_level_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: AdjustBinLevel,
+    ) -> Result<BinLevel> {
         let known: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inventory_items WHERE sku = $1)")
                 .bind(&input.sku)
@@ -567,7 +586,7 @@ impl PgBinRepository {
         let movement_id = Uuid::new_v4();
         let location = super::stock_move::location_for_bin(tx.as_mut(), input.bin_id, now).await?;
         super::stock_move::post_from_slices(
-            &mut tx,
+            tx,
             &crate::stock_move::StockMove {
                 id: movement_id,
                 sku: &input.sku,
@@ -596,14 +615,22 @@ impl PgBinRepository {
                 .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(level.into())
     }
-    pub async fn move_between_bins_async(&self, input: MoveBetweenBins) -> Result<BinMovement> {
+
+    pub async fn adjust_bin_level_async(&self, input: AdjustBinLevel) -> Result<BinLevel> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let level = Self::adjust_bin_level_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(level)
+    }
+
+    pub(super) async fn move_between_bins_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: MoveBetweenBins,
+    ) -> Result<BinMovement> {
         let now = Utc::now();
         let movement_id = Uuid::new_v4();
-        // Use the same location order as all other physical stock moves.
         let source =
             super::stock_move::location_for_bin(tx.as_mut(), input.from_bin_id, now).await?;
         let destination =
@@ -616,7 +643,7 @@ impl PgBinRepository {
             ));
         }
         super::stock_move::post_from_slices(
-            &mut tx,
+            tx,
             &crate::stock_move::StockMove {
                 id: movement_id,
                 sku: &input.sku,
@@ -644,8 +671,14 @@ impl PgBinRepository {
                 .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        tx.commit().await.map_err(map_db_error)?;
         movement.try_into()
+    }
+
+    pub async fn move_between_bins_async(&self, input: MoveBetweenBins) -> Result<BinMovement> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let movement = Self::move_between_bins_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(movement)
     }
     pub async fn reconcile_async(&self, warehouse_id: i32, sku: &str) -> Result<BinReconciliation> {
         let bin_on_hand: Option<Decimal> = sqlx::query_scalar(

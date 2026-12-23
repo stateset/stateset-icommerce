@@ -1017,7 +1017,19 @@ macro_rules! dispatch {
                 execute_void_journal_entry,
                 execute_void_journal_entry_async
             ),
+            "lots.adjust" => {
+                $run!(AdjustLotCommand, execute_adjust_lot, execute_adjust_lot_async)
+            }
+            "lots.certificate.add" => $run!(
+                AddLotCertificateCommand,
+                execute_add_lot_certificate,
+                execute_add_lot_certificate_async
+            ),
+            "lots.consume" => {
+                $run!(ConsumeLotCommand, execute_consume_lot, execute_consume_lot_async)
+            }
             "lots.create" => $run!(CreateLot, execute_create_lot, execute_create_lot_async),
+            "lots.merge" => $run!(MergeLotsCommand, execute_merge_lots, execute_merge_lots_async),
             "lots.quarantine" => {
                 $run!(QuarantineLot, execute_quarantine_lot, execute_quarantine_lot_async)
             }
@@ -1026,6 +1038,24 @@ macro_rules! dispatch {
                 execute_release_lot_quarantine,
                 execute_release_lot_quarantine_async
             ),
+            "lots.reservation.confirm" => $run!(
+                LotReservationTarget,
+                execute_confirm_lot_reservation,
+                execute_confirm_lot_reservation_async
+            ),
+            "lots.reservation.release" => $run!(
+                LotReservationTarget,
+                execute_release_lot_reservation,
+                execute_release_lot_reservation_async
+            ),
+            "lots.reserve" => {
+                $run!(ReserveLotCommand, execute_reserve_lot, execute_reserve_lot_async)
+            }
+            "lots.split" => $run!(SplitLotCommand, execute_split_lot, execute_split_lot_async),
+            "lots.transfer" => {
+                $run!(TransferLotCommand, execute_transfer_lot, execute_transfer_lot_async)
+            }
+            "lots.update" => $run!(ChangeLot, execute_update_lot, execute_update_lot_async),
             "loyalty.create" => $run!(
                 CreateLoyaltyProgram,
                 execute_create_loyalty_program,
@@ -1741,6 +1771,26 @@ macro_rules! dispatch {
                 execute_submit_vendor_return,
                 execute_submit_vendor_return_async
             ),
+            "warehouse.bin.adjust_level" => $run!(
+                AdjustBinLevelCommand,
+                execute_adjust_bin_level,
+                execute_adjust_bin_level_async
+            ),
+            "warehouse.bin.create" => $run!(
+                CreateWarehouseBinCommand,
+                execute_create_warehouse_bin,
+                execute_create_warehouse_bin_async
+            ),
+            "warehouse.bin.move" => $run!(
+                MoveBetweenBinsCommand,
+                execute_move_between_bins,
+                execute_move_between_bins_async
+            ),
+            "warehouse.bin.update" => $run!(
+                ChangeWarehouseBin,
+                execute_update_warehouse_bin,
+                execute_update_warehouse_bin_async
+            ),
             "warehouse.count.cancel" => $run!(
                 CycleCountTarget,
                 execute_cancel_cycle_count,
@@ -1792,9 +1842,35 @@ macro_rules! dispatch {
                 execute_receive_inbound_shipment_line,
                 execute_receive_inbound_shipment_line_async
             ),
+            "warehouse.inventory.adjust" => $run!(
+                AdjustLocationInventoryCommand,
+                execute_adjust_location_inventory,
+                execute_adjust_location_inventory_async
+            ),
+            "warehouse.inventory.move" => $run!(
+                MoveLocationInventoryCommand,
+                execute_move_location_inventory,
+                execute_move_location_inventory_async
+            ),
             "warehouse.location.create" => {
                 $run!(CreateLocation, execute_create_location, execute_create_location_async)
             }
+            "warehouse.location.update" => {
+                $run!(ChangeLocation, execute_update_location, execute_update_location_async)
+            }
+            "warehouse.update" => {
+                $run!(ChangeWarehouse, execute_update_warehouse, execute_update_warehouse_async)
+            }
+            "warehouse.zone.create" => $run!(
+                CreateWarehouseZoneCommand,
+                execute_create_warehouse_zone,
+                execute_create_warehouse_zone_async
+            ),
+            "warehouse.zone.update" => $run!(
+                ChangeWarehouseZone,
+                execute_update_warehouse_zone,
+                execute_update_warehouse_zone_async
+            ),
             "wishlists.add_item" => {
                 $run!(AddSavedProduct, execute_add_to_wishlist, execute_add_to_wishlist_async)
             }

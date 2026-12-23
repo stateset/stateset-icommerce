@@ -1824,6 +1824,339 @@ impl SqliteKernelExecutor {
         )
     }
 
+    /// Execute `warehouse.update` under the configured kernel policy.
+    pub fn execute_update_warehouse(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeWarehouse>,
+    ) -> Result<ExecutionReceipt<stateset_core::Warehouse>> {
+        self.repository_step(
+            command,
+            "warehouse.update",
+            "warehouse",
+            "warehouse.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteWarehouseRepository::update_warehouse_tx(
+                    tx,
+                    p.warehouse_id,
+                    &p.changes,
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.location.update` under the configured kernel policy.
+    pub fn execute_update_location(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeLocation>,
+    ) -> Result<ExecutionReceipt<stateset_core::Location>> {
+        self.repository_step(
+            command,
+            "warehouse.location.update",
+            "warehouse_location",
+            "warehouse.location.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteWarehouseRepository::update_location_tx(
+                    tx,
+                    p.location_id,
+                    &p.changes,
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.zone.create` under the configured kernel policy.
+    pub fn execute_create_warehouse_zone(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateWarehouseZoneCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Zone>> {
+        self.repository_step(
+            command,
+            "warehouse.zone.create",
+            "warehouse_zone",
+            "warehouse.zone.create.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.code.trim().is_empty() || p.name.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Zone code and name are required".into(),
+                    ));
+                }
+                let result = db::SqliteWarehouseRepository::create_zone_tx(
+                    tx,
+                    &stateset_core::CreateZone {
+                        warehouse_id: p.warehouse_id,
+                        code: p.code.clone(),
+                        name: p.name.clone(),
+                        description: p.description.clone(),
+                    },
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.zone.update` under the configured kernel policy.
+    pub fn execute_update_warehouse_zone(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeWarehouseZone>,
+    ) -> Result<ExecutionReceipt<stateset_core::Zone>> {
+        self.repository_step(
+            command,
+            "warehouse.zone.update",
+            "warehouse_zone",
+            "warehouse.zone.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result =
+                    db::SqliteWarehouseRepository::update_zone_tx(tx, p.zone_id, &p.changes)
+                        .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.bin.create` under the configured kernel policy.
+    pub fn execute_create_warehouse_bin(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateWarehouseBinCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::WarehouseBin>> {
+        self.repository_step(
+            command,
+            "warehouse.bin.create",
+            "warehouse_bin",
+            "warehouse.bin.create.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteBinRepository::create_bin_tx(
+                    tx,
+                    &stateset_core::CreateWarehouseBin {
+                        warehouse_id: p.warehouse_id,
+                        code: p.code.clone(),
+                        zone: p.zone.clone(),
+                        aisle: p.aisle.clone(),
+                        rack: p.rack.clone(),
+                        shelf: p.shelf.clone(),
+                        position: p.position.clone(),
+                        bin_type: p.bin_type.unwrap_or_default(),
+                        capacity: p.capacity,
+                    },
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.bin.update` under the configured kernel policy.
+    pub fn execute_update_warehouse_bin(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeWarehouseBin>,
+    ) -> Result<ExecutionReceipt<stateset_core::WarehouseBin>> {
+        self.repository_step(
+            command,
+            "warehouse.bin.update",
+            "warehouse_bin",
+            "warehouse.bin.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let capacity = if p.clear_capacity.unwrap_or(false) {
+                    Some(None)
+                } else {
+                    p.capacity.map(Some)
+                };
+                let result = db::SqliteBinRepository::update_bin_tx(
+                    tx,
+                    p.bin_id,
+                    &stateset_core::UpdateWarehouseBin {
+                        zone: p.zone.clone(),
+                        aisle: p.aisle.clone(),
+                        rack: p.rack.clone(),
+                        shelf: p.shelf.clone(),
+                        position: p.position.clone(),
+                        bin_type: p.bin_type,
+                        is_active: p.is_active,
+                        capacity,
+                    },
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.inventory.adjust` under the configured kernel policy.
+    pub fn execute_adjust_location_inventory(
+        &self,
+        command: &CommandEnvelope<stateset_core::AdjustLocationInventoryCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LocationInventory>> {
+        self.repository_step(
+            command,
+            "warehouse.inventory.adjust",
+            "warehouse_location",
+            "warehouse.inventory.adjust.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() || p.reason.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "SKU and adjustment reason are required".into(),
+                    ));
+                }
+                if p.quantity.is_zero() {
+                    return Err(CommerceError::ValidationError(
+                        "Adjustment quantity must be non-zero".into(),
+                    ));
+                }
+                let result = db::SqliteWarehouseRepository::adjust_inventory_tx(
+                    tx,
+                    &stateset_core::AdjustLocationInventory {
+                        location_id: p.location_id,
+                        sku: p.sku.clone(),
+                        lot_id: p.lot_id,
+                        quantity: p.quantity,
+                        reason: p.reason.clone(),
+                        reference_type: p.reference_type.clone(),
+                        reference_id: p.reference_id,
+                        performed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.location_id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.inventory.move` under the configured kernel policy.
+    pub fn execute_move_location_inventory(
+        &self,
+        command: &CommandEnvelope<stateset_core::MoveLocationInventoryCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LocationMovement>> {
+        self.repository_step(
+            command,
+            "warehouse.inventory.move",
+            "warehouse_movement",
+            "warehouse.inventory.move.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("SKU is required".into()));
+                }
+                if p.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Move quantity must be positive".into(),
+                    ));
+                }
+                if p.from_location_id == p.to_location_id {
+                    return Err(CommerceError::ValidationError(
+                        "Source and destination locations must differ".into(),
+                    ));
+                }
+                let result = db::SqliteWarehouseRepository::move_inventory_tx(
+                    tx,
+                    &stateset_core::MoveInventory {
+                        from_location_id: p.from_location_id,
+                        to_location_id: p.to_location_id,
+                        sku: p.sku.clone(),
+                        lot_id: p.lot_id,
+                        quantity: p.quantity,
+                        reason: p.reason.clone(),
+                        performed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.bin.adjust_level` under the configured kernel policy.
+    pub fn execute_adjust_bin_level(
+        &self,
+        command: &CommandEnvelope<stateset_core::AdjustBinLevelCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::BinLevel>> {
+        self.repository_step(
+            command,
+            "warehouse.bin.adjust_level",
+            "warehouse_bin",
+            "warehouse.bin.adjust_level.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() || p.reason.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "SKU and adjustment reason are required".into(),
+                    ));
+                }
+                if p.quantity.is_zero() {
+                    return Err(CommerceError::ValidationError(
+                        "Adjustment quantity must be non-zero".into(),
+                    ));
+                }
+                let result = db::SqliteBinRepository::adjust_bin_level_tx(
+                    tx,
+                    &stateset_core::AdjustBinLevel {
+                        bin_id: p.bin_id,
+                        sku: p.sku.clone(),
+                        quantity: p.quantity,
+                        reason: p.reason.clone(),
+                        reference_type: p.reference_type.clone(),
+                        reference_id: p.reference_id.clone(),
+                        performed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.bin_id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `warehouse.bin.move` under the configured kernel policy.
+    pub fn execute_move_between_bins(
+        &self,
+        command: &CommandEnvelope<stateset_core::MoveBetweenBinsCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::BinMovement>> {
+        self.repository_step(
+            command,
+            "warehouse.bin.move",
+            "warehouse_bin",
+            "warehouse.bin.move.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("SKU is required".into()));
+                }
+                if p.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Move quantity must be positive".into(),
+                    ));
+                }
+                if p.from_bin_id == p.to_bin_id {
+                    return Err(CommerceError::ValidationError(
+                        "Source and destination bins must differ".into(),
+                    ));
+                }
+                let result = db::SqliteBinRepository::move_between_bins_tx(
+                    tx,
+                    &stateset_core::MoveBetweenBins {
+                        from_bin_id: p.from_bin_id,
+                        to_bin_id: p.to_bin_id,
+                        sku: p.sku.clone(),
+                        quantity: p.quantity,
+                        reason: p.reason.clone(),
+                        performed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
     /// Execute `warehouse.count.create` under the configured kernel policy.
     pub fn execute_create_cycle_count(
         &self,
@@ -2594,6 +2927,252 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result = db::SqliteLotRepository::release_quarantine_tx(tx, p.lot_id)?;
                 Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `lots.update` under the configured kernel policy.
+    pub fn execute_update_lot(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeLot>,
+    ) -> Result<ExecutionReceipt<stateset_core::Lot>> {
+        self.repository_step(command, "lots.update", "lot", "lots.update.v1", |tx| {
+            let p = &command.payload;
+            if p.changes.cost_per_unit.is_some_and(|c| c < rust_decimal::Decimal::ZERO) {
+                return Err(CommerceError::ValidationError(
+                    "Lot cost per unit cannot be negative".into(),
+                ));
+            }
+            let result = db::SqliteLotRepository::update_tx(tx, p.lot_id, p.changes.clone())?;
+            Ok((result.id.to_string(), result))
+        })
+    }
+
+    /// Execute `lots.adjust` under the configured kernel policy.
+    pub fn execute_adjust_lot(
+        &self,
+        command: &CommandEnvelope<stateset_core::AdjustLotCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotTransaction>> {
+        self.repository_step(command, "lots.adjust", "lot", "lots.adjust.v1", |tx| {
+            let p = &command.payload;
+            if p.quantity_change.is_zero() {
+                return Err(CommerceError::ValidationError(
+                    "Lot adjustment quantity change must be non-zero".into(),
+                ));
+            }
+            if p.reason.trim().is_empty() {
+                return Err(CommerceError::ValidationError(
+                    "Lot adjustment reason is required".into(),
+                ));
+            }
+            let result = db::SqliteLotRepository::adjust_tx(
+                tx,
+                stateset_core::AdjustLot {
+                    lot_id: p.lot_id,
+                    quantity_change: p.quantity_change,
+                    reason: p.reason.clone(),
+                    reference_type: p.reference_type.clone(),
+                    reference_id: p.reference_id,
+                    location_id: p.location_id,
+                    performed_by: Some(command.principal.id.clone()),
+                },
+            )?;
+            Ok((result.lot_id.to_string(), result))
+        })
+    }
+
+    /// Execute `lots.consume` under the configured kernel policy.
+    pub fn execute_consume_lot(
+        &self,
+        command: &CommandEnvelope<stateset_core::ConsumeLotCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotTransaction>> {
+        self.repository_step(command, "lots.consume", "lot", "lots.consume.v1", |tx| {
+            let p = &command.payload;
+            if p.quantity <= rust_decimal::Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Consume quantity must be positive".into(),
+                ));
+            }
+            if p.reference_type.trim().is_empty() {
+                return Err(CommerceError::ValidationError("Reference type is required".into()));
+            }
+            let result = db::SqliteLotRepository::consume_tx(
+                tx,
+                stateset_core::ConsumeLot {
+                    lot_id: p.lot_id,
+                    quantity: p.quantity,
+                    reference_type: p.reference_type.clone(),
+                    reference_id: p.reference_id,
+                    location_id: p.location_id,
+                    performed_by: Some(command.principal.id.clone()),
+                },
+            )?;
+            Ok((result.lot_id.to_string(), result))
+        })
+    }
+
+    /// Execute `lots.reserve` under the configured kernel policy.
+    pub fn execute_reserve_lot(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReserveLotCommand>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(command, "lots.reserve", "lot", "lots.reserve.v1", |tx| {
+            let p = &command.payload;
+            if p.quantity <= rust_decimal::Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Reserve quantity must be positive".into(),
+                ));
+            }
+            if p.reference_type.trim().is_empty() {
+                return Err(CommerceError::ValidationError("Reference type is required".into()));
+            }
+            let reservation_id = db::SqliteLotRepository::reserve_tx(
+                tx,
+                stateset_core::ReserveLot {
+                    lot_id: p.lot_id,
+                    quantity: p.quantity,
+                    reference_type: p.reference_type.clone(),
+                    reference_id: p.reference_id,
+                    expires_in_seconds: p.expires_in_seconds,
+                },
+            )?;
+            Ok((p.lot_id.to_string(), reservation_id))
+        })
+    }
+
+    /// Execute `lots.reservation.release` under the configured kernel policy.
+    pub fn execute_release_lot_reservation(
+        &self,
+        command: &CommandEnvelope<stateset_core::LotReservationTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "lots.reservation.release",
+            "lot_reservation",
+            "lots.reservation.release.v1",
+            |tx| {
+                let p = &command.payload;
+                db::SqliteLotRepository::release_reservation_tx(tx, p.reservation_id)?;
+                Ok((p.reservation_id.to_string(), p.reservation_id))
+            },
+        )
+    }
+
+    /// Execute `lots.reservation.confirm` under the configured kernel policy.
+    pub fn execute_confirm_lot_reservation(
+        &self,
+        command: &CommandEnvelope<stateset_core::LotReservationTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotTransaction>> {
+        self.repository_step(
+            command,
+            "lots.reservation.confirm",
+            "lot_reservation",
+            "lots.reservation.confirm.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteLotRepository::confirm_reservation_tx(tx, p.reservation_id)?;
+                Ok((p.reservation_id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `lots.transfer` under the configured kernel policy.
+    pub fn execute_transfer_lot(
+        &self,
+        command: &CommandEnvelope<stateset_core::TransferLotCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotTransaction>> {
+        self.repository_step(command, "lots.transfer", "lot", "lots.transfer.v1", |tx| {
+            let p = &command.payload;
+            if p.quantity <= rust_decimal::Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Transfer quantity must be positive".into(),
+                ));
+            }
+            if p.from_location_id == p.to_location_id {
+                return Err(CommerceError::ValidationError(
+                    "Source and destination locations must differ".into(),
+                ));
+            }
+            let result = db::SqliteLotRepository::transfer_tx(
+                tx,
+                stateset_core::TransferLot {
+                    lot_id: p.lot_id,
+                    quantity: p.quantity,
+                    from_location_id: p.from_location_id,
+                    to_location_id: p.to_location_id,
+                    reason: p.reason.clone(),
+                    performed_by: Some(command.principal.id.clone()),
+                },
+            )?;
+            Ok((result.lot_id.to_string(), result))
+        })
+    }
+
+    /// Execute `lots.split` under the configured kernel policy.
+    pub fn execute_split_lot(
+        &self,
+        command: &CommandEnvelope<stateset_core::SplitLotCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Lot>> {
+        self.repository_step(command, "lots.split", "lot", "lots.split.v1", |tx| {
+            let p = &command.payload;
+            let result = db::SqliteLotRepository::split_tx(
+                tx,
+                stateset_core::SplitLot {
+                    lot_id: p.lot_id,
+                    quantity: p.quantity,
+                    new_lot_number: p.new_lot_number.clone(),
+                    reason: p.reason.clone(),
+                },
+            )?;
+            Ok((result.id.to_string(), result))
+        })
+    }
+
+    /// Execute `lots.merge` under the configured kernel policy.
+    pub fn execute_merge_lots(
+        &self,
+        command: &CommandEnvelope<stateset_core::MergeLotsCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Lot>> {
+        self.repository_step(command, "lots.merge", "lot", "lots.merge.v1", |tx| {
+            let p = &command.payload;
+            let result = db::SqliteLotRepository::merge_tx(
+                tx,
+                stateset_core::MergeLots {
+                    source_lot_ids: p.source_lot_ids.clone(),
+                    target_lot_number: p.target_lot_number.clone(),
+                    reason: p.reason.clone(),
+                },
+            )?;
+            Ok((result.id.to_string(), result))
+        })
+    }
+
+    /// Execute `lots.certificate.add` under the configured kernel policy.
+    pub fn execute_add_lot_certificate(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddLotCertificateCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotCertificate>> {
+        self.repository_step(
+            command,
+            "lots.certificate.add",
+            "lot",
+            "lots.certificate.add.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteLotRepository::add_certificate_tx(
+                    tx,
+                    stateset_core::AddLotCertificate {
+                        lot_id: p.lot_id,
+                        certificate_type: p.certificate_type,
+                        certificate_number: p.certificate_number.clone(),
+                        document_url: p.document_url.clone(),
+                        issued_by: p.issued_by.clone(),
+                        issued_at: p.issued_at,
+                        expires_at: p.expires_at,
+                        notes: p.notes.clone(),
+                    },
+                )?;
+                Ok((result.lot_id.to_string(), result))
             },
         )
     }

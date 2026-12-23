@@ -1717,6 +1717,89 @@ export const repositoryCommands = Object.freeze({
     entity: 'lot',
     payload: (params) => fields(params, ['lotId']),
   },
+  update_lot: {
+    capability: 'lots.update',
+    entity: 'lot',
+    payload: (params) => ({
+      lot_id: params.lotId,
+      changes: {
+        ...fields(params, ['status', 'expirationDate', 'bestBeforeDate', 'notes']),
+        cost_per_unit: isPresent(params.costPerUnit)
+          ? exactAmount(params.costPerUnit, 'costPerUnit')
+          : undefined,
+        attributes: params.attributes ? JSON.parse(params.attributes) : undefined,
+      },
+    }),
+  },
+  adjust_lot: {
+    capability: 'lots.adjust',
+    entity: 'transaction',
+    payload: (params) => ({
+      ...fields(params, ['lotId', 'reason', 'referenceType', 'referenceId', 'locationId']),
+      quantity_change: exactAmount(params.quantityChange, 'quantityChange'),
+    }),
+  },
+  consume_lot: {
+    capability: 'lots.consume',
+    entity: 'transaction',
+    payload: (params) => ({
+      ...fields(params, ['lotId', 'referenceType', 'referenceId', 'locationId']),
+      quantity: exactAmount(params.quantity, 'quantity'),
+    }),
+  },
+  reserve_lot: {
+    capability: 'lots.reserve',
+    entity: 'reservationId',
+    payload: (params) => ({
+      ...fields(params, ['lotId', 'referenceType', 'referenceId', 'expiresInSeconds']),
+      quantity: exactAmount(params.quantity, 'quantity'),
+    }),
+  },
+  release_lot_reservation: {
+    capability: 'lots.reservation.release',
+    payload: (params) => fields(params, ['reservationId']),
+  },
+  confirm_lot_reservation: {
+    capability: 'lots.reservation.confirm',
+    entity: 'transaction',
+    payload: (params) => fields(params, ['reservationId']),
+  },
+  transfer_lot: {
+    capability: 'lots.transfer',
+    entity: 'transaction',
+    payload: (params) => ({
+      ...fields(params, ['lotId', 'fromLocationId', 'toLocationId', 'reason']),
+      quantity: exactAmount(params.quantity, 'quantity'),
+    }),
+  },
+  split_lot: {
+    capability: 'lots.split',
+    entity: 'lot',
+    payload: (params) => ({
+      ...fields(params, ['lotId', 'newLotNumber', 'reason']),
+      quantity: exactAmount(params.quantity, 'quantity'),
+    }),
+  },
+  merge_lots: {
+    capability: 'lots.merge',
+    entity: 'lot',
+    payload: (params) => fields(params, ['sourceLotIds', 'targetLotNumber', 'reason']),
+  },
+  add_lot_certificate: {
+    capability: 'lots.certificate.add',
+    entity: 'certificate',
+    payload: (params) =>
+      fields(params, [
+        'lotId',
+        'certificateType',
+        'certificateNumber',
+        'documentUrl',
+        'issuedBy',
+        'issuedAt',
+        'expiresAt',
+        'notes',
+      ]),
+  },
   create_serial: {
     capability: 'serials.create',
     entity: 'serial',
@@ -1842,6 +1925,134 @@ export const repositoryCommands = Object.freeze({
         'isReceivable',
       ]),
       location_type: params.locationType.toLowerCase().replace(/^crossdock$/, 'cross_dock'),
+    }),
+  },
+  update_warehouse: {
+    capability: 'warehouse.update',
+    entity: 'warehouse',
+    payload: (params) => ({
+      warehouse_id: params.warehouseId,
+      changes: {
+        ...fields(params, ['name', 'timezone', 'isActive']),
+        warehouse_type: params.warehouseType?.toLowerCase().replace(/^thirdparty$/, 'third_party'),
+        address: params.address
+          ? fields(params.address, [
+              'street1',
+              'street2',
+              'city',
+              'state',
+              'postalCode',
+              'country',
+              'phone',
+            ])
+          : undefined,
+      },
+    }),
+  },
+  update_location: {
+    capability: 'warehouse.location.update',
+    entity: 'location',
+    payload: (params) => ({
+      location_id: params.locationId,
+      changes: {
+        ...fields(params, [
+          'zone',
+          'aisle',
+          'rack',
+          'level',
+          'bin',
+          'isPickable',
+          'isReceivable',
+          'isActive',
+        ]),
+        location_type: params.locationType?.toLowerCase().replace(/^crossdock$/, 'cross_dock'),
+        max_weight_kg: isPresent(params.maxWeightKg)
+          ? exactAmount(params.maxWeightKg, 'maxWeightKg')
+          : undefined,
+        max_volume_m3: isPresent(params.maxVolumeM3)
+          ? exactAmount(params.maxVolumeM3, 'maxVolumeM3')
+          : undefined,
+      },
+    }),
+  },
+  create_warehouse_zone: {
+    capability: 'warehouse.zone.create',
+    entity: 'zone',
+    payload: (params) => fields(params, ['warehouseId', 'code', 'name', 'description']),
+  },
+  update_warehouse_zone: {
+    capability: 'warehouse.zone.update',
+    entity: 'zone',
+    payload: (params) => ({
+      zone_id: params.zoneId,
+      changes: fields(params, ['name', 'description', 'isActive']),
+    }),
+  },
+  create_warehouse_bin: {
+    capability: 'warehouse.bin.create',
+    entity: 'bin',
+    payload: (params) => ({
+      ...fields(params, [
+        'warehouseId',
+        'code',
+        'zone',
+        'aisle',
+        'rack',
+        'shelf',
+        'position',
+        'binType',
+      ]),
+      capacity: isPresent(params.capacity) ? exactAmount(params.capacity, 'capacity') : undefined,
+    }),
+  },
+  update_warehouse_bin: {
+    capability: 'warehouse.bin.update',
+    entity: 'bin',
+    payload: (params) => ({
+      ...fields(params, [
+        'binId',
+        'zone',
+        'aisle',
+        'rack',
+        'shelf',
+        'position',
+        'binType',
+        'isActive',
+        'clearCapacity',
+      ]),
+      capacity: isPresent(params.capacity) ? exactAmount(params.capacity, 'capacity') : undefined,
+    }),
+  },
+  adjust_location_inventory: {
+    capability: 'warehouse.inventory.adjust',
+    entity: 'inventory',
+    payload: (params) => ({
+      ...fields(params, ['locationId', 'sku', 'lotId', 'reason', 'referenceType', 'referenceId']),
+      quantity: exactAmount(params.quantity, 'quantity'),
+    }),
+  },
+  move_location_inventory: {
+    capability: 'warehouse.inventory.move',
+    entity: 'movement',
+    payload: (params) => ({
+      ...fields(params, ['fromLocationId', 'toLocationId', 'sku', 'lotId', 'reason']),
+      quantity: exactAmount(params.quantity, 'quantity'),
+    }),
+  },
+  adjust_bin_level: {
+    capability: 'warehouse.bin.adjust_level',
+    entity: 'binLevel',
+    payload: (params) => ({
+      ...fields(params, ['binId', 'sku', 'reason', 'referenceType', 'referenceId']),
+      quantity: exactAmount(params.quantity, 'quantity'),
+    }),
+  },
+  move_between_bins: {
+    capability: 'warehouse.bin.move',
+    entity: 'movement',
+    payload: (params) => ({
+      ...fields(params, ['fromBinId', 'toBinId', 'sku', 'reason']),
+      quantity: exactAmount(params.quantity, 'quantity'),
     }),
   },
   create_cycle_count: {

@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1179,
+  "totalTools": 1200,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1161
+      "count": 1182
     },
     {
       "name": "stateset-scaffold",
@@ -195,7 +195,7 @@
     },
     {
       "name": "lots",
-      "count": 17
+      "count": 27
     },
     {
       "name": "loyalty",
@@ -371,7 +371,7 @@
     },
     {
       "name": "warehouse",
-      "count": 20
+      "count": 31
     },
     {
       "name": "warranties",
@@ -397,18 +397,18 @@
     },
     {
       "name": "read",
-      "count": 569
+      "count": 570
     },
     {
       "name": "write",
-      "count": 458
+      "count": 478
     }
   ],
   "permissionCounts": {
     "admin": 128,
     "delete": 24,
-    "read": 569,
-    "write": 458
+    "read": 570,
+    "write": 478
   },
   "tools": [
     {
@@ -1753,6 +1753,15 @@
       "permission": "write"
     },
     {
+      "name": "add_lot_certificate",
+      "description": "Attach a compliance or quality certificate (COA, COC, MSDS, etc.) to a lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_lot_certificate",
+      "policyDomain": "lots",
+      "permission": "write"
+    },
+    {
       "name": "add_order_item",
       "description": "Add a line item to an existing order using exact-decimal unit pricing.",
       "serverName": "stateset-commerce",
@@ -1852,6 +1861,15 @@
       "permission": "write"
     },
     {
+      "name": "adjust_bin_level",
+      "description": "Adjust SKU stock quantity stored in a warehouse bin by a signed decimal.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__adjust_bin_level",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
       "name": "adjust_credit_limit",
       "description": "Adjust a customer credit limit.",
       "serverName": "stateset-commerce",
@@ -1867,6 +1885,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__adjust_inventory",
       "policyDomain": "inventory",
+      "permission": "write"
+    },
+    {
+      "name": "adjust_location_inventory",
+      "description": "Adjust on-hand inventory at a specific warehouse location by a signed decimal.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__adjust_location_inventory",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
+      "name": "adjust_lot",
+      "description": "Adjust a lot quantity by a signed decimal delta and record an audit transaction.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__adjust_lot",
+      "policyDomain": "lots",
       "permission": "write"
     },
     {
@@ -3625,12 +3661,30 @@
       "permission": "write"
     },
     {
+      "name": "confirm_lot_reservation",
+      "description": "Confirm and consume an active lot reservation.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__confirm_lot_reservation",
+      "policyDomain": "lots",
+      "permission": "write"
+    },
+    {
       "name": "confirm_reservation",
       "description": "Confirm an inventory reservation, deducting the reserved quantity from stock.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__confirm_reservation",
       "policyDomain": "inventory",
+      "permission": "write"
+    },
+    {
+      "name": "consume_lot",
+      "description": "Consume available quantity from a lot for an order, work order, or reference.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__consume_lot",
+      "policyDomain": "lots",
       "permission": "write"
     },
     {
@@ -4467,6 +4521,24 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__create_warehouse",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
+      "name": "create_warehouse_bin",
+      "description": "Create a bin-level storage container inside a warehouse.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_warehouse_bin",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
+      "name": "create_warehouse_zone",
+      "description": "Create a storage zone inside a warehouse.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_warehouse_zone",
       "policyDomain": "warehouse",
       "permission": "write"
     },
@@ -8566,6 +8638,33 @@
       "permission": "read"
     },
     {
+      "name": "merge_lots",
+      "description": "Merge two or more active lots of the same SKU into a new consolidated lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__merge_lots",
+      "policyDomain": "lots",
+      "permission": "write"
+    },
+    {
+      "name": "move_between_bins",
+      "description": "Move SKU stock between two bins in the same warehouse.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__move_between_bins",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
+      "name": "move_location_inventory",
+      "description": "Move stock of a SKU between two warehouse locations.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__move_location_inventory",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
       "name": "open_gl_period",
       "description": "Open an accounting period so journal entries can be posted to it.",
       "serverName": "stateset-commerce",
@@ -8854,6 +8953,15 @@
       "permission": "read"
     },
     {
+      "name": "reconcile_warehouse_bins",
+      "description": "Compare summed bin on-hand stock against warehouse on-hand stock for a SKU and report any variance.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__reconcile_warehouse_bins",
+      "policyDomain": "warehouse",
+      "permission": "read"
+    },
+    {
       "name": "record_activity",
       "description": "Record an activity log entry for a subject.",
       "serverName": "stateset-commerce",
@@ -9070,6 +9178,15 @@
       "permission": "write"
     },
     {
+      "name": "release_lot_reservation",
+      "description": "Release an active lot reservation back to available stock.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__release_lot_reservation",
+      "policyDomain": "lots",
+      "permission": "write"
+    },
+    {
       "name": "release_quality_hold",
       "description": "Release a quality hold.",
       "serverName": "stateset-commerce",
@@ -9220,6 +9337,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__reserve_inventory",
       "policyDomain": "inventory",
+      "permission": "write"
+    },
+    {
+      "name": "reserve_lot",
+      "description": "Reserve available quantity from a lot against a reference.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__reserve_lot",
+      "policyDomain": "lots",
       "permission": "write"
     },
     {
@@ -9664,6 +9790,15 @@
       "permission": "admin"
     },
     {
+      "name": "split_lot",
+      "description": "Split available stock from a lot into a new child lot with genealogy link.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__split_lot",
+      "policyDomain": "lots",
+      "permission": "write"
+    },
+    {
       "name": "start_cycle_count",
       "description": "Start a cycle count.",
       "serverName": "stateset-commerce",
@@ -9923,6 +10058,15 @@
       "qualifiedName": "mcp__stateset-commerce__track_shipping_label",
       "policyDomain": "shipments",
       "permission": "read"
+    },
+    {
+      "name": "transfer_lot",
+      "description": "Transfer stock of a lot between warehouse locations.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__transfer_lot",
+      "policyDomain": "lots",
+      "permission": "write"
     },
     {
       "name": "transfer_warranty",
@@ -10213,6 +10357,24 @@
       "permission": "write"
     },
     {
+      "name": "update_location",
+      "description": "Update warehouse location type, coordinates, capacity limits, or flags.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_location",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
+      "name": "update_lot",
+      "description": "Update mutable metadata, status, cost, or expiration dates on an existing lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_lot",
+      "policyDomain": "lots",
+      "permission": "write"
+    },
+    {
       "name": "update_order_status",
       "description": "Update the status of an order. Valid statuses: pending, confirmed, processing, shipped, delivered, cancelled, refunded.",
       "serverName": "stateset-commerce",
@@ -10399,6 +10561,33 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__update_tax_settings",
       "policyDomain": "tax",
+      "permission": "write"
+    },
+    {
+      "name": "update_warehouse",
+      "description": "Update warehouse name, type, address, timezone, or active status.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_warehouse",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
+      "name": "update_warehouse_bin",
+      "description": "Update warehouse bin metadata, bin type, active state, or capacity limit.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_warehouse_bin",
+      "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
+      "name": "update_warehouse_zone",
+      "description": "Update a warehouse storage zone name, description, or active status.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_warehouse_zone",
+      "policyDomain": "warehouse",
       "permission": "write"
     },
     {

@@ -184,66 +184,226 @@ impl SqliteBinRepository {
         }
         (sql, p)
     }
+
+    pub(super) fn create_bin_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateWarehouseBin,
+    ) -> rusqlite::Result<WarehouseBin> {
+        let code = input.code.trim().to_string();
+        if code.is_empty() {
+            return Err(smuggle(CommerceError::ValidationError("Bin code cannot be empty".into())));
+        }
+        if input.capacity.is_some_and(|c| c <= Decimal::ZERO) {
+            return Err(smuggle(CommerceError::ValidationError(
+                "Bin capacity must be positive".into(),
+            )));
+        }
+        let exists: Option<i32> = tx
+            .query_row("SELECT id FROM warehouses WHERE id = ?1", [input.warehouse_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if exists.is_none() {
+            return Err(smuggle(CommerceError::ValidationError(format!(
+                "Warehouse {} not found",
+                input.warehouse_id
+            ))));
+        }
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO warehouse_bins (warehouse_id, code, zone, aisle, rack, shelf, position,
+             bin_type, is_active, capacity, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?10)",
+            params![
+                input.warehouse_id,
+                &code,
+                &input.zone,
+                &input.aisle,
+                &input.rack,
+                &input.shelf,
+                &input.position,
+                input.bin_type.to_string(),
+                input.capacity.map(|c| c.to_string()),
+                &now
+            ],
+        )?;
+        let id = tx.last_insert_rowid() as i32;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_bin.created",
+                aggregate_type: "warehouse_bin",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id,
+                    "warehouse_id": input.warehouse_id,
+                    "code": code,
+                    "bin_type": input.bin_type.to_string(),
+                }),
+            },
+        )?;
+        load_bin_tx(tx, id)
+    }
+
+    pub(super) fn update_bin_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: i32,
+        input: &UpdateWarehouseBin,
+    ) -> rusqlite::Result<WarehouseBin> {
+        if let Some(Some(c)) = input.capacity
+            && c <= Decimal::ZERO
+        {
+            return Err(smuggle(CommerceError::ValidationError(
+                "Bin capacity must be positive".into(),
+            )));
+        }
+        let mut sets: Vec<String> = vec!["updated_at = ?".into()];
+        let mut p: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(Utc::now().to_rfc3339())];
+        macro_rules! set_opt {
+            ($field:ident) => {
+                if let Some(v) = &input.$field {
+                    sets.push(concat!(stringify!($field), " = ?").into());
+                    p.push(Box::new(v.clone()));
+                }
+            };
+        }
+        set_opt!(zone);
+        set_opt!(aisle);
+        set_opt!(rack);
+        set_opt!(shelf);
+        set_opt!(position);
+        if let Some(t) = input.bin_type {
+            sets.push("bin_type = ?".into());
+            p.push(Box::new(t.to_string()));
+        }
+        if let Some(a) = input.is_active {
+            sets.push("is_active = ?".into());
+            p.push(Box::new(i32::from(a)));
+        }
+        if let Some(cap) = input.capacity {
+            sets.push("capacity = ?".into());
+            p.push(Box::new(cap.map(|c| c.to_string())));
+        }
+        p.push(Box::new(id));
+        let sql = format!("UPDATE warehouse_bins SET {} WHERE id = ?", sets.join(", "));
+        let refs: Vec<&dyn rusqlite::ToSql> = p.iter().map(AsRef::as_ref).collect();
+        let n = tx.execute(&sql, refs.as_slice())?;
+        if n == 0 {
+            return Err(smuggle(CommerceError::NotFound));
+        }
+        let updated = load_bin_tx(tx, id)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_bin.updated",
+                aggregate_type: "warehouse_bin",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": updated.id,
+                    "warehouse_id": updated.warehouse_id,
+                    "code": updated.code,
+                    "bin_type": updated.bin_type.to_string(),
+                    "is_active": updated.is_active,
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+
+    pub(super) fn adjust_bin_level_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &AdjustBinLevel,
+    ) -> rusqlite::Result<BinLevel> {
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inventory_items WHERE sku = ?1)",
+            [&input.sku],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Err(smuggle(CommerceError::ValidationError(
+                "Create the inventory item before adjusting bins".into(),
+            )));
+        }
+        let now = Utc::now().to_rfc3339();
+        let movement_id = Uuid::new_v4();
+        let location = super::stock_move::location_for_bin(tx, input.bin_id, &now)?;
+        super::stock_move::post_from_slices(
+            tx,
+            &crate::stock_move::StockMove {
+                id: movement_id,
+                sku: &input.sku,
+                lot_id: None,
+                from: (input.quantity < Decimal::ZERO).then_some(location),
+                to: (input.quantity > Decimal::ZERO).then_some(location),
+                quantity: input.quantity.abs(),
+                release_reserved: Decimal::ZERO,
+                reserve_received: Decimal::ZERO,
+                movement_type: stateset_core::MovementType::Adjustment,
+                lot_effect: crate::stock_move::LotEffect::Track,
+                check_sellable: false,
+                reference_type: input.reference_type.as_deref(),
+                reference_id: None,
+                reference_label: input.reference_id.as_deref(),
+                reason: Some(&input.reason),
+                performed_by: input.performed_by.as_deref(),
+            },
+            &now,
+        )?;
+        tx.query_row(
+            "SELECT l.*, b.warehouse_id FROM inventory_bin_levels l JOIN warehouse_bins b ON b.id = l.bin_id WHERE l.bin_id = ?1 AND l.sku = ?2",
+            params![input.bin_id, input.sku],
+            row_to_level,
+        )
+    }
+
+    pub(super) fn move_between_bins_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &MoveBetweenBins,
+    ) -> rusqlite::Result<BinMovement> {
+        let now = Utc::now().to_rfc3339();
+        let movement_id = Uuid::new_v4();
+        let source = super::stock_move::location_for_bin(tx, input.from_bin_id, &now)?;
+        let destination = super::stock_move::location_for_bin(tx, input.to_bin_id, &now)?;
+        if super::stock_move::warehouse_of(tx, source)?
+            != super::stock_move::warehouse_of(tx, destination)?
+        {
+            return Err(smuggle(CommerceError::ValidationError(
+                "Bins belong to different warehouses; use a transfer order".into(),
+            )));
+        }
+        super::stock_move::post_from_slices(
+            tx,
+            &crate::stock_move::StockMove {
+                id: movement_id,
+                sku: &input.sku,
+                lot_id: None,
+                from: Some(source),
+                to: Some(destination),
+                quantity: input.quantity,
+                release_reserved: Decimal::ZERO,
+                reserve_received: Decimal::ZERO,
+                movement_type: stateset_core::MovementType::Transfer,
+                lot_effect: crate::stock_move::LotEffect::Track,
+                check_sellable: true,
+                reference_type: None,
+                reference_id: None,
+                reference_label: None,
+                reason: input.reason.as_deref(),
+                performed_by: input.performed_by.as_deref(),
+            },
+            &now,
+        )?;
+        tx.query_row(
+            "SELECT * FROM inventory_bin_movements WHERE id = ?1",
+            [movement_id.to_string()],
+            row_to_movement,
+        )
+    }
 }
 
 impl BinRepository for SqliteBinRepository {
     fn create_bin(&self, input: CreateWarehouseBin) -> Result<WarehouseBin> {
-        let code = input.code.trim().to_string();
-        if code.is_empty() {
-            return Err(CommerceError::ValidationError("Bin code cannot be empty".into()));
-        }
-        if input.capacity.is_some_and(|c| c <= Decimal::ZERO) {
-            return Err(CommerceError::ValidationError("Bin capacity must be positive".into()));
-        }
-        let exists: Option<i32> = with_immediate_transaction(&self.pool, |tx| {
-            let exists: Option<i32> = tx
-                .query_row("SELECT id FROM warehouses WHERE id = ?1", [input.warehouse_id], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            if exists.is_none() {
-                return Err(smuggle(CommerceError::ValidationError(format!(
-                    "Warehouse {} not found",
-                    input.warehouse_id
-                ))));
-            }
-            let now = Utc::now().to_rfc3339();
-            tx.execute(
-                "INSERT INTO warehouse_bins (warehouse_id, code, zone, aisle, rack, shelf, position,
-                 bin_type, is_active, capacity, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?10)",
-                params![
-                    input.warehouse_id,
-                    &code,
-                    input.zone,
-                    input.aisle,
-                    input.rack,
-                    input.shelf,
-                    input.position,
-                    input.bin_type.to_string(),
-                    input.capacity.map(|c| c.to_string()),
-                    &now
-                ],
-            )?;
-            let id = tx.last_insert_rowid() as i32;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse_bin.created",
-                    aggregate_type: "warehouse_bin",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": id,
-                        "warehouse_id": input.warehouse_id,
-                        "code": code,
-                        "bin_type": input.bin_type.to_string(),
-                    }),
-                },
-            )?;
-            Ok(Some(id))
-        })?;
-        let id = exists.ok_or(CommerceError::NotFound)?;
-        self.get_bin(id)?.ok_or(CommerceError::NotFound)
+        with_immediate_transaction(&self.pool, |tx| Self::create_bin_tx(tx, &input))
     }
 
     fn get_bin(&self, id: i32) -> Result<Option<WarehouseBin>> {
@@ -271,64 +431,7 @@ impl BinRepository for SqliteBinRepository {
     }
 
     fn update_bin(&self, id: i32, input: UpdateWarehouseBin) -> Result<WarehouseBin> {
-        if let Some(Some(c)) = input.capacity
-            && c <= Decimal::ZERO
-        {
-            return Err(CommerceError::ValidationError("Bin capacity must be positive".into()));
-        }
-        with_immediate_transaction(&self.pool, |tx| {
-            let mut sets: Vec<String> = vec!["updated_at = ?".into()];
-            let mut p: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(Utc::now().to_rfc3339())];
-            macro_rules! set_opt {
-                ($field:ident) => {
-                    if let Some(v) = &input.$field {
-                        sets.push(concat!(stringify!($field), " = ?").into());
-                        p.push(Box::new(v.clone()));
-                    }
-                };
-            }
-            set_opt!(zone);
-            set_opt!(aisle);
-            set_opt!(rack);
-            set_opt!(shelf);
-            set_opt!(position);
-            if let Some(t) = input.bin_type {
-                sets.push("bin_type = ?".into());
-                p.push(Box::new(t.to_string()));
-            }
-            if let Some(a) = input.is_active {
-                sets.push("is_active = ?".into());
-                p.push(Box::new(i32::from(a)));
-            }
-            if let Some(cap) = input.capacity {
-                sets.push("capacity = ?".into());
-                p.push(Box::new(cap.map(|c| c.to_string())));
-            }
-            p.push(Box::new(id));
-            let sql = format!("UPDATE warehouse_bins SET {} WHERE id = ?", sets.join(", "));
-            let refs: Vec<&dyn rusqlite::ToSql> = p.iter().map(AsRef::as_ref).collect();
-            let n = tx.execute(&sql, refs.as_slice())?;
-            if n == 0 {
-                return Err(smuggle(CommerceError::NotFound));
-            }
-            let updated = load_bin_tx(tx, id)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse_bin.updated",
-                    aggregate_type: "warehouse_bin",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": updated.id,
-                        "warehouse_id": updated.warehouse_id,
-                        "code": updated.code,
-                        "bin_type": updated.bin_type.to_string(),
-                        "is_active": updated.is_active,
-                    }),
-                },
-            )?;
-            Ok(updated)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_bin_tx(tx, id, &input))
     }
 
     fn list_bins(&self, filter: WarehouseBinFilter) -> Result<Vec<WarehouseBin>> {
@@ -436,86 +539,10 @@ impl BinRepository for SqliteBinRepository {
     }
 
     fn adjust_bin_level(&self, input: AdjustBinLevel) -> Result<BinLevel> {
-        with_immediate_transaction(&self.pool, |tx| {
-            let known: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM inventory_items WHERE sku = ?1)",
-                [&input.sku],
-                |r| r.get(0),
-            )?;
-            if !known {
-                return Err(smuggle(CommerceError::ValidationError(
-                    "Create the inventory item before adjusting bins".into(),
-                )));
-            }
-            let now = Utc::now().to_rfc3339();
-            let movement_id = Uuid::new_v4();
-            let location = super::stock_move::location_for_bin(tx, input.bin_id, &now)?;
-            super::stock_move::post_from_slices(
-                tx,
-                &crate::stock_move::StockMove {
-                    id: movement_id,
-                    sku: &input.sku,
-                    lot_id: None,
-                    from: (input.quantity < Decimal::ZERO).then_some(location),
-                    to: (input.quantity > Decimal::ZERO).then_some(location),
-                    quantity: input.quantity.abs(),
-                    release_reserved: Decimal::ZERO,
-                    reserve_received: Decimal::ZERO,
-                    movement_type: stateset_core::MovementType::Adjustment,
-                    lot_effect: crate::stock_move::LotEffect::Track,
-                    check_sellable: false,
-                    reference_type: input.reference_type.as_deref(),
-                    reference_id: None,
-                    reference_label: input.reference_id.as_deref(),
-                    reason: Some(&input.reason),
-                    performed_by: input.performed_by.as_deref(),
-                },
-                &now,
-            )?;
-            tx.query_row("SELECT l.*, b.warehouse_id FROM inventory_bin_levels l JOIN warehouse_bins b ON b.id = l.bin_id WHERE l.bin_id = ?1 AND l.sku = ?2", params![input.bin_id, input.sku], row_to_level)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::adjust_bin_level_tx(tx, &input))
     }
     fn move_between_bins(&self, input: MoveBetweenBins) -> Result<BinMovement> {
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now().to_rfc3339();
-            let movement_id = Uuid::new_v4();
-            let source = super::stock_move::location_for_bin(tx, input.from_bin_id, &now)?;
-            let destination = super::stock_move::location_for_bin(tx, input.to_bin_id, &now)?;
-            if super::stock_move::warehouse_of(tx, source)?
-                != super::stock_move::warehouse_of(tx, destination)?
-            {
-                return Err(smuggle(CommerceError::ValidationError(
-                    "Bins belong to different warehouses; use a transfer order".into(),
-                )));
-            }
-            super::stock_move::post_from_slices(
-                tx,
-                &crate::stock_move::StockMove {
-                    id: movement_id,
-                    sku: &input.sku,
-                    lot_id: None,
-                    from: Some(source),
-                    to: Some(destination),
-                    quantity: input.quantity,
-                    release_reserved: Decimal::ZERO,
-                    reserve_received: Decimal::ZERO,
-                    movement_type: stateset_core::MovementType::Transfer,
-                    lot_effect: crate::stock_move::LotEffect::Track,
-                    check_sellable: true,
-                    reference_type: None,
-                    reference_id: None,
-                    reference_label: None,
-                    reason: input.reason.as_deref(),
-                    performed_by: input.performed_by.as_deref(),
-                },
-                &now,
-            )?;
-            tx.query_row(
-                "SELECT * FROM inventory_bin_movements WHERE id = ?1",
-                [movement_id.to_string()],
-                row_to_movement,
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::move_between_bins_tx(tx, &input))
     }
     fn reconcile(&self, warehouse_id: i32, sku: &str) -> Result<BinReconciliation> {
         let conn = self.conn()?;

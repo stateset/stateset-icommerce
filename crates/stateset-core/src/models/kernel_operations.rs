@@ -484,6 +484,193 @@ pub struct QuarantineLot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ChangeLot {
+    pub lot_id: Uuid,
+    pub changes: super::UpdateLot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustLotCommand {
+    pub lot_id: Uuid,
+    pub quantity_change: rust_decimal::Decimal,
+    pub reason: String,
+    pub reference_type: Option<String>,
+    pub reference_id: Option<Uuid>,
+    pub location_id: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumeLotCommand {
+    pub lot_id: Uuid,
+    pub quantity: rust_decimal::Decimal,
+    pub reference_type: String,
+    pub reference_id: Uuid,
+    pub location_id: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReserveLotCommand {
+    pub lot_id: Uuid,
+    pub quantity: rust_decimal::Decimal,
+    pub reference_type: String,
+    pub reference_id: Uuid,
+    pub expires_in_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LotReservationTarget {
+    pub reservation_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferLotCommand {
+    pub lot_id: Uuid,
+    pub quantity: rust_decimal::Decimal,
+    pub from_location_id: i32,
+    pub to_location_id: i32,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitLotCommand {
+    pub lot_id: Uuid,
+    pub quantity: rust_decimal::Decimal,
+    pub new_lot_number: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeLotsCommand {
+    pub source_lot_ids: Vec<Uuid>,
+    pub target_lot_number: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddLotCertificateCommand {
+    pub lot_id: Uuid,
+    pub certificate_type: super::CertificateType,
+    pub certificate_number: Option<String>,
+    pub document_url: Option<String>,
+    pub issued_by: Option<String>,
+    pub issued_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeWarehouse {
+    pub warehouse_id: i32,
+    pub changes: super::UpdateWarehouse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeLocation {
+    pub location_id: i32,
+    pub changes: super::UpdateLocation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWarehouseZoneCommand {
+    pub warehouse_id: i32,
+    pub code: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeWarehouseZone {
+    pub zone_id: i32,
+    pub changes: super::UpdateZone,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWarehouseBinCommand {
+    pub warehouse_id: i32,
+    pub code: String,
+    pub zone: Option<String>,
+    pub aisle: Option<String>,
+    pub rack: Option<String>,
+    pub shelf: Option<String>,
+    pub position: Option<String>,
+    pub bin_type: Option<super::BinType>,
+    pub capacity: Option<rust_decimal::Decimal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeWarehouseBin {
+    pub bin_id: i32,
+    pub zone: Option<String>,
+    pub aisle: Option<String>,
+    pub rack: Option<String>,
+    pub shelf: Option<String>,
+    pub position: Option<String>,
+    pub bin_type: Option<super::BinType>,
+    pub is_active: Option<bool>,
+    pub capacity: Option<rust_decimal::Decimal>,
+    pub clear_capacity: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustLocationInventoryCommand {
+    pub location_id: i32,
+    pub sku: String,
+    pub lot_id: Option<Uuid>,
+    pub quantity: rust_decimal::Decimal,
+    pub reason: String,
+    pub reference_type: Option<String>,
+    pub reference_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveLocationInventoryCommand {
+    pub from_location_id: i32,
+    pub to_location_id: i32,
+    pub sku: String,
+    pub lot_id: Option<Uuid>,
+    pub quantity: rust_decimal::Decimal,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustBinLevelCommand {
+    pub bin_id: i32,
+    pub sku: String,
+    pub quantity: rust_decimal::Decimal,
+    pub reason: String,
+    pub reference_type: Option<String>,
+    pub reference_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveBetweenBinsCommand {
+    pub from_bin_id: i32,
+    pub to_bin_id: i32,
+    pub sku: String,
+    pub quantity: rust_decimal::Decimal,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SellSerial {
     pub serial_id: Uuid,
     pub customer_id: Uuid,

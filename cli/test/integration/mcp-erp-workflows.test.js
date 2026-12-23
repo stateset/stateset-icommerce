@@ -1959,7 +1959,9 @@ test('strict procurement lifecycle: supplier updates, PO line edits, acknowledge
 
   const { purchaseOrder: heldPo } = await call(checker, 'create_purchase_order', {
     supplierId: supplier.id,
-    items: JSON.stringify([{ sku: 'PO-HOLD-1', name: 'Hold Item', quantity: 1, unitCostExact: '12.00' }]),
+    items: JSON.stringify([
+      { sku: 'PO-HOLD-1', name: 'Hold Item', quantity: 1, unitCostExact: '12.00' },
+    ]),
   });
   await call(checker, 'submit_purchase_order', { purchaseOrderId: heldPo.id });
   const { purchaseOrder: onHold } = await call(checker, 'hold_purchase_order', {
@@ -2046,5 +2048,294 @@ test('strict warranty lifecycle: updates, transfers, claim edits, cancellation, 
     warrantyId: secondWarranty.id,
   });
   assert.equal(voided.status, 'voided');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict lot lifecycle: updates, adjustments, reservations, consumption, transfers, split, merge, and certificates', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'lots.create',
+    'lots.update',
+    'lots.adjust',
+    'lots.consume',
+    'lots.reserve',
+    'lots.reservation.release',
+    'lots.reservation.confirm',
+    'lots.transfer',
+    'lots.split',
+    'lots.merge',
+    'lots.certificate.add',
+  ]);
+
+  const whA = await commerce.warehouse.createWarehouse({ code: 'LOT-WH-A', name: 'Lot Hub A' });
+  const whB = await commerce.warehouse.createWarehouse({ code: 'LOT-WH-B', name: 'Lot Hub B' });
+  await commerce.inventory.createItem({
+    sku: 'BATCH-COFFEE',
+    name: 'Single Origin Coffee',
+    initialQuantity: 0,
+  });
+  await commerce.costAccounting.setItemCost({
+    sku: 'BATCH-COFFEE',
+    standardCost: '10.00',
+    costMethod: 'fifo',
+  });
+
+  const { lot: lot1 } = await call(checker, 'create_lot', {
+    sku: 'BATCH-COFFEE',
+    quantityProduced: '100',
+    lotNumber: 'LOT-COF-001',
+    initialLocationId: whA.id,
+  });
+  assert.equal(lot1.lot_number, 'LOT-COF-001');
+
+  const { lot: updatedLot } = await call(checker, 'update_lot', {
+    lotId: lot1.id,
+    costPerUnit: '12.50',
+    notes: 'Single-origin medium roast',
+    attributes: JSON.stringify({ roast: 'medium', origin: 'Ethiopia' }),
+  });
+  assert.match(updatedLot.cost_per_unit, /^12\.50?$/);
+  assert.equal(updatedLot.notes, 'Single-origin medium roast');
+
+  const { transaction: adjTx } = await call(checker, 'adjust_lot', {
+    lotId: lot1.id,
+    quantityChange: '10',
+    reason: 'Recount gain',
+    locationId: whA.id,
+  });
+  assert.match(adjTx.quantity, /^10(?:\.0+)?$/);
+
+  const { reservationId: res1 } = await call(checker, 'reserve_lot', {
+    lotId: lot1.id,
+    quantity: '15',
+    referenceType: 'order',
+    referenceId: '11111111-1111-4111-8111-000000000101',
+    expiresInSeconds: 3600,
+  });
+  assert.ok(res1);
+
+  const released = await checker.executeTool('release_lot_reservation', {
+    reservationId: res1,
+  });
+  assert.equal(released.ok, true, JSON.stringify(released));
+
+  const { reservationId: res2 } = await call(checker, 'reserve_lot', {
+    lotId: lot1.id,
+    quantity: '20',
+    referenceType: 'order',
+    referenceId: '11111111-1111-4111-8111-000000000102',
+  });
+  const { transaction: confirmTx } = await call(checker, 'confirm_lot_reservation', {
+    reservationId: res2,
+  });
+  assert.match(confirmTx.quantity, /^-?20(?:\.0+)?$/);
+
+  const { transaction: consumeTx } = await call(checker, 'consume_lot', {
+    lotId: lot1.id,
+    quantity: '10',
+    referenceType: 'work_order',
+    referenceId: '11111111-1111-4111-8111-000000000103',
+    locationId: whA.id,
+  });
+  assert.match(consumeTx.quantity, /^-?10(?:\.0+)?$/);
+
+  const { transaction: transferTx } = await call(checker, 'transfer_lot', {
+    lotId: lot1.id,
+    quantity: '30',
+    fromLocationId: whA.id,
+    toLocationId: whB.id,
+    reason: 'Rebalance regional hub',
+  });
+  assert.equal(transferTx.from_location_id, whA.id);
+  assert.equal(transferTx.to_location_id, whB.id);
+
+  const { lot: childLot } = await call(checker, 'split_lot', {
+    lotId: lot1.id,
+    quantity: '25',
+    newLotNumber: 'LOT-COF-SPLIT-01',
+    reason: 'Sample allocation',
+  });
+  assert.equal(childLot.lot_number, 'LOT-COF-SPLIT-01');
+  assert.match(childLot.quantity_remaining, /^25(?:\.0+)?$/);
+
+  const { lot: lot2 } = await call(checker, 'create_lot', {
+    sku: 'BATCH-COFFEE',
+    quantityProduced: '15',
+    lotNumber: 'LOT-COF-002',
+    initialLocationId: whA.id,
+  });
+
+  const { lot: mergedLot } = await call(checker, 'merge_lots', {
+    sourceLotIds: [childLot.id, lot2.id],
+    targetLotNumber: 'LOT-COF-MERGED-01',
+    reason: 'Consolidate roast batches',
+  });
+  assert.equal(mergedLot.lot_number, 'LOT-COF-MERGED-01');
+  assert.match(mergedLot.quantity_remaining, /^40(?:\.0+)?$/);
+
+  const { certificate } = await call(checker, 'add_lot_certificate', {
+    lotId: mergedLot.id,
+    certificateType: 'coa',
+    certificateNumber: 'COA-2026-99',
+    issuedBy: 'StateSet QA Lab',
+    notes: 'Moisture and roast profile verified',
+  });
+  assert.equal(certificate.certificate_type, 'coa');
+  assert.equal(certificate.certificate_number, 'COA-2026-99');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict warehouse lifecycle: updates, zones, bins, location/bin stock moves, and reconciliation', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'warehouse.create',
+    'warehouse.update',
+    'warehouse.location.create',
+    'warehouse.location.update',
+    'warehouse.zone.create',
+    'warehouse.zone.update',
+    'warehouse.bin.create',
+    'warehouse.bin.update',
+    'warehouse.inventory.adjust',
+    'warehouse.inventory.move',
+    'warehouse.bin.adjust_level',
+    'warehouse.bin.move',
+  ]);
+
+  await commerce.inventory.createItem({
+    sku: 'LOC-SKU-1',
+    name: 'Location Tracked Item',
+    initialQuantity: 0,
+  });
+  await commerce.inventory.createItem({
+    sku: 'BIN-SKU-1',
+    name: 'Bin Tracked Item',
+    initialQuantity: 0,
+  });
+
+  const { warehouse } = await call(checker, 'create_warehouse', {
+    code: 'WH-OPS-1',
+    name: 'West Fulfillment',
+    warehouseType: 'distribution',
+  });
+
+  const { warehouse: updatedWh } = await call(checker, 'update_warehouse', {
+    warehouseId: warehouse.id,
+    name: 'West Fulfillment Hub',
+    timezone: 'America/Los_Angeles',
+    address: {
+      street1: '100 Dock Way',
+      city: 'Reno',
+      state: 'NV',
+      postalCode: '89501',
+      country: 'US',
+    },
+  });
+  assert.equal(updatedWh.name, 'West Fulfillment Hub');
+  assert.equal(updatedWh.timezone, 'America/Los_Angeles');
+
+  const { zone } = await call(checker, 'create_warehouse_zone', {
+    warehouseId: warehouse.id,
+    code: 'Z-COLD',
+    name: 'Cold Storage',
+    description: 'Temperature controlled',
+  });
+  assert.equal(zone.code, 'Z-COLD');
+
+  const { zone: updatedZone } = await call(checker, 'update_warehouse_zone', {
+    zoneId: zone.id,
+    name: 'Cold Chain Zone A',
+    description: '2-8C controlled storage',
+    isActive: true,
+  });
+  assert.equal(updatedZone.name, 'Cold Chain Zone A');
+
+  const { location: loc1 } = await call(checker, 'create_location', {
+    warehouseId: warehouse.id,
+    locationType: 'bulk',
+    zone: 'Z-COLD',
+    aisle: 'A1',
+    rack: 'R1',
+    bin: 'B1',
+  });
+  const { location: loc2 } = await call(checker, 'create_location', {
+    warehouseId: warehouse.id,
+    locationType: 'pick',
+    zone: 'Z-COLD',
+    aisle: 'A1',
+    rack: 'R2',
+    bin: 'B1',
+  });
+
+  const { location: updatedLoc } = await call(checker, 'update_location', {
+    locationId: loc1.id,
+    maxWeightKg: '500.5',
+    isPickable: true,
+  });
+  assert.equal(updatedLoc.is_pickable, true);
+
+  const { inventory: adjInv } = await call(checker, 'adjust_location_inventory', {
+    locationId: loc1.id,
+    sku: 'LOC-SKU-1',
+    quantity: '50',
+    reason: 'Initial location receipt',
+  });
+  assert.match(adjInv.quantity_on_hand, /^50(?:\.0+)?$/);
+
+  const { movement: locMove } = await call(checker, 'move_location_inventory', {
+    fromLocationId: loc1.id,
+    toLocationId: loc2.id,
+    sku: 'LOC-SKU-1',
+    quantity: '15',
+    reason: 'Forward pick restock',
+  });
+  assert.equal(locMove.from_location_id, loc1.id);
+  assert.equal(locMove.to_location_id, loc2.id);
+
+  const { bin: bin1 } = await call(checker, 'create_warehouse_bin', {
+    warehouseId: warehouse.id,
+    code: 'BIN-A1',
+    zone: 'Z-COLD',
+    binType: 'bulk',
+    capacity: '200',
+  });
+  const { bin: bin2 } = await call(checker, 'create_warehouse_bin', {
+    warehouseId: warehouse.id,
+    code: 'BIN-P1',
+    zone: 'Z-COLD',
+    binType: 'pick',
+    capacity: '100',
+  });
+
+  const { bin: updatedBin } = await call(checker, 'update_warehouse_bin', {
+    binId: bin1.id,
+    aisle: 'A2',
+    capacity: '250',
+  });
+  assert.equal(updatedBin.aisle, 'A2');
+
+  const { binLevel } = await call(checker, 'adjust_bin_level', {
+    binId: bin1.id,
+    sku: 'BIN-SKU-1',
+    quantity: '40',
+    reason: 'Inbound bin receipt',
+  });
+  assert.match(binLevel.quantity_on_hand, /^40(?:\.0+)?$/);
+
+  const { movement: binMove } = await call(checker, 'move_between_bins', {
+    fromBinId: bin1.id,
+    toBinId: bin2.id,
+    sku: 'BIN-SKU-1',
+    quantity: '12',
+    reason: 'Replenish pick bin',
+  });
+  assert.equal(binMove.from_bin_id, bin1.id);
+  assert.equal(binMove.to_bin_id, bin2.id);
+
+  const recon = await checker.executeTool('reconcile_warehouse_bins', {
+    warehouseId: warehouse.id,
+    sku: 'BIN-SKU-1',
+  });
+  assert.equal(recon.ok, true, JSON.stringify(recon));
+  assert.match(recon.result.reconciliation.binOnHand, /^40(?:\.0+)?$/);
+  assert.equal(recon.result.reconciliation.isBalanced, true);
   assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });

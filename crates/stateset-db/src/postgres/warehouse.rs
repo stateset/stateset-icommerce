@@ -497,8 +497,8 @@ impl PgWarehouseRepository {
         row.map(Self::row_to_warehouse).transpose()
     }
 
-    pub async fn update_warehouse_async(
-        &self,
+    pub(super) async fn update_warehouse_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: i32,
         input: UpdateWarehouse,
     ) -> Result<Warehouse> {
@@ -506,11 +506,6 @@ impl PgWarehouseRepository {
         let address_json =
             input.address.as_ref().map(|address| serde_json::to_value(address).unwrap_or_default());
 
-        // `RETURNING *` reports the row this statement wrote. A separate
-        // read-back could observe a LATER concurrent update instead, so the
-        // caller was told a value it had not written (SQLite returns the merged
-        // row it wrote, from inside its transaction).
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row = sqlx::query_as::<_, WarehouseRow>(
             r#"
             UPDATE warehouses SET
@@ -552,6 +547,16 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
+        Ok(updated)
+    }
+
+    pub async fn update_warehouse_async(
+        &self,
+        id: i32,
+        input: UpdateWarehouse,
+    ) -> Result<Warehouse> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::update_warehouse_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }
@@ -643,9 +648,11 @@ impl PgWarehouseRepository {
         Ok(row.0 as u64)
     }
 
-    pub async fn create_zone_async(&self, input: CreateZone) -> Result<Zone> {
+    pub(super) async fn create_zone_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateZone,
+    ) -> Result<Zone> {
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row: (i32,) = sqlx::query_as(
             r#"
             INSERT INTO warehouse_zones (warehouse_id, code, name, description, is_active, created_at)
@@ -675,7 +682,6 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(Zone {
             id: row.0,
@@ -686,6 +692,13 @@ impl PgWarehouseRepository {
             is_active: true,
             created_at: now,
         })
+    }
+
+    pub async fn create_zone_async(&self, input: CreateZone) -> Result<Zone> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let zone = Self::create_zone_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(zone)
     }
 
     pub async fn get_zone_async(&self, id: i32) -> Result<Option<Zone>> {
@@ -710,10 +723,11 @@ impl PgWarehouseRepository {
         Ok(rows.into_iter().map(Self::row_to_zone).collect())
     }
 
-    pub async fn update_zone_async(&self, id: i32, input: UpdateZone) -> Result<Zone> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        // `RETURNING *` reports the row this statement wrote (see
-        // `update_warehouse_async`).
+    pub(super) async fn update_zone_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: i32,
+        input: UpdateZone,
+    ) -> Result<Zone> {
         let row = sqlx::query_as::<_, ZoneRow>(
             r#"
             UPDATE warehouse_zones SET
@@ -749,6 +763,12 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
+        Ok(updated)
+    }
+
+    pub async fn update_zone_async(&self, id: i32, input: UpdateZone) -> Result<Zone> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::update_zone_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }
@@ -887,12 +907,12 @@ impl PgWarehouseRepository {
         row.map(Self::row_to_location).transpose()
     }
 
-    pub async fn update_location_async(&self, id: i32, input: UpdateLocation) -> Result<Location> {
+    pub(super) async fn update_location_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: i32,
+        input: UpdateLocation,
+    ) -> Result<Location> {
         let now = Utc::now();
-
-        // `RETURNING *` reports the row this statement wrote (see
-        // `update_warehouse_async`).
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row = sqlx::query_as::<_, LocationRow>(
             r#"
             UPDATE locations SET
@@ -949,6 +969,12 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
+        Ok(updated)
+    }
+
+    pub async fn update_location_async(&self, id: i32, input: UpdateLocation) -> Result<Location> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::update_location_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1165,15 +1191,12 @@ impl PgWarehouseRepository {
         Ok(rows.into_iter().map(Self::row_to_location_inventory).collect())
     }
 
-    pub async fn adjust_inventory_async(
-        &self,
+    pub(super) async fn adjust_inventory_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         input: AdjustLocationInventory,
     ) -> Result<LocationInventory> {
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         if input.quantity < Decimal::ZERO {
-            // Clients match on these refusals; keep their wording. The row
-            // lock makes the check hold until the posting below.
             let on_hand: Option<Decimal> = sqlx::query_scalar(
                 "SELECT quantity_on_hand FROM location_inventory WHERE location_id = $1 AND sku = $2 AND lot_id = $3 FOR UPDATE",
             )
@@ -1195,7 +1218,7 @@ impl PgWarehouseRepository {
             }
         }
         super::stock_move::post(
-            &mut tx,
+            tx,
             &crate::stock_move::StockMove {
                 id: Uuid::new_v4(),
                 sku: &input.sku,
@@ -1245,15 +1268,27 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
+        Ok(inv)
+    }
+
+    pub async fn adjust_inventory_async(
+        &self,
+        input: AdjustLocationInventory,
+    ) -> Result<LocationInventory> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let inv = Self::adjust_inventory_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(inv)
     }
-    pub async fn move_inventory_async(&self, input: MoveInventory) -> Result<LocationMovement> {
+
+    pub(super) async fn move_inventory_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: MoveInventory,
+    ) -> Result<LocationMovement> {
         let now = Utc::now();
         let movement_id = Uuid::new_v4();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         super::stock_move::post(
-            &mut tx,
+            tx,
             &crate::stock_move::StockMove {
                 id: movement_id,
                 sku: &input.sku,
@@ -1292,21 +1327,27 @@ impl PgWarehouseRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(LocationMovement {
             id: movement_id,
             movement_type: MovementType::Transfer,
             from_location_id: Some(input.from_location_id),
             to_location_id: Some(input.to_location_id),
-            sku: input.sku.clone(),
+            sku: input.sku,
             lot_id: input.lot_id,
             quantity: input.quantity,
             reference_type: None,
             reference_id: None,
-            reason: input.reason.clone(),
-            performed_by: input.performed_by.clone(),
+            reason: input.reason,
+            performed_by: input.performed_by,
             created_at: now,
         })
+    }
+
+    pub async fn move_inventory_async(&self, input: MoveInventory) -> Result<LocationMovement> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let movement = Self::move_inventory_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(movement)
     }
     pub async fn list_location_inventory_async(
         &self,

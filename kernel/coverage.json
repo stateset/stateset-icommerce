@@ -3480,11 +3480,86 @@
       ]
     },
     {
+      "name": "lots.adjust",
+      "risk": "high",
+      "capability": "lots.adjust",
+      "sqliteExecutor": "execute_adjust_lot",
+      "postgresExecutor": "execute_adjust_lot_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "lots.certificate.add",
+      "risk": "high",
+      "capability": "lots.certificate.add",
+      "sqliteExecutor": "execute_add_lot_certificate",
+      "postgresExecutor": "execute_add_lot_certificate_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "lots.consume",
+      "risk": "high",
+      "capability": "lots.consume",
+      "sqliteExecutor": "execute_consume_lot",
+      "postgresExecutor": "execute_consume_lot_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
       "name": "lots.create",
       "risk": "high",
       "capability": "lots.create",
       "sqliteExecutor": "execute_create_lot",
       "postgresExecutor": "execute_create_lot_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "lots.merge",
+      "risk": "high",
+      "capability": "lots.merge",
+      "sqliteExecutor": "execute_merge_lots",
+      "postgresExecutor": "execute_merge_lots_async",
       "guarantees": [
         "preview",
         "policy",
@@ -3534,6 +3609,119 @@
         "audit_chain",
         "external_checkpoint",
         "exact_quantity"
+      ]
+    },
+    {
+      "name": "lots.reservation.confirm",
+      "risk": "high",
+      "capability": "lots.reservation.confirm",
+      "sqliteExecutor": "execute_confirm_lot_reservation",
+      "postgresExecutor": "execute_confirm_lot_reservation_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "lots.reservation.release",
+      "risk": "high",
+      "capability": "lots.reservation.release",
+      "sqliteExecutor": "execute_release_lot_reservation",
+      "postgresExecutor": "execute_release_lot_reservation_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "lots.reserve",
+      "risk": "high",
+      "capability": "lots.reserve",
+      "sqliteExecutor": "execute_reserve_lot",
+      "postgresExecutor": "execute_reserve_lot_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "lots.split",
+      "risk": "high",
+      "capability": "lots.split",
+      "sqliteExecutor": "execute_split_lot",
+      "postgresExecutor": "execute_split_lot_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "lots.transfer",
+      "risk": "high",
+      "capability": "lots.transfer",
+      "sqliteExecutor": "execute_transfer_lot",
+      "postgresExecutor": "execute_transfer_lot_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "lots.update",
+      "risk": "high",
+      "capability": "lots.update",
+      "sqliteExecutor": "execute_update_lot",
+      "postgresExecutor": "execute_update_lot_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
       ]
     },
     {
@@ -7361,6 +7549,80 @@
       ]
     },
     {
+      "name": "warehouse.bin.adjust_level",
+      "risk": "high",
+      "capability": "warehouse.bin.adjust_level",
+      "sqliteExecutor": "execute_adjust_bin_level",
+      "postgresExecutor": "execute_adjust_bin_level_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "warehouse.bin.create",
+      "risk": "high",
+      "capability": "warehouse.bin.create",
+      "sqliteExecutor": "execute_create_warehouse_bin",
+      "postgresExecutor": "execute_create_warehouse_bin_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warehouse.bin.move",
+      "risk": "high",
+      "capability": "warehouse.bin.move",
+      "sqliteExecutor": "execute_move_between_bins",
+      "postgresExecutor": "execute_move_between_bins_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "warehouse.bin.update",
+      "risk": "high",
+      "capability": "warehouse.bin.update",
+      "sqliteExecutor": "execute_update_warehouse_bin",
+      "postgresExecutor": "execute_update_warehouse_bin_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "warehouse.count.cancel",
       "risk": "high",
       "capability": "warehouse.count.cancel",
@@ -7564,11 +7826,121 @@
       ]
     },
     {
+      "name": "warehouse.inventory.adjust",
+      "risk": "high",
+      "capability": "warehouse.inventory.adjust",
+      "sqliteExecutor": "execute_adjust_location_inventory",
+      "postgresExecutor": "execute_adjust_location_inventory_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "warehouse.inventory.move",
+      "risk": "high",
+      "capability": "warehouse.inventory.move",
+      "sqliteExecutor": "execute_move_location_inventory",
+      "postgresExecutor": "execute_move_location_inventory_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
       "name": "warehouse.location.create",
       "risk": "high",
       "capability": "warehouse.location.create",
       "sqliteExecutor": "execute_create_location",
       "postgresExecutor": "execute_create_location_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warehouse.location.update",
+      "risk": "high",
+      "capability": "warehouse.location.update",
+      "sqliteExecutor": "execute_update_location",
+      "postgresExecutor": "execute_update_location_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warehouse.update",
+      "risk": "high",
+      "capability": "warehouse.update",
+      "sqliteExecutor": "execute_update_warehouse",
+      "postgresExecutor": "execute_update_warehouse_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warehouse.zone.create",
+      "risk": "high",
+      "capability": "warehouse.zone.create",
+      "sqliteExecutor": "execute_create_warehouse_zone",
+      "postgresExecutor": "execute_create_warehouse_zone_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warehouse.zone.update",
+      "risk": "high",
+      "capability": "warehouse.zone.update",
+      "sqliteExecutor": "execute_update_warehouse_zone",
+      "postgresExecutor": "execute_update_warehouse_zone_async",
       "guarantees": [
         "preview",
         "policy",

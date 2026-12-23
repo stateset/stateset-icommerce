@@ -248,6 +248,904 @@ impl SqliteLotRepository {
         Self::load_lot_on(tx, id)?.ok_or(CommerceError::NotFound)
     }
 
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: UpdateLot,
+    ) -> Result<Lot> {
+        let now = Utc::now();
+        let mut updates = vec!["updated_at = ?"];
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.to_rfc3339())];
+
+        if let Some(status) = &input.status {
+            let lot = Self::load_lot_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+            if *status != lot.status {
+                ensure_transition(&lot, *status, "update")?;
+                if *status == LotStatus::Quarantine || lot.status == LotStatus::Quarantine {
+                    return Err(CommerceError::ValidationError(format!(
+                        "Cannot move lot {} ({}) {} -> {} via update: use quarantine / release_quarantine",
+                        lot.lot_number, lot.id, lot.status, status
+                    )));
+                }
+            }
+            updates.push("status = ?");
+            params.push(Box::new(status.to_string()));
+        }
+        if let Some(expiration_date) = &input.expiration_date {
+            updates.push("expiration_date = ?");
+            params.push(Box::new(expiration_date.to_rfc3339()));
+        }
+        if let Some(best_before_date) = &input.best_before_date {
+            updates.push("best_before_date = ?");
+            params.push(Box::new(best_before_date.to_rfc3339()));
+        }
+        if let Some(cost_per_unit) = &input.cost_per_unit {
+            updates.push("cost_per_unit = ?");
+            params.push(Box::new(cost_per_unit.to_string()));
+        }
+        if let Some(attributes) = &input.attributes {
+            updates.push("attributes = ?");
+            let attributes_json = serde_json::to_string(attributes)
+                .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+            params.push(Box::new(attributes_json));
+        }
+        if let Some(notes) = &input.notes {
+            updates.push("notes = ?");
+            params.push(Box::new(notes.clone()));
+        }
+
+        params.push(Box::new(id.to_string()));
+
+        let sql = format!("UPDATE lots SET {} WHERE id = ?", updates.join(", "));
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            params.iter().map(std::convert::AsRef::as_ref).collect();
+        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if rows == 0 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let updated = Self::load_lot_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.updated",
+                aggregate_type: "lot",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "lot_id": id_str,
+                    "lot_number": updated.lot_number,
+                    "sku": updated.sku,
+                    "status": updated.status.to_string(),
+                    "cost_per_unit": updated.cost_per_unit.map(|v| v.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
+
+    pub(super) fn adjust_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: AdjustLot,
+    ) -> Result<LotTransaction> {
+        let lot: Lot = tx
+            .query_row(
+                "SELECT * FROM lots WHERE id = ?",
+                [input.lot_id.to_string()],
+                Self::row_to_lot,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CommerceError::ValidationError("Lot not found".to_string())
+                }
+                e => map_db_error(e),
+            })?;
+
+        let new_remaining = lot.quantity_remaining + input.quantity_change;
+        if new_remaining < lot.quantity_reserved + lot.quantity_quarantined {
+            return Err(CommerceError::ValidationError(
+                "Cannot reduce quantity below zero".to_string(),
+            ));
+        }
+
+        tx.execute(
+            "UPDATE lots SET quantity_remaining = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![
+                new_remaining.to_string(),
+                Utc::now().to_rfc3339(),
+                input.lot_id.to_string(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        let transaction = Self::record_transaction(
+            tx,
+            input.lot_id,
+            LotTransactionType::Adjusted,
+            input.quantity_change,
+            input.reference_type.as_deref().unwrap_or("manual_adjustment"),
+            input.reference_id.unwrap_or(input.lot_id),
+            None,
+            input.location_id,
+            Some(&input.reason),
+            input.performed_by.as_deref(),
+        )?;
+        let sign = if input.quantity_change > Decimal::ZERO { 1 } else { -1 };
+        super::stock_lot::change(
+            tx,
+            &lot,
+            input.location_id,
+            (input.quantity_change.abs()) * Decimal::from(sign),
+            false,
+            &format!("Lot {} adjusted: {}", lot.lot_number, input.reason),
+            &(Utc::now()).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.adjusted",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity_change": input.quantity_change.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "location_id": input.location_id,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(transaction)
+    }
+
+    pub(super) fn consume_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: ConsumeLot,
+    ) -> Result<LotTransaction> {
+        let lot: Lot = tx
+            .query_row(
+                "SELECT * FROM lots WHERE id = ?",
+                [input.lot_id.to_string()],
+                Self::row_to_lot,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CommerceError::ValidationError("Lot not found".to_string())
+                }
+                e => map_db_error(e),
+            })?;
+
+        let now = Utc::now();
+        ensure_unexpired(&lot, now, "consume")?;
+        if !lot.can_consume_at(input.quantity, now) {
+            return Err(CommerceError::InsufficientStock {
+                sku: lot.sku.clone(),
+                requested: input.quantity.to_string(),
+                available: lot.quantity_available().to_string(),
+            });
+        }
+
+        let new_remaining = lot.quantity_remaining - input.quantity;
+        let new_status =
+            if new_remaining <= Decimal::ZERO { LotStatus::Consumed } else { lot.status };
+
+        tx.execute(
+            "UPDATE lots SET quantity_remaining = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![
+                new_remaining.to_string(),
+                new_status.to_string(),
+                Utc::now().to_rfc3339(),
+                input.lot_id.to_string(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        let transaction = Self::record_transaction(
+            tx,
+            input.lot_id,
+            LotTransactionType::Consumed,
+            -input.quantity,
+            &input.reference_type,
+            input.reference_id,
+            input.location_id,
+            None,
+            None,
+            input.performed_by.as_deref(),
+        )?;
+        super::stock_lot::change(
+            tx,
+            &lot,
+            input.location_id,
+            -(input.quantity),
+            false,
+            &format!(
+                "Lot {} consumed ({} {})",
+                lot.lot_number, input.reference_type, input.reference_id
+            ),
+            &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.consumed",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity": input.quantity.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "location_id": input.location_id,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(transaction)
+    }
+
+    pub(super) fn reserve_tx(tx: &rusqlite::Transaction<'_>, input: ReserveLot) -> Result<Uuid> {
+        let now = Utc::now();
+        if Self::load_lot_on(tx, input.lot_id)?.is_none() {
+            return Err(CommerceError::ValidationError("Lot not found".to_string()));
+        }
+        Self::release_expired_reservations_for_lot_on(tx, input.lot_id, now)?;
+        let lot = Self::load_lot_on(tx, input.lot_id)?.ok_or(CommerceError::NotFound)?;
+
+        ensure_unexpired(&lot, now, "reserve")?;
+        if !lot.can_reserve_at(input.quantity, now) {
+            return Err(CommerceError::InsufficientStock {
+                sku: lot.sku.clone(),
+                requested: input.quantity.to_string(),
+                available: lot.quantity_available().to_string(),
+            });
+        }
+
+        super::stock_guard::ensure_sellable(tx, &lot.sku, Some(lot.id), None, None)?;
+        let reservation_id = Uuid::new_v4();
+        let expires_at = input.expires_in_seconds.map(|s| now + chrono::Duration::seconds(s));
+
+        tx.execute(
+            "INSERT INTO lot_reservations (id, lot_id, quantity, reference_type, reference_id,
+                                           reserved_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                reservation_id.to_string(),
+                input.lot_id.to_string(),
+                input.quantity.to_string(),
+                &input.reference_type,
+                input.reference_id.to_string(),
+                now.to_rfc3339(),
+                expires_at.map(|d| d.to_rfc3339()),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        let new_reserved = lot.quantity_reserved + input.quantity;
+        tx.execute(
+            "UPDATE lots SET quantity_reserved = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![
+                new_reserved.to_string(),
+                now.to_rfc3339(),
+                input.lot_id.to_string(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        Self::record_transaction(
+            tx,
+            input.lot_id,
+            LotTransactionType::Reserved,
+            input.quantity,
+            &input.reference_type,
+            input.reference_id,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        super::stock_lot::allocate(
+            tx,
+            &lot,
+            reservation_id,
+            input.quantity,
+            true,
+            &format!(
+                "Lot {} reserved ({} {})",
+                lot.lot_number, input.reference_type, input.reference_id
+            ),
+            &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.created",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": lot.id.to_string(),
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "quantity": input.quantity.to_string(),
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "expires_at": expires_at.map(|d| d.to_rfc3339()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(reservation_id)
+    }
+
+    pub(super) fn release_reservation_tx(
+        tx: &rusqlite::Transaction<'_>,
+        reservation_id: Uuid,
+    ) -> Result<()> {
+        Self::release_reservation_on(tx, reservation_id, Utc::now(), "Reservation released")
+    }
+
+    pub(super) fn confirm_reservation_tx(
+        tx: &rusqlite::Transaction<'_>,
+        reservation_id: Uuid,
+    ) -> Result<LotTransaction> {
+        let (lot_id, quantity, reference_type, reference_id, expires_at): (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+        ) = tx
+            .query_row(
+                "SELECT lot_id, quantity, reference_type, reference_id, expires_at FROM lot_reservations WHERE id = ? AND released_at IS NULL AND confirmed_at IS NULL",
+                [reservation_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .map_err(map_db_error)?;
+
+        let lot_id = parse_uuid(&lot_id, "lot_reservation", "lot_id")?;
+        let quantity = parse_decimal_strict(&quantity, "lot_reservation", "quantity")?;
+        let reference_id = parse_uuid(&reference_id, "lot_reservation", "reference_id")?;
+        let now = Utc::now();
+
+        let expires_at = parse_datetime_opt_row(expires_at, "lot_reservation", "expires_at")
+            .map_err(map_db_error)?;
+        if let Some(exp) = expires_at.filter(|exp| now > *exp) {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot confirm reservation {reservation_id}: it expired at {}; release and reserve again",
+                exp.to_rfc3339()
+            )));
+        }
+
+        let lot: Lot = tx
+            .query_row("SELECT * FROM lots WHERE id = ?", [lot_id.to_string()], Self::row_to_lot)
+            .map_err(map_db_error)?;
+        ensure_consumable(&lot, now, "confirm reservation")?;
+        if lot.quantity_remaining < quantity {
+            return Err(CommerceError::InsufficientStock {
+                sku: lot.sku.clone(),
+                requested: quantity.to_string(),
+                available: lot.quantity_remaining.to_string(),
+            });
+        }
+
+        tx.execute(
+            "UPDATE lot_reservations SET confirmed_at = ? WHERE id = ?",
+            rusqlite::params![now.to_rfc3339(), reservation_id.to_string()],
+        )
+        .map_err(map_db_error)?;
+
+        let new_reserved = lot.quantity_reserved - quantity;
+        if new_reserved < Decimal::ZERO {
+            return Err(CommerceError::Conflict("Lot reservation total is inconsistent".into()));
+        }
+        let new_remaining = lot.quantity_remaining - quantity;
+        let new_status =
+            if new_remaining <= Decimal::ZERO { LotStatus::Consumed } else { lot.status };
+        tx.execute(
+            "UPDATE lots SET quantity_reserved = ?, quantity_remaining = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![
+                new_reserved.to_string(),
+                new_remaining.to_string(),
+                new_status.to_string(),
+                now.to_rfc3339(),
+                lot_id.to_string()
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        let transaction = Self::record_transaction(
+            tx,
+            lot_id,
+            LotTransactionType::Consumed,
+            -quantity,
+            &reference_type,
+            reference_id,
+            None,
+            None,
+            Some("Reservation confirmed"),
+            None,
+        )?;
+        super::stock_lot::finish_hold(
+            tx,
+            &lot,
+            reservation_id,
+            quantity,
+            true,
+            false,
+            &format!(
+                "Lot {} reservation confirmed ({reference_type} {reference_id})",
+                lot.lot_number
+            ),
+            &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.confirmed",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": lot.id.to_string(),
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity": quantity.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "reference_type": reference_type,
+                    "reference_id": reference_id.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(transaction)
+    }
+
+    pub(super) fn transfer_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: TransferLot,
+    ) -> Result<LotTransaction> {
+        if input.quantity <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Transfer quantity must be positive".to_string(),
+            ));
+        }
+
+        let now = Utc::now();
+        let lot = Self::load_lot_on(tx, input.lot_id)?.ok_or(CommerceError::NotFound)?;
+        super::stock_guard::ensure_sellable(tx, &lot.sku, Some(lot.id), None, None)?;
+
+        super::stock_lot::transfer(
+            tx,
+            &lot,
+            input.from_location_id,
+            input.to_location_id,
+            input.quantity,
+            input.reason.as_deref().unwrap_or("Lot transfer"),
+            &(now).to_rfc3339(),
+        )
+        .map_err(map_db_error)?;
+
+        let transaction = Self::record_transaction(
+            tx,
+            input.lot_id,
+            LotTransactionType::Transferred,
+            input.quantity,
+            "transfer",
+            input.lot_id,
+            Some(input.from_location_id),
+            Some(input.to_location_id),
+            input.reason.as_deref(),
+            input.performed_by.as_deref(),
+        )?;
+        let lot_id_str = lot.id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.transferred",
+                aggregate_type: "lot",
+                aggregate_id: &lot_id_str,
+                payload: serde_json::json!({
+                    "lot_id": lot_id_str,
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "from_location_id": input.from_location_id,
+                    "to_location_id": input.to_location_id,
+                    "quantity": input.quantity.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(transaction)
+    }
+
+    pub(super) fn split_tx(tx: &rusqlite::Transaction<'_>, input: SplitLot) -> Result<Lot> {
+        let original: Lot = tx
+            .query_row(
+                "SELECT * FROM lots WHERE id = ?",
+                [input.lot_id.to_string()],
+                Self::row_to_lot,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CommerceError::ValidationError("Lot not found".to_string())
+                }
+                e => map_db_error(e),
+            })?;
+
+        ensure_consolidatable_source(&original, "split")?;
+        if input.quantity <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Split quantity must be positive".to_string(),
+            ));
+        }
+        if original.quantity_available() < input.quantity {
+            return Err(CommerceError::ValidationError(format!(
+                "Insufficient quantity to split: {} available, {} requested",
+                original.quantity_available(),
+                input.quantity
+            )));
+        }
+
+        let new_lot_id = Uuid::new_v4();
+        let new_lot_number =
+            input.new_lot_number.unwrap_or_else(|| format!("{}-SPLIT", original.lot_number));
+        let now = Utc::now();
+
+        tx.execute(
+            "INSERT INTO lots (id, lot_number, sku, status, quantity_produced, quantity_remaining,
+                               quantity_reserved, quantity_quarantined, production_date,
+                               expiration_date, best_before_date, supplier_lot, supplier_id,
+                               work_order_id, purchase_order_id, cost_per_unit, attributes, notes,
+                               created_at, updated_at)
+             SELECT ?, ?, sku, 'active', ?, ?, '0', '0', production_date, expiration_date,
+                    best_before_date, supplier_lot, supplier_id, work_order_id, purchase_order_id,
+                    cost_per_unit, attributes, ?, ?, ?
+             FROM lots WHERE id = ?",
+            rusqlite::params![
+                new_lot_id.to_string(),
+                &new_lot_number,
+                input.quantity.to_string(),
+                input.quantity.to_string(),
+                input.reason.as_ref().map(|r| format!("Split from {}: {}", original.lot_number, r)),
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+                input.lot_id.to_string(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        let new_remaining = original.quantity_remaining - input.quantity;
+        let updated = tx
+            .execute(
+                "UPDATE lots SET quantity_remaining = ?, updated_at = ? WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    new_remaining.to_string(),
+                    now.to_rfc3339(),
+                    input.lot_id.to_string(),
+                    original.status.to_string(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if updated != 1 {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot split lot {} ({}): status changed concurrently",
+                original.lot_number, original.id
+            )));
+        }
+
+        Self::move_placements_on(tx, input.lot_id, new_lot_id, input.quantity, now)?;
+        Self::record_genealogy_on(
+            tx,
+            new_lot_id,
+            input.lot_id,
+            LotRelationship::Split,
+            input.quantity,
+            now,
+        )?;
+
+        Self::record_transaction(
+            tx,
+            input.lot_id,
+            LotTransactionType::Split,
+            -input.quantity,
+            "lot_split",
+            new_lot_id,
+            None,
+            None,
+            input.reason.as_deref(),
+            None,
+        )?;
+
+        Self::record_transaction(
+            tx,
+            new_lot_id,
+            LotTransactionType::Received,
+            input.quantity,
+            "lot_split",
+            input.lot_id,
+            None,
+            None,
+            Some(&format!("Split from lot {}", original.lot_number)),
+            None,
+        )?;
+        let new_lot_id_str = new_lot_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.split",
+                aggregate_type: "lot",
+                aggregate_id: &new_lot_id_str,
+                payload: serde_json::json!({
+                    "source_lot_id": input.lot_id.to_string(),
+                    "new_lot_id": new_lot_id_str,
+                    "new_lot_number": new_lot_number,
+                    "sku": original.sku,
+                    "quantity": input.quantity.to_string(),
+                    "source_remaining": new_remaining.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_lot_on(tx, new_lot_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn merge_tx(tx: &rusqlite::Transaction<'_>, input: MergeLots) -> Result<Lot> {
+        validate_merge_sources(&input.source_lot_ids)?;
+        let now = Utc::now();
+
+        let mut lock_order: Vec<Uuid> = input.source_lot_ids.clone();
+        lock_order.sort_unstable();
+
+        let mut total_quantity = Decimal::ZERO;
+        let mut sku: Option<String> = None;
+        let mut lots_to_consume: Vec<Lot> = Vec::new();
+
+        for lot_id in &lock_order {
+            let lot: Lot = tx
+                .query_row(
+                    "SELECT * FROM lots WHERE id = ?",
+                    [lot_id.to_string()],
+                    Self::row_to_lot,
+                )
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => {
+                        CommerceError::ValidationError(format!("Lot {lot_id} not found"))
+                    }
+                    e => map_db_error(e),
+                })?;
+
+            if let Some(ref s) = sku {
+                if s != &lot.sku {
+                    return Err(CommerceError::ValidationError(
+                        "Cannot merge lots with different SKUs".to_string(),
+                    ));
+                }
+            } else {
+                sku = Some(lot.sku.clone());
+            }
+
+            ensure_consolidatable_source(&lot, "merge")?;
+            if lot.quantity_reserved > Decimal::ZERO {
+                return Err(CommerceError::ValidationError(format!(
+                    "Cannot merge lot {} ({}): {} units are reserved; release or confirm the \
+                     reservations first",
+                    lot.lot_number, lot.id, lot.quantity_reserved
+                )));
+            }
+            if lot.quantity_remaining <= Decimal::ZERO {
+                return Err(CommerceError::ValidationError(format!(
+                    "Cannot merge lot {} ({}): nothing remaining",
+                    lot.lot_number, lot.id
+                )));
+            }
+
+            total_quantity += lot.quantity_remaining;
+            lots_to_consume.push(lot);
+        }
+
+        let sku = sku.ok_or(CommerceError::ValidationError("No lots to merge".to_string()))?;
+
+        let new_lot_id = Uuid::new_v4();
+        let new_lot_number = input.target_lot_number.unwrap_or_else(generate_merged_lot_number);
+
+        let template: Lot = tx
+            .query_row(
+                "SELECT * FROM lots WHERE id = ?",
+                [input.source_lot_ids[0].to_string()],
+                Self::row_to_lot,
+            )
+            .map_err(map_db_error)?;
+
+        let provenance = MergedProvenance::of(&lots_to_consume);
+
+        tx.execute(
+            "INSERT INTO lots (id, lot_number, sku, status, quantity_produced, quantity_remaining,
+                               quantity_reserved, quantity_quarantined, production_date,
+                               expiration_date, best_before_date, supplier_lot, supplier_id,
+                               work_order_id, purchase_order_id, cost_per_unit, attributes, notes,
+                               created_at, updated_at)
+             VALUES (?, ?, ?, 'active', ?, ?, '0', '0', ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)",
+            rusqlite::params![
+                new_lot_id.to_string(),
+                &new_lot_number,
+                &sku,
+                total_quantity.to_string(),
+                total_quantity.to_string(),
+                template.production_date.to_rfc3339(),
+                template.expiration_date.map(|d| d.to_rfc3339()),
+                template.best_before_date.map(|d| d.to_rfc3339()),
+                provenance.supplier_lot.as_deref(),
+                provenance.supplier_id.map(|v| v.to_string()),
+                provenance.work_order_id.map(|v| v.to_string()),
+                provenance.purchase_order_id.map(|v| v.to_string()),
+                template.cost_per_unit.map(|c| c.to_string()),
+                input.reason.as_ref().map(|r| format!("Merged lots: {r}")),
+                now.to_rfc3339(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        for source in &lots_to_consume {
+            let quantity = source.quantity_remaining;
+            let updated = tx
+                .execute(
+                    "UPDATE lots SET status = 'consumed', quantity_remaining = '0', updated_at = ?
+                     WHERE id = ? AND status = ?",
+                    rusqlite::params![
+                        now.to_rfc3339(),
+                        source.id.to_string(),
+                        source.status.to_string(),
+                    ],
+                )
+                .map_err(map_db_error)?;
+            if updated != 1 {
+                return Err(CommerceError::ValidationError(format!(
+                    "Cannot merge lot {} ({}): status changed concurrently",
+                    source.lot_number, source.id
+                )));
+            }
+
+            Self::move_placements_on(tx, source.id, new_lot_id, quantity, now)?;
+            tx.execute(
+                "DELETE FROM lot_locations WHERE lot_id = ?",
+                rusqlite::params![source.id.to_string()],
+            )
+            .map_err(map_db_error)?;
+            Self::record_genealogy_on(
+                tx,
+                new_lot_id,
+                source.id,
+                LotRelationship::Merge,
+                quantity,
+                now,
+            )?;
+
+            Self::record_transaction(
+                tx,
+                source.id,
+                LotTransactionType::Merged,
+                -quantity,
+                "lot_merge",
+                new_lot_id,
+                None,
+                None,
+                Some(&format!("Merged into lot {new_lot_number}")),
+                None,
+            )?;
+        }
+
+        Self::record_transaction(
+            tx,
+            new_lot_id,
+            LotTransactionType::Received,
+            total_quantity,
+            "lot_merge",
+            input.source_lot_ids[0],
+            None,
+            None,
+            Some("Created from merge"),
+            None,
+        )?;
+        let new_lot_id_str = new_lot_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot.merged",
+                aggregate_type: "lot",
+                aggregate_id: &new_lot_id_str,
+                payload: serde_json::json!({
+                    "new_lot_id": new_lot_id_str,
+                    "new_lot_number": new_lot_number,
+                    "sku": sku,
+                    "source_lot_count": lots_to_consume.len(),
+                    "total_quantity": total_quantity.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_lot_on(tx, new_lot_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn add_certificate_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: AddLotCertificate,
+    ) -> Result<LotCertificate> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        tx.execute(
+            "INSERT INTO lot_certificates (id, lot_id, certificate_type, certificate_number,
+                                           document_url, issued_by, issued_at, expires_at, notes,
+                                           created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                id.to_string(),
+                input.lot_id.to_string(),
+                input.certificate_type.to_string(),
+                &input.certificate_number,
+                &input.document_url,
+                &input.issued_by,
+                input.issued_at.map(|d| d.to_rfc3339()),
+                input.expires_at.map(|d| d.to_rfc3339()),
+                &input.notes,
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+        let cert_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_certificate.added",
+                aggregate_type: "lot",
+                aggregate_id: &input.lot_id.to_string(),
+                payload: serde_json::json!({
+                    "certificate_id": cert_id_str,
+                    "lot_id": input.lot_id.to_string(),
+                    "certificate_type": input.certificate_type.to_string(),
+                    "certificate_number": input.certificate_number,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(LotCertificate {
+            id,
+            lot_id: input.lot_id,
+            certificate_type: input.certificate_type,
+            certificate_number: input.certificate_number,
+            document_url: input.document_url,
+            issued_by: input.issued_by,
+            issued_at: input.issued_at,
+            expires_at: input.expires_at,
+            notes: input.notes,
+            created_at: now,
+        })
+    }
+
     /// Hop budget for [`Self::ancestor_lots_on`]: deep enough for any real
     /// split/merge history, small enough that a corrupt table cannot turn a
     /// `trace` into an unbounded walk.
@@ -1021,79 +1919,7 @@ impl LotRepository for SqliteLotRepository {
     fn update(&self, id: Uuid, input: UpdateLot) -> Result<Lot> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let mut updates = vec!["updated_at = ?"];
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.to_rfc3339())];
-
-        if let Some(status) = &input.status {
-            // Status edits go through the state machine, and the transitions
-            // that move stock (into / out of quarantine) must use the named
-            // operations so serials and inventory follow the lot.
-            let lot = Self::load_lot_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-            if *status != lot.status {
-                ensure_transition(&lot, *status, "update")?;
-                if *status == LotStatus::Quarantine || lot.status == LotStatus::Quarantine {
-                    return Err(CommerceError::ValidationError(format!(
-                        "Cannot move lot {} ({}) {} -> {} via update: use quarantine / release_quarantine",
-                        lot.lot_number, lot.id, lot.status, status
-                    )));
-                }
-            }
-            updates.push("status = ?");
-            params.push(Box::new(status.to_string()));
-        }
-        if let Some(expiration_date) = &input.expiration_date {
-            updates.push("expiration_date = ?");
-            params.push(Box::new(expiration_date.to_rfc3339()));
-        }
-        if let Some(best_before_date) = &input.best_before_date {
-            updates.push("best_before_date = ?");
-            params.push(Box::new(best_before_date.to_rfc3339()));
-        }
-        if let Some(cost_per_unit) = &input.cost_per_unit {
-            updates.push("cost_per_unit = ?");
-            params.push(Box::new(cost_per_unit.to_string()));
-        }
-        if let Some(attributes) = &input.attributes {
-            updates.push("attributes = ?");
-            let attributes_json = serde_json::to_string(attributes)
-                .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            params.push(Box::new(attributes_json));
-        }
-        if let Some(notes) = &input.notes {
-            updates.push("notes = ?");
-            params.push(Box::new(notes.clone()));
-        }
-
-        params.push(Box::new(id.to_string()));
-
-        let sql = format!("UPDATE lots SET {} WHERE id = ?", updates.join(", "));
-        let params_refs: Vec<&dyn rusqlite::ToSql> =
-            params.iter().map(std::convert::AsRef::as_ref).collect();
-        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
-        if rows == 0 {
-            return Err(CommerceError::NotFound);
-        }
-
-        let updated = Self::load_lot_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot.updated",
-                aggregate_type: "lot",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "lot_id": id_str,
-                    "lot_number": updated.lot_number,
-                    "sku": updated.sku,
-                    "status": updated.status.to_string(),
-                    "cost_per_unit": updated.cost_per_unit.map(|v| v.to_string()),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let updated = Self::update_tx(&tx, id, input)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1176,300 +2002,31 @@ impl LotRepository for SqliteLotRepository {
     fn adjust(&self, input: AdjustLot) -> Result<LotTransaction> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        // Get current lot
-        let lot: Lot = tx
-            .query_row(
-                "SELECT * FROM lots WHERE id = ?",
-                [input.lot_id.to_string()],
-                Self::row_to_lot,
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    CommerceError::ValidationError("Lot not found".to_string())
-                }
-                e => map_db_error(e),
-            })?;
-
-        let new_remaining = lot.quantity_remaining + input.quantity_change;
-        if new_remaining < lot.quantity_reserved + lot.quantity_quarantined {
-            return Err(CommerceError::ValidationError(
-                "Cannot reduce quantity below zero".to_string(),
-            ));
-        }
-
-        // Update lot
-        tx.execute(
-            "UPDATE lots SET quantity_remaining = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![
-                new_remaining.to_string(),
-                Utc::now().to_rfc3339(),
-                input.lot_id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Record transaction
-        let transaction = Self::record_transaction(
-            &tx,
-            input.lot_id,
-            LotTransactionType::Adjusted,
-            input.quantity_change,
-            input.reference_type.as_deref().unwrap_or("manual_adjustment"),
-            input.reference_id.unwrap_or(input.lot_id),
-            None,
-            input.location_id,
-            Some(&input.reason),
-            input.performed_by.as_deref(),
-        )?;
-        let sign = if input.quantity_change > Decimal::ZERO { 1 } else { -1 };
-        super::stock_lot::change(
-            &tx,
-            &lot,
-            input.location_id,
-            (input.quantity_change.abs()) * Decimal::from(sign),
-            false,
-            &format!("Lot {} adjusted: {}", lot.lot_number, input.reason),
-            &(Utc::now()).to_rfc3339(),
-        )
-        .map_err(map_db_error)?;
-        let lot_id_str = lot.id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot.adjusted",
-                aggregate_type: "lot",
-                aggregate_id: &lot_id_str,
-                payload: serde_json::json!({
-                    "lot_id": lot_id_str,
-                    "lot_number": lot.lot_number,
-                    "sku": lot.sku,
-                    "transaction_id": transaction.id.to_string(),
-                    "quantity_change": input.quantity_change.to_string(),
-                    "quantity_remaining": new_remaining.to_string(),
-                    "location_id": input.location_id,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let transaction = Self::adjust_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
         Ok(transaction)
     }
 
     fn consume(&self, input: ConsumeLot) -> Result<LotTransaction> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        // Get current lot
-        let lot: Lot = tx
-            .query_row(
-                "SELECT * FROM lots WHERE id = ?",
-                [input.lot_id.to_string()],
-                Self::row_to_lot,
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    CommerceError::ValidationError("Lot not found".to_string())
-                }
-                e => map_db_error(e),
-            })?;
-
-        let now = Utc::now();
-        ensure_unexpired(&lot, now, "consume")?;
-        if !lot.can_consume_at(input.quantity, now) {
-            return Err(CommerceError::InsufficientStock {
-                sku: lot.sku.clone(),
-                requested: input.quantity.to_string(),
-                available: lot.quantity_available().to_string(),
-            });
-        }
-
-        let new_remaining = lot.quantity_remaining - input.quantity;
-
-        // Check if consumed completely
-        let new_status =
-            if new_remaining <= Decimal::ZERO { LotStatus::Consumed } else { lot.status };
-
-        // Update lot
-        tx.execute(
-            "UPDATE lots SET quantity_remaining = ?, status = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![
-                new_remaining.to_string(),
-                new_status.to_string(),
-                Utc::now().to_rfc3339(),
-                input.lot_id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Record transaction
-        let transaction = Self::record_transaction(
-            &tx,
-            input.lot_id,
-            LotTransactionType::Consumed,
-            -input.quantity,
-            &input.reference_type,
-            input.reference_id,
-            input.location_id,
-            None,
-            None,
-            input.performed_by.as_deref(),
-        )?;
-        super::stock_lot::change(
-            &tx,
-            &lot,
-            input.location_id,
-            -(input.quantity),
-            false,
-            &format!(
-                "Lot {} consumed ({} {})",
-                lot.lot_number, input.reference_type, input.reference_id
-            ),
-            &(now).to_rfc3339(),
-        )
-        .map_err(map_db_error)?;
-        let lot_id_str = lot.id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot.consumed",
-                aggregate_type: "lot",
-                aggregate_id: &lot_id_str,
-                payload: serde_json::json!({
-                    "lot_id": lot_id_str,
-                    "lot_number": lot.lot_number,
-                    "sku": lot.sku,
-                    "transaction_id": transaction.id.to_string(),
-                    "quantity": input.quantity.to_string(),
-                    "quantity_remaining": new_remaining.to_string(),
-                    "status": new_status.to_string(),
-                    "reference_type": input.reference_type,
-                    "reference_id": input.reference_id.to_string(),
-                    "location_id": input.location_id,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let transaction = Self::consume_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
         Ok(transaction)
     }
 
     fn reserve(&self, input: ReserveLot) -> Result<Uuid> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        // Stale reservations on this lot are released first so their units
-        // count as available for this caller (lazy expiry; the sweeper only
-        // has to catch lots nobody touches).
-        if Self::load_lot_on(&tx, input.lot_id)?.is_none() {
-            return Err(CommerceError::ValidationError("Lot not found".to_string()));
-        }
-        Self::release_expired_reservations_for_lot_on(&tx, input.lot_id, now)?;
-        let lot = Self::load_lot_on(&tx, input.lot_id)?.ok_or(CommerceError::NotFound)?;
-
-        ensure_unexpired(&lot, now, "reserve")?;
-        if !lot.can_reserve_at(input.quantity, now) {
-            return Err(CommerceError::InsufficientStock {
-                sku: lot.sku.clone(),
-                requested: input.quantity.to_string(),
-                available: lot.quantity_available().to_string(),
-            });
-        }
-
-        super::stock_guard::ensure_sellable(&tx, &lot.sku, Some(lot.id), None, None)?;
-        let reservation_id = Uuid::new_v4();
-        let expires_at = input.expires_in_seconds.map(|s| now + chrono::Duration::seconds(s));
-
-        // Create reservation
-        tx.execute(
-            "INSERT INTO lot_reservations (id, lot_id, quantity, reference_type, reference_id,
-                                           reserved_at, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                reservation_id.to_string(),
-                input.lot_id.to_string(),
-                input.quantity.to_string(),
-                &input.reference_type,
-                input.reference_id.to_string(),
-                now.to_rfc3339(),
-                expires_at.map(|d| d.to_rfc3339()),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Update lot reserved quantity
-        let new_reserved = lot.quantity_reserved + input.quantity;
-        tx.execute(
-            "UPDATE lots SET quantity_reserved = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![
-                new_reserved.to_string(),
-                now.to_rfc3339(),
-                input.lot_id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Record transaction
-        Self::record_transaction(
-            &tx,
-            input.lot_id,
-            LotTransactionType::Reserved,
-            input.quantity,
-            &input.reference_type,
-            input.reference_id,
-            None,
-            None,
-            None,
-            None,
-        )?;
-        super::stock_lot::allocate(
-            &tx,
-            &lot,
-            reservation_id,
-            input.quantity,
-            true,
-            &format!(
-                "Lot {} reserved ({} {})",
-                lot.lot_number, input.reference_type, input.reference_id
-            ),
-            &(now).to_rfc3339(),
-        )
-        .map_err(map_db_error)?;
-        let res_id_str = reservation_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot_reservation.created",
-                aggregate_type: "lot_reservation",
-                aggregate_id: &res_id_str,
-                payload: serde_json::json!({
-                    "reservation_id": res_id_str,
-                    "lot_id": lot.id.to_string(),
-                    "lot_number": lot.lot_number,
-                    "sku": lot.sku,
-                    "quantity": input.quantity.to_string(),
-                    "reference_type": input.reference_type,
-                    "reference_id": input.reference_id.to_string(),
-                    "expires_at": expires_at.map(|d| d.to_rfc3339()),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let reservation_id = Self::reserve_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
         Ok(reservation_id)
     }
 
     fn release_reservation(&self, reservation_id: Uuid) -> Result<()> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        Self::release_reservation_on(&tx, reservation_id, Utc::now(), "Reservation released")?;
+        Self::release_reservation_tx(&tx, reservation_id)?;
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
@@ -1614,425 +2171,27 @@ impl LotRepository for SqliteLotRepository {
     }
 
     fn transfer(&self, input: TransferLot) -> Result<LotTransaction> {
-        if input.quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Transfer quantity must be positive".to_string(),
-            ));
-        }
-
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let lot = Self::load_lot_on(&tx, input.lot_id)?.ok_or(CommerceError::NotFound)?;
-        super::stock_guard::ensure_sellable(&tx, &lot.sku, Some(lot.id), None, None)?;
-
-        super::stock_lot::transfer(
-            &tx,
-            &lot,
-            input.from_location_id,
-            input.to_location_id,
-            input.quantity,
-            input.reason.as_deref().unwrap_or("Lot transfer"),
-            &(now).to_rfc3339(),
-        )
-        .map_err(map_db_error)?;
-
-        // Record transaction
-        let transaction = Self::record_transaction(
-            &tx,
-            input.lot_id,
-            LotTransactionType::Transferred,
-            input.quantity,
-            "transfer",
-            input.lot_id,
-            Some(input.from_location_id),
-            Some(input.to_location_id),
-            input.reason.as_deref(),
-            input.performed_by.as_deref(),
-        )?;
-        let lot_id_str = lot.id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot.transferred",
-                aggregate_type: "lot",
-                aggregate_id: &lot_id_str,
-                payload: serde_json::json!({
-                    "lot_id": lot_id_str,
-                    "lot_number": lot.lot_number,
-                    "sku": lot.sku,
-                    "transaction_id": transaction.id.to_string(),
-                    "from_location_id": input.from_location_id,
-                    "to_location_id": input.to_location_id,
-                    "quantity": input.quantity.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let transaction = Self::transfer_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
         Ok(transaction)
     }
 
     fn split(&self, input: SplitLot) -> Result<Lot> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-
-        // Get original lot
-        let original: Lot = tx
-            .query_row(
-                "SELECT * FROM lots WHERE id = ?",
-                [input.lot_id.to_string()],
-                Self::row_to_lot,
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    CommerceError::ValidationError("Lot not found".to_string())
-                }
-                e => map_db_error(e),
-            })?;
-
-        ensure_consolidatable_source(&original, "split")?;
-        if input.quantity <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Split quantity must be positive".to_string(),
-            ));
-        }
-        // Only unreserved, unquarantined units may leave the lot.
-        if original.quantity_available() < input.quantity {
-            return Err(CommerceError::ValidationError(format!(
-                "Insufficient quantity to split: {} available, {} requested",
-                original.quantity_available(),
-                input.quantity
-            )));
-        }
-
-        let new_lot_id = Uuid::new_v4();
-        let new_lot_number =
-            input.new_lot_number.unwrap_or_else(|| format!("{}-SPLIT", original.lot_number));
-        let now = Utc::now();
-
-        // Create new lot
-        // `status` is written as `active` rather than copied: the source is
-        // `Active` (`ensure_consolidatable_source`) and copying the column
-        // would silently launder a future non-sellable status onto the child.
-        tx.execute(
-            "INSERT INTO lots (id, lot_number, sku, status, quantity_produced, quantity_remaining,
-                               quantity_reserved, quantity_quarantined, production_date,
-                               expiration_date, best_before_date, supplier_lot, supplier_id,
-                               work_order_id, purchase_order_id, cost_per_unit, attributes, notes,
-                               created_at, updated_at)
-             SELECT ?, ?, sku, 'active', ?, ?, '0', '0', production_date, expiration_date,
-                    best_before_date, supplier_lot, supplier_id, work_order_id, purchase_order_id,
-                    cost_per_unit, attributes, ?, ?, ?
-             FROM lots WHERE id = ?",
-            rusqlite::params![
-                new_lot_id.to_string(),
-                &new_lot_number,
-                input.quantity.to_string(),
-                input.quantity.to_string(),
-                input.reason.as_ref().map(|r| format!("Split from {}: {}", original.lot_number, r)),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-                input.lot_id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Reduce original lot. Status-conditional: the read above ran on this
-        // transaction, but the guard keeps the write honest if the read ever
-        // moves.
-        let new_remaining = original.quantity_remaining - input.quantity;
-        let updated = tx
-            .execute(
-                "UPDATE lots SET quantity_remaining = ?, updated_at = ? WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    new_remaining.to_string(),
-                    now.to_rfc3339(),
-                    input.lot_id.to_string(),
-                    original.status.to_string(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if updated != 1 {
-            return Err(CommerceError::ValidationError(format!(
-                "Cannot split lot {} ({}): status changed concurrently",
-                original.lot_number, original.id
-            )));
-        }
-
-        // The units move between lots, so the placements move with them and
-        // `inventory_balances` stays put (nothing entered or left the
-        // location). Without this the child is unplaced — invisible to
-        // inventory forever — and the source over-reports.
-        Self::move_placements_on(&tx, input.lot_id, new_lot_id, input.quantity, now)?;
-        Self::record_genealogy_on(
-            &tx,
-            new_lot_id,
-            input.lot_id,
-            LotRelationship::Split,
-            input.quantity,
-            now,
-        )?;
-
-        // Record transactions
-        Self::record_transaction(
-            &tx,
-            input.lot_id,
-            LotTransactionType::Split,
-            -input.quantity,
-            "lot_split",
-            new_lot_id,
-            None,
-            None,
-            input.reason.as_deref(),
-            None,
-        )?;
-
-        Self::record_transaction(
-            &tx,
-            new_lot_id,
-            LotTransactionType::Received,
-            input.quantity,
-            "lot_split",
-            input.lot_id,
-            None,
-            None,
-            Some(&format!("Split from lot {}", original.lot_number)),
-            None,
-        )?;
-        let new_lot_id_str = new_lot_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot.split",
-                aggregate_type: "lot",
-                aggregate_id: &new_lot_id_str,
-                payload: serde_json::json!({
-                    "source_lot_id": input.lot_id.to_string(),
-                    "new_lot_id": new_lot_id_str,
-                    "new_lot_number": new_lot_number,
-                    "sku": original.sku,
-                    "quantity": input.quantity.to_string(),
-                    "source_remaining": new_remaining.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let created = Self::split_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        self.get(new_lot_id)?.ok_or(CommerceError::NotFound)
+        Ok(created)
     }
 
     fn merge(&self, input: MergeLots) -> Result<Lot> {
-        validate_merge_sources(&input.source_lot_ids)?;
-
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        // Get all source lots. Rows are read (and, on Postgres, locked) in a
-        // canonical id order so two concurrent merges naming the same lots in
-        // different orders cannot deadlock on each other.
-        let mut lock_order: Vec<Uuid> = input.source_lot_ids.clone();
-        lock_order.sort_unstable();
-
-        let mut total_quantity = Decimal::ZERO;
-        let mut sku: Option<String> = None;
-        let mut lots_to_consume: Vec<Lot> = Vec::new();
-
-        for lot_id in &lock_order {
-            let lot: Lot = tx
-                .query_row(
-                    "SELECT * FROM lots WHERE id = ?",
-                    [lot_id.to_string()],
-                    Self::row_to_lot,
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => {
-                        CommerceError::ValidationError(format!("Lot {lot_id} not found"))
-                    }
-                    e => map_db_error(e),
-                })?;
-
-            // Verify same SKU
-            if let Some(ref s) = sku {
-                if s != &lot.sku {
-                    return Err(CommerceError::ValidationError(
-                        "Cannot merge lots with different SKUs".to_string(),
-                    ));
-                }
-            } else {
-                sku = Some(lot.sku.clone());
-            }
-
-            ensure_consolidatable_source(&lot, "merge")?;
-            if lot.quantity_reserved > Decimal::ZERO {
-                return Err(CommerceError::ValidationError(format!(
-                    "Cannot merge lot {} ({}): {} units are reserved; release or confirm the \
-                     reservations first",
-                    lot.lot_number, lot.id, lot.quantity_reserved
-                )));
-            }
-            if lot.quantity_remaining <= Decimal::ZERO {
-                return Err(CommerceError::ValidationError(format!(
-                    "Cannot merge lot {} ({}): nothing remaining",
-                    lot.lot_number, lot.id
-                )));
-            }
-
-            total_quantity += lot.quantity_remaining;
-            lots_to_consume.push(lot);
-        }
-
-        let sku = sku.ok_or(CommerceError::ValidationError("No lots to merge".to_string()))?;
-
-        // Create new merged lot
-        let new_lot_id = Uuid::new_v4();
-        let new_lot_number = input.target_lot_number.unwrap_or_else(generate_merged_lot_number);
-
-        // Get first lot as template
-        let template: Lot = tx
-            .query_row(
-                "SELECT * FROM lots WHERE id = ?",
-                [input.source_lot_ids[0].to_string()],
-                Self::row_to_lot,
-            )
-            .map_err(map_db_error)?;
-
-        // Provenance a merged lot can honestly claim on its own row: only the
-        // fields every source agrees on. Where they disagree the column stays
-        // NULL and `lot_genealogy` (written below) is the answer — inheriting
-        // source #1's supplier would be a fabricated attribution.
-        let provenance = MergedProvenance::of(&lots_to_consume);
-
-        tx.execute(
-            "INSERT INTO lots (id, lot_number, sku, status, quantity_produced, quantity_remaining,
-                               quantity_reserved, quantity_quarantined, production_date,
-                               expiration_date, best_before_date, supplier_lot, supplier_id,
-                               work_order_id, purchase_order_id, cost_per_unit, attributes, notes,
-                               created_at, updated_at)
-             VALUES (?, ?, ?, 'active', ?, ?, '0', '0', ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)",
-            rusqlite::params![
-                new_lot_id.to_string(),
-                &new_lot_number,
-                &sku,
-                total_quantity.to_string(),
-                total_quantity.to_string(),
-                template.production_date.to_rfc3339(),
-                template.expiration_date.map(|d| d.to_rfc3339()),
-                template.best_before_date.map(|d| d.to_rfc3339()),
-                provenance.supplier_lot.as_deref(),
-                provenance.supplier_id.map(|v| v.to_string()),
-                provenance.work_order_id.map(|v| v.to_string()),
-                provenance.purchase_order_id.map(|v| v.to_string()),
-                template.cost_per_unit.map(|c| c.to_string()),
-                input.reason.as_ref().map(|r| format!("Merged lots: {r}")),
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Mark source lots as consumed and record transactions
-        for source in &lots_to_consume {
-            let quantity = source.quantity_remaining;
-            // Status-conditional so a concurrent transition cannot be
-            // overwritten, and so the merge cannot consume a lot twice.
-            let updated = tx
-                .execute(
-                    "UPDATE lots SET status = 'consumed', quantity_remaining = '0', updated_at = ?
-                     WHERE id = ? AND status = ?",
-                    rusqlite::params![
-                        now.to_rfc3339(),
-                        source.id.to_string(),
-                        source.status.to_string(),
-                    ],
-                )
-                .map_err(map_db_error)?;
-            if updated != 1 {
-                return Err(CommerceError::ValidationError(format!(
-                    "Cannot merge lot {} ({}): status changed concurrently",
-                    source.lot_number, source.id
-                )));
-            }
-
-            // The units move onto the target lot, so its placements do too —
-            // `inventory_balances` is unchanged because nothing entered or
-            // left the location. Without this the sources drop out of the
-            // lot/inventory invariant (they are `Consumed`) while the target
-            // is unplaced, and consuming the merged lot would never decrement
-            // a balance again.
-            Self::move_placements_on(&tx, source.id, new_lot_id, quantity, now)?;
-            // The source is fully consumed by the merge, so it keeps no
-            // placement: `consume` decrements the lot but not its placement
-            // rows, so a partially-consumed source would otherwise leave a
-            // phantom row behind claiming stock the merged lot now holds.
-            tx.execute(
-                "DELETE FROM lot_locations WHERE lot_id = ?",
-                rusqlite::params![source.id.to_string()],
-            )
-            .map_err(map_db_error)?;
-            Self::record_genealogy_on(
-                &tx,
-                new_lot_id,
-                source.id,
-                LotRelationship::Merge,
-                quantity,
-                now,
-            )?;
-
-            Self::record_transaction(
-                &tx,
-                source.id,
-                LotTransactionType::Merged,
-                -quantity,
-                "lot_merge",
-                new_lot_id,
-                None,
-                None,
-                Some(&format!("Merged into lot {new_lot_number}")),
-                None,
-            )?;
-        }
-
-        // Record received transaction for new lot
-        Self::record_transaction(
-            &tx,
-            new_lot_id,
-            LotTransactionType::Received,
-            total_quantity,
-            "lot_merge",
-            input.source_lot_ids[0],
-            None,
-            None,
-            Some("Created from merge"),
-            None,
-        )?;
-        let new_lot_id_str = new_lot_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot.merged",
-                aggregate_type: "lot",
-                aggregate_id: &new_lot_id_str,
-                payload: serde_json::json!({
-                    "new_lot_id": new_lot_id_str,
-                    "new_lot_number": new_lot_number,
-                    "sku": sku,
-                    "source_lot_count": lots_to_consume.len(),
-                    "total_quantity": total_quantity.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let created = Self::merge_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        self.get(new_lot_id)?.ok_or(CommerceError::NotFound)
+        Ok(created)
     }
 
     fn quarantine(&self, id: Uuid, reason: &str) -> Result<Lot> {
@@ -2132,58 +2291,9 @@ impl LotRepository for SqliteLotRepository {
     fn add_certificate(&self, input: AddLotCertificate) -> Result<LotCertificate> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
-        tx.execute(
-            "INSERT INTO lot_certificates (id, lot_id, certificate_type, certificate_number,
-                                           document_url, issued_by, issued_at, expires_at, notes,
-                                           created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                input.lot_id.to_string(),
-                input.certificate_type.to_string(),
-                &input.certificate_number,
-                &input.document_url,
-                &input.issued_by,
-                input.issued_at.map(|d| d.to_rfc3339()),
-                input.expires_at.map(|d| d.to_rfc3339()),
-                &input.notes,
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-        let cert_id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "lot_certificate.added",
-                aggregate_type: "lot",
-                aggregate_id: &input.lot_id.to_string(),
-                payload: serde_json::json!({
-                    "certificate_id": cert_id_str,
-                    "lot_id": input.lot_id.to_string(),
-                    "certificate_type": input.certificate_type.to_string(),
-                    "certificate_number": input.certificate_number,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let cert = Self::add_certificate_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Ok(LotCertificate {
-            id,
-            lot_id: input.lot_id,
-            certificate_type: input.certificate_type,
-            certificate_number: input.certificate_number,
-            document_url: input.document_url,
-            issued_by: input.issued_by,
-            issued_at: input.issued_at,
-            expires_at: input.expires_at,
-            notes: input.notes,
-            created_at: now,
-        })
+        Ok(cert)
     }
 
     fn get_certificates(&self, lot_id: Uuid) -> Result<Vec<LotCertificate>> {

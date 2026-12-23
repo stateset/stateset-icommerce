@@ -1909,6 +1909,349 @@ impl PgKernelExecutor {
         .await
     }
 
+    /// Execute `warehouse.update` under the configured kernel policy.
+    pub async fn execute_update_warehouse_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeWarehouse>,
+    ) -> Result<ExecutionReceipt<stateset_core::Warehouse>> {
+        self.repository_step(
+            command,
+            "warehouse.update",
+            "warehouse",
+            "warehouse.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgWarehouseRepository::update_warehouse_tx(
+                    tx,
+                    p.warehouse_id,
+                    p.changes.clone(),
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.location.update` under the configured kernel policy.
+    pub async fn execute_update_location_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeLocation>,
+    ) -> Result<ExecutionReceipt<stateset_core::Location>> {
+        self.repository_step(
+            command,
+            "warehouse.location.update",
+            "warehouse_location",
+            "warehouse.location.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgWarehouseRepository::update_location_tx(
+                    tx,
+                    p.location_id,
+                    p.changes.clone(),
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.zone.create` under the configured kernel policy.
+    pub async fn execute_create_warehouse_zone_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateWarehouseZoneCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Zone>> {
+        self.repository_step(
+            command,
+            "warehouse.zone.create",
+            "warehouse_zone",
+            "warehouse.zone.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.code.trim().is_empty() || p.name.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Zone code and name are required".into(),
+                    ));
+                }
+                let result = db::PgWarehouseRepository::create_zone_tx(
+                    tx,
+                    stateset_core::CreateZone {
+                        warehouse_id: p.warehouse_id,
+                        code: p.code.clone(),
+                        name: p.name.clone(),
+                        description: p.description.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.zone.update` under the configured kernel policy.
+    pub async fn execute_update_warehouse_zone_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeWarehouseZone>,
+    ) -> Result<ExecutionReceipt<stateset_core::Zone>> {
+        self.repository_step(
+            command,
+            "warehouse.zone.update",
+            "warehouse_zone",
+            "warehouse.zone.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgWarehouseRepository::update_zone_tx(tx, p.zone_id, p.changes.clone())
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.bin.create` under the configured kernel policy.
+    pub async fn execute_create_warehouse_bin_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateWarehouseBinCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::WarehouseBin>> {
+        self.repository_step(
+            command,
+            "warehouse.bin.create",
+            "warehouse_bin",
+            "warehouse.bin.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgBinRepository::create_bin_tx(
+                    tx,
+                    stateset_core::CreateWarehouseBin {
+                        warehouse_id: p.warehouse_id,
+                        code: p.code.clone(),
+                        zone: p.zone.clone(),
+                        aisle: p.aisle.clone(),
+                        rack: p.rack.clone(),
+                        shelf: p.shelf.clone(),
+                        position: p.position.clone(),
+                        bin_type: p.bin_type.unwrap_or_default(),
+                        capacity: p.capacity,
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.bin.update` under the configured kernel policy.
+    pub async fn execute_update_warehouse_bin_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeWarehouseBin>,
+    ) -> Result<ExecutionReceipt<stateset_core::WarehouseBin>> {
+        self.repository_step(
+            command,
+            "warehouse.bin.update",
+            "warehouse_bin",
+            "warehouse.bin.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let capacity = if p.clear_capacity.unwrap_or(false) {
+                    Some(None)
+                } else {
+                    p.capacity.map(Some)
+                };
+                let result = db::PgBinRepository::update_bin_tx(
+                    tx,
+                    p.bin_id,
+                    stateset_core::UpdateWarehouseBin {
+                        zone: p.zone.clone(),
+                        aisle: p.aisle.clone(),
+                        rack: p.rack.clone(),
+                        shelf: p.shelf.clone(),
+                        position: p.position.clone(),
+                        bin_type: p.bin_type,
+                        is_active: p.is_active,
+                        capacity,
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.inventory.adjust` under the configured kernel policy.
+    pub async fn execute_adjust_location_inventory_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AdjustLocationInventoryCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LocationInventory>> {
+        self.repository_step(
+            command,
+            "warehouse.inventory.adjust",
+            "warehouse_location",
+            "warehouse.inventory.adjust.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() || p.reason.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "SKU and adjustment reason are required".into(),
+                    ));
+                }
+                if p.quantity.is_zero() {
+                    return Err(CommerceError::ValidationError(
+                        "Adjustment quantity must be non-zero".into(),
+                    ));
+                }
+                let result = db::PgWarehouseRepository::adjust_inventory_tx(
+                    tx,
+                    stateset_core::AdjustLocationInventory {
+                        location_id: p.location_id,
+                        sku: p.sku.clone(),
+                        lot_id: p.lot_id,
+                        quantity: p.quantity,
+                        reason: p.reason.clone(),
+                        reference_type: p.reference_type.clone(),
+                        reference_id: p.reference_id,
+                        performed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .await?;
+                Ok((result.location_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.inventory.move` under the configured kernel policy.
+    pub async fn execute_move_location_inventory_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::MoveLocationInventoryCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LocationMovement>> {
+        self.repository_step(
+            command,
+            "warehouse.inventory.move",
+            "warehouse_movement",
+            "warehouse.inventory.move.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("SKU is required".into()));
+                }
+                if p.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Move quantity must be positive".into(),
+                    ));
+                }
+                if p.from_location_id == p.to_location_id {
+                    return Err(CommerceError::ValidationError(
+                        "Source and destination locations must differ".into(),
+                    ));
+                }
+                let result = db::PgWarehouseRepository::move_inventory_tx(
+                    tx,
+                    stateset_core::MoveInventory {
+                        from_location_id: p.from_location_id,
+                        to_location_id: p.to_location_id,
+                        sku: p.sku.clone(),
+                        lot_id: p.lot_id,
+                        quantity: p.quantity,
+                        reason: p.reason.clone(),
+                        performed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.bin.adjust_level` under the configured kernel policy.
+    pub async fn execute_adjust_bin_level_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AdjustBinLevelCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::BinLevel>> {
+        self.repository_step(
+            command,
+            "warehouse.bin.adjust_level",
+            "warehouse_bin",
+            "warehouse.bin.adjust_level.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() || p.reason.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "SKU and adjustment reason are required".into(),
+                    ));
+                }
+                if p.quantity.is_zero() {
+                    return Err(CommerceError::ValidationError(
+                        "Adjustment quantity must be non-zero".into(),
+                    ));
+                }
+                let result = db::PgBinRepository::adjust_bin_level_tx(
+                    tx,
+                    stateset_core::AdjustBinLevel {
+                        bin_id: p.bin_id,
+                        sku: p.sku.clone(),
+                        quantity: p.quantity,
+                        reason: p.reason.clone(),
+                        reference_type: p.reference_type.clone(),
+                        reference_id: p.reference_id.clone(),
+                        performed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .await?;
+                Ok((result.bin_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `warehouse.bin.move` under the configured kernel policy.
+    pub async fn execute_move_between_bins_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::MoveBetweenBinsCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::BinMovement>> {
+        self.repository_step(
+            command,
+            "warehouse.bin.move",
+            "warehouse_bin",
+            "warehouse.bin.move.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("SKU is required".into()));
+                }
+                if p.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Move quantity must be positive".into(),
+                    ));
+                }
+                if p.from_bin_id == p.to_bin_id {
+                    return Err(CommerceError::ValidationError(
+                        "Source and destination bins must differ".into(),
+                    ));
+                }
+                let result = db::PgBinRepository::move_between_bins_tx(
+                    tx,
+                    stateset_core::MoveBetweenBins {
+                        from_bin_id: p.from_bin_id,
+                        to_bin_id: p.to_bin_id,
+                        sku: p.sku.clone(),
+                        quantity: p.quantity,
+                        reason: p.reason.clone(),
+                        performed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
     /// Execute `warehouse.count.create` under the configured kernel policy.
     pub async fn execute_create_cycle_count_async(
         &self,
@@ -2722,6 +3065,270 @@ impl PgKernelExecutor {
                 let p = &command.payload;
                 let result = db::PgLotRepository::release_quarantine_tx(tx, p.lot_id).await?;
                 Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `lots.update` under the configured kernel policy.
+    pub async fn execute_update_lot_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeLot>,
+    ) -> Result<ExecutionReceipt<stateset_core::Lot>> {
+        self.repository_step(command, "lots.update", "lot", "lots.update.v1", async |tx| {
+            let p = &command.payload;
+            if p.changes.cost_per_unit.is_some_and(|c| c < rust_decimal::Decimal::ZERO) {
+                return Err(CommerceError::ValidationError(
+                    "Lot cost per unit cannot be negative".into(),
+                ));
+            }
+            let result = db::PgLotRepository::update_tx(tx, p.lot_id, p.changes.clone()).await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `lots.adjust` under the configured kernel policy.
+    pub async fn execute_adjust_lot_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AdjustLotCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotTransaction>> {
+        self.repository_step(command, "lots.adjust", "lot", "lots.adjust.v1", async |tx| {
+            let p = &command.payload;
+            if p.quantity_change.is_zero() {
+                return Err(CommerceError::ValidationError(
+                    "Lot adjustment quantity change must be non-zero".into(),
+                ));
+            }
+            if p.reason.trim().is_empty() {
+                return Err(CommerceError::ValidationError(
+                    "Lot adjustment reason is required".into(),
+                ));
+            }
+            let result = db::PgLotRepository::adjust_tx(
+                tx,
+                stateset_core::AdjustLot {
+                    lot_id: p.lot_id,
+                    quantity_change: p.quantity_change,
+                    reason: p.reason.clone(),
+                    reference_type: p.reference_type.clone(),
+                    reference_id: p.reference_id,
+                    location_id: p.location_id,
+                    performed_by: Some(command.principal.id.clone()),
+                },
+            )
+            .await?;
+            Ok((result.lot_id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `lots.consume` under the configured kernel policy.
+    pub async fn execute_consume_lot_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ConsumeLotCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotTransaction>> {
+        self.repository_step(command, "lots.consume", "lot", "lots.consume.v1", async |tx| {
+            let p = &command.payload;
+            if p.quantity <= rust_decimal::Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Consume quantity must be positive".into(),
+                ));
+            }
+            if p.reference_type.trim().is_empty() {
+                return Err(CommerceError::ValidationError("Reference type is required".into()));
+            }
+            let result = db::PgLotRepository::consume_tx(
+                tx,
+                stateset_core::ConsumeLot {
+                    lot_id: p.lot_id,
+                    quantity: p.quantity,
+                    reference_type: p.reference_type.clone(),
+                    reference_id: p.reference_id,
+                    location_id: p.location_id,
+                    performed_by: Some(command.principal.id.clone()),
+                },
+            )
+            .await?;
+            Ok((result.lot_id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `lots.reserve` under the configured kernel policy.
+    pub async fn execute_reserve_lot_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReserveLotCommand>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(command, "lots.reserve", "lot", "lots.reserve.v1", async |tx| {
+            let p = &command.payload;
+            if p.quantity <= rust_decimal::Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Reserve quantity must be positive".into(),
+                ));
+            }
+            if p.reference_type.trim().is_empty() {
+                return Err(CommerceError::ValidationError("Reference type is required".into()));
+            }
+            let reservation_id = db::PgLotRepository::reserve_tx(
+                tx,
+                stateset_core::ReserveLot {
+                    lot_id: p.lot_id,
+                    quantity: p.quantity,
+                    reference_type: p.reference_type.clone(),
+                    reference_id: p.reference_id,
+                    expires_in_seconds: p.expires_in_seconds,
+                },
+            )
+            .await?;
+            Ok((p.lot_id.to_string(), reservation_id))
+        })
+        .await
+    }
+
+    /// Execute `lots.reservation.release` under the configured kernel policy.
+    pub async fn execute_release_lot_reservation_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::LotReservationTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "lots.reservation.release",
+            "lot_reservation",
+            "lots.reservation.release.v1",
+            async |tx| {
+                let p = &command.payload;
+                db::PgLotRepository::release_reservation_tx(tx, p.reservation_id).await?;
+                Ok((p.reservation_id.to_string(), p.reservation_id))
+            },
+        )
+        .await
+    }
+
+    /// Execute `lots.reservation.confirm` under the configured kernel policy.
+    pub async fn execute_confirm_lot_reservation_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::LotReservationTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotTransaction>> {
+        self.repository_step(
+            command,
+            "lots.reservation.confirm",
+            "lot_reservation",
+            "lots.reservation.confirm.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgLotRepository::confirm_reservation_tx(tx, p.reservation_id).await?;
+                Ok((p.reservation_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `lots.transfer` under the configured kernel policy.
+    pub async fn execute_transfer_lot_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::TransferLotCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotTransaction>> {
+        self.repository_step(command, "lots.transfer", "lot", "lots.transfer.v1", async |tx| {
+            let p = &command.payload;
+            if p.quantity <= rust_decimal::Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Transfer quantity must be positive".into(),
+                ));
+            }
+            if p.from_location_id == p.to_location_id {
+                return Err(CommerceError::ValidationError(
+                    "Source and destination locations must differ".into(),
+                ));
+            }
+            let result = db::PgLotRepository::transfer_tx(
+                tx,
+                stateset_core::TransferLot {
+                    lot_id: p.lot_id,
+                    quantity: p.quantity,
+                    from_location_id: p.from_location_id,
+                    to_location_id: p.to_location_id,
+                    reason: p.reason.clone(),
+                    performed_by: Some(command.principal.id.clone()),
+                },
+            )
+            .await?;
+            Ok((result.lot_id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `lots.split` under the configured kernel policy.
+    pub async fn execute_split_lot_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::SplitLotCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Lot>> {
+        self.repository_step(command, "lots.split", "lot", "lots.split.v1", async |tx| {
+            let p = &command.payload;
+            let result = db::PgLotRepository::split_tx(
+                tx,
+                stateset_core::SplitLot {
+                    lot_id: p.lot_id,
+                    quantity: p.quantity,
+                    new_lot_number: p.new_lot_number.clone(),
+                    reason: p.reason.clone(),
+                },
+            )
+            .await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `lots.merge` under the configured kernel policy.
+    pub async fn execute_merge_lots_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::MergeLotsCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Lot>> {
+        self.repository_step(command, "lots.merge", "lot", "lots.merge.v1", async |tx| {
+            let p = &command.payload;
+            let result = db::PgLotRepository::merge_tx(
+                tx,
+                stateset_core::MergeLots {
+                    source_lot_ids: p.source_lot_ids.clone(),
+                    target_lot_number: p.target_lot_number.clone(),
+                    reason: p.reason.clone(),
+                },
+            )
+            .await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `lots.certificate.add` under the configured kernel policy.
+    pub async fn execute_add_lot_certificate_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddLotCertificateCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::LotCertificate>> {
+        self.repository_step(
+            command,
+            "lots.certificate.add",
+            "lot",
+            "lots.certificate.add.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgLotRepository::add_certificate_tx(
+                    tx,
+                    stateset_core::AddLotCertificate {
+                        lot_id: p.lot_id,
+                        certificate_type: p.certificate_type,
+                        certificate_number: p.certificate_number.clone(),
+                        document_url: p.document_url.clone(),
+                        issued_by: p.issued_by.clone(),
+                        issued_at: p.issued_at,
+                        expires_at: p.expires_at,
+                        notes: p.notes.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.lot_id.to_string(), result))
             },
         )
         .await

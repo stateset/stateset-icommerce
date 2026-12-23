@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1146,
+  "totalDomainTools": 1167,
   "totalCommerceGetters": 70,
   "mappedCommerceGetters": 70,
   "uncoveredCommerceGetters": [],
@@ -158,7 +158,7 @@
     {
       "getter": "lots",
       "module": "lots",
-      "toolCount": 17
+      "toolCount": 27
     },
     {
       "getter": "loyalty",
@@ -338,7 +338,7 @@
     {
       "getter": "warehouse",
       "module": "warehouse",
-      "toolCount": 20
+      "toolCount": 31
     },
     {
       "getter": "warranties",
@@ -363,7 +363,7 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 809,
-  "mappedAuditedMethods": 743,
+  "mappedAuditedMethods": 764,
   "uncoveredAuditedMethods": [
     "Fulfillment.addCarton",
     "Fulfillment.addCartonItem",
@@ -382,16 +382,6 @@
     "Fulfillment.printLabel",
     "Fulfillment.reportShort",
     "Fulfillment.startPack",
-    "Lots.addCertificate",
-    "Lots.adjust",
-    "Lots.confirmReservation",
-    "Lots.consume",
-    "Lots.merge",
-    "Lots.releaseReservation",
-    "Lots.reserve",
-    "Lots.split",
-    "Lots.transfer",
-    "Lots.update",
     "Serials.activate",
     "Serials.changeStatus",
     "Serials.confirmReservation",
@@ -407,17 +397,6 @@
     "Serials.transferOwnership",
     "Serials.update",
     "Serials.validate",
-    "Warehouse.adjustBinLevel",
-    "Warehouse.adjustInventory",
-    "Warehouse.createBin",
-    "Warehouse.createZone",
-    "Warehouse.moveBetweenBins",
-    "Warehouse.moveInventory",
-    "Warehouse.reconcileBins",
-    "Warehouse.updateBin",
-    "Warehouse.updateLocation",
-    "Warehouse.updateWarehouse",
-    "Warehouse.updateZone",
     "X402.cancelIntent",
     "X402.chargeCreditTerms",
     "X402.confirmDelivery",
@@ -576,19 +555,8 @@
     {
       "className": "Lots",
       "methodCount": 29,
-      "mappedMethodCount": 19,
-      "uncoveredMethods": [
-        "addCertificate",
-        "adjust",
-        "confirmReservation",
-        "consume",
-        "merge",
-        "releaseReservation",
-        "reserve",
-        "split",
-        "transfer",
-        "update"
-      ],
+      "mappedMethodCount": 29,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -707,20 +675,8 @@
     {
       "className": "Warehouse",
       "methodCount": 39,
-      "mappedMethodCount": 28,
-      "uncoveredMethods": [
-        "adjustBinLevel",
-        "adjustInventory",
-        "createBin",
-        "createZone",
-        "moveBetweenBins",
-        "moveInventory",
-        "reconcileBins",
-        "updateBin",
-        "updateLocation",
-        "updateWarehouse",
-        "updateZone"
-      ],
+      "mappedMethodCount": 39,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },

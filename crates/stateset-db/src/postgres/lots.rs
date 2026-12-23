@@ -1007,26 +1007,23 @@ impl PgLotRepository {
     /// the lot's serials and inventory into quarantine and this update then
     /// wrote `recalled` (or `active`) straight over the quarantine status — the
     /// stock stayed parked while the lot claimed otherwise.
-    pub async fn update_async(&self, id: Uuid, input: UpdateLot) -> Result<Lot> {
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        input: UpdateLot,
+    ) -> Result<Lot> {
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let lot = Self::load_lot_on(tx, id).await?.ok_or(CommerceError::NotFound)?;
 
-        // Lock the row for the whole method, even when no status is being
-        // edited: the COALESCE write is a read-modify-write of the same row.
-        let lot = Self::load_lot_on(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-
-        if let Some(status) = input.status {
-            // Status edits go through the state machine, and the transitions
-            // that move stock (into / out of quarantine) must use the named
-            // operations so serials and inventory follow the lot.
-            if status != lot.status {
-                ensure_transition(&lot, status, "update")?;
-                if status == LotStatus::Quarantine || lot.status == LotStatus::Quarantine {
-                    return Err(CommerceError::ValidationError(format!(
-                        "Cannot move lot {} ({}) {} -> {} via update: use quarantine / release_quarantine",
-                        lot.lot_number, lot.id, lot.status, status
-                    )));
-                }
+        if let Some(status) = input.status
+            && status != lot.status
+        {
+            ensure_transition(&lot, status, "update")?;
+            if status == LotStatus::Quarantine || lot.status == LotStatus::Quarantine {
+                return Err(CommerceError::ValidationError(format!(
+                    "Cannot move lot {} ({}) {} -> {} via update: use quarantine / release_quarantine",
+                    lot.lot_number, lot.id, lot.status, status
+                )));
             }
         }
 
@@ -1075,9 +1072,14 @@ impl PgLotRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
+        Self::load_lot_on(tx, id).await?.ok_or(CommerceError::NotFound)
+    }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+    pub async fn update_async(&self, id: Uuid, input: UpdateLot) -> Result<Lot> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn list_async(&self, filter: LotFilter) -> Result<Vec<Lot>> {
@@ -1158,14 +1160,11 @@ impl PgLotRepository {
         Ok(())
     }
 
-    pub async fn adjust_async(&self, input: AdjustLot) -> Result<LotTransaction> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        // Lock the lot row so the read-modify-write of `quantity_remaining`
-        // serializes against concurrent consume/reserve/adjust on the same lot
-        // (matching the `FOR UPDATE` already used by confirm_reservation/transfer
-        // and the SQLite backend's single-transaction serialization).
-        let lot = Self::load_lot_on(&mut tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
+    pub(super) async fn adjust_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: AdjustLot,
+    ) -> Result<LotTransaction> {
+        let lot = Self::load_lot_on(tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
 
         let new_remaining = lot.quantity_remaining + input.quantity_change;
         if new_remaining < lot.quantity_reserved + lot.quantity_quarantined {
@@ -1183,7 +1182,7 @@ impl PgLotRepository {
             .map_err(map_db_error)?;
 
         let transaction = Self::record_transaction_tx(
-            &mut tx,
+            tx,
             input.lot_id,
             LotTransactionType::Adjusted,
             input.quantity_change,
@@ -1197,7 +1196,7 @@ impl PgLotRepository {
         .await?;
         let sign = if input.quantity_change > Decimal::ZERO { 1 } else { -1 };
         super::stock_lot::change(
-            &mut tx,
+            tx,
             &lot,
             input.location_id,
             (input.quantity_change.abs()) * Decimal::from(sign),
@@ -1225,21 +1224,21 @@ impl PgLotRepository {
             },
         )
         .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(transaction)
     }
 
-    pub async fn consume_async(&self, input: ConsumeLot) -> Result<LotTransaction> {
+    pub async fn adjust_async(&self, input: AdjustLot) -> Result<LotTransaction> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let transaction = Self::adjust_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(transaction)
+    }
 
-        // Lock the lot row so the availability check and the quantity write
-        // serialize: without this, two concurrent consumes both read the same
-        // `quantity_remaining`, both pass `can_consume`, and both write — a TOCTOU
-        // race that over-consumes stock. (Siblings confirm_reservation/transfer
-        // already `FOR UPDATE`; the SQLite backend serializes via its transaction.)
-        let lot = Self::load_lot_on(&mut tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
+    pub(super) async fn consume_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: ConsumeLot,
+    ) -> Result<LotTransaction> {
+        let lot = Self::load_lot_on(tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
 
         let now = Utc::now();
         ensure_unexpired(&lot, now, "consume")?;
@@ -1267,7 +1266,7 @@ impl PgLotRepository {
         .map_err(map_db_error)?;
 
         let transaction = Self::record_transaction_tx(
-            &mut tx,
+            tx,
             input.lot_id,
             LotTransactionType::Consumed,
             -input.quantity,
@@ -1280,7 +1279,7 @@ impl PgLotRepository {
         )
         .await?;
         super::stock_lot::change(
-            &mut tx,
+            tx,
             &lot,
             input.location_id,
             -(input.quantity),
@@ -1314,26 +1313,26 @@ impl PgLotRepository {
             },
         )
         .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(transaction)
     }
 
-    pub async fn reserve_async(&self, input: ReserveLot) -> Result<Uuid> {
+    pub async fn consume_async(&self, input: ConsumeLot) -> Result<LotTransaction> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
+        let transaction = Self::consume_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(transaction)
+    }
 
-        // Lock the lot row so the availability check and the reservation write
-        // serialize against concurrent consume/reserve/adjust (TOCTOU otherwise).
-        // Stale reservations on this lot are released first so their units
-        // count as available for this caller (lazy expiry; the sweeper only
-        // has to catch lots nobody touches).
-        if Self::load_lot_on(&mut tx, input.lot_id).await?.is_none() {
+    pub(super) async fn reserve_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: ReserveLot,
+    ) -> Result<Uuid> {
+        let now = Utc::now();
+        if Self::load_lot_on(tx, input.lot_id).await?.is_none() {
             return Err(CommerceError::ValidationError("Lot not found".to_string()));
         }
-        Self::release_expired_reservations_for_lot_on(&mut tx, input.lot_id, now).await?;
-        let lot = Self::load_lot_on(&mut tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
+        Self::release_expired_reservations_for_lot_on(tx, input.lot_id, now).await?;
+        let lot = Self::load_lot_on(tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
 
         ensure_unexpired(&lot, now, "reserve")?;
         if !lot.can_reserve_at(input.quantity, now) {
@@ -1377,7 +1376,7 @@ impl PgLotRepository {
             .map_err(map_db_error)?;
 
         Self::record_transaction_tx(
-            &mut tx,
+            tx,
             input.lot_id,
             LotTransactionType::Reserved,
             input.quantity,
@@ -1390,7 +1389,7 @@ impl PgLotRepository {
         )
         .await?;
         super::stock_lot::allocate(
-            &mut tx,
+            tx,
             &lot,
             reservation_id,
             input.quantity,
@@ -1422,18 +1421,147 @@ impl PgLotRepository {
             },
         )
         .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(reservation_id)
+    }
+
+    pub async fn reserve_async(&self, input: ReserveLot) -> Result<Uuid> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let reservation_id = Self::reserve_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(reservation_id)
+    }
+
+    pub(super) async fn release_reservation_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        reservation_id: Uuid,
+    ) -> Result<()> {
+        Self::release_reservation_on(tx, reservation_id, Utc::now(), "Reservation released").await
     }
 
     pub async fn release_reservation_async(&self, reservation_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::release_reservation_on(&mut tx, reservation_id, Utc::now(), "Reservation released")
-            .await?;
+        Self::release_reservation_tx(&mut tx, reservation_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
+    }
+
+    pub(super) async fn confirm_reservation_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        reservation_id: Uuid,
+    ) -> Result<LotTransaction> {
+        let lot_id: Uuid = sqlx::query_scalar("SELECT lot_id FROM lot_reservations WHERE id = $1")
+            .bind(reservation_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        Self::load_lot_on(tx, lot_id).await?.ok_or(CommerceError::NotFound)?;
+        let row = sqlx::query_as::<_, LotReservationRow>(
+            "SELECT lot_id, quantity, reference_type, reference_id, expires_at
+             FROM lot_reservations
+             WHERE id = $1 AND released_at IS NULL AND confirmed_at IS NULL
+             FOR UPDATE",
+        )
+        .bind(reservation_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+
+        let now = Utc::now();
+        if let Some(exp) = row.expires_at.filter(|exp| now > *exp) {
+            return Err(CommerceError::ValidationError(format!(
+                "Cannot confirm reservation {reservation_id}: it expired at {}; release and reserve again",
+                exp.to_rfc3339()
+            )));
+        }
+
+        let lot = Self::load_lot_on(tx, row.lot_id).await?.ok_or(CommerceError::NotFound)?;
+        ensure_consumable(&lot, now, "confirm reservation")?;
+        if lot.quantity_reserved < row.quantity {
+            return Err(CommerceError::Conflict("Lot reservation total is inconsistent".into()));
+        }
+        if lot.quantity_remaining < row.quantity {
+            return Err(CommerceError::InsufficientStock {
+                sku: lot.sku.clone(),
+                requested: row.quantity.to_string(),
+                available: lot.quantity_remaining.to_string(),
+            });
+        }
+
+        sqlx::query("UPDATE lot_reservations SET confirmed_at = $1 WHERE id = $2")
+            .bind(now)
+            .bind(reservation_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        let new_remaining = lot.quantity_remaining - row.quantity;
+        let new_status =
+            if new_remaining <= Decimal::ZERO { LotStatus::Consumed } else { lot.status };
+        sqlx::query(
+            "UPDATE lots SET quantity_reserved = quantity_reserved - $1,
+                quantity_remaining = quantity_remaining - $1, status = $2, updated_at = $3
+             WHERE id = $4",
+        )
+        .bind(row.quantity)
+        .bind(new_status.to_string())
+        .bind(now)
+        .bind(row.lot_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let transaction = Self::record_transaction_tx(
+            tx,
+            row.lot_id,
+            LotTransactionType::Consumed,
+            -row.quantity,
+            &row.reference_type,
+            row.reference_id,
+            None,
+            None,
+            Some("Reservation confirmed"),
+            None,
+        )
+        .await?;
+        super::stock_lot::finish_hold(
+            tx,
+            &lot,
+            reservation_id,
+            row.quantity,
+            true,
+            false,
+            &format!(
+                "Lot {} reservation confirmed ({} {})",
+                lot.lot_number, row.reference_type, row.reference_id
+            ),
+            now,
+        )
+        .await?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "lot_reservation.confirmed",
+                aggregate_type: "lot_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "lot_id": lot.id.to_string(),
+                    "lot_number": lot.lot_number,
+                    "sku": lot.sku,
+                    "transaction_id": transaction.id.to_string(),
+                    "quantity": row.quantity.to_string(),
+                    "quantity_remaining": new_remaining.to_string(),
+                    "status": new_status.to_string(),
+                    "reference_type": row.reference_type,
+                    "reference_id": row.reference_id.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(transaction)
     }
 
     pub async fn confirm_reservation_async(&self, reservation_id: Uuid) -> Result<LotTransaction> {
@@ -1572,22 +1700,23 @@ impl PgLotRepository {
         Ok(transaction)
     }
 
-    pub async fn transfer_async(&self, input: TransferLot) -> Result<LotTransaction> {
+    pub(super) async fn transfer_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: TransferLot,
+    ) -> Result<LotTransaction> {
         if input.quantity <= rust_decimal::Decimal::ZERO {
             return Err(CommerceError::ValidationError(
                 "Transfer quantity must be positive".to_string(),
             ));
         }
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let now = Utc::now();
-
-        let lot = Self::load_lot_on(&mut tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
+        let lot = Self::load_lot_on(tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
         super::stock_guard::ensure_sellable(tx.as_mut(), &lot.sku, Some(lot.id), None, None)
             .await?;
 
         super::stock_lot::transfer(
-            &mut tx,
+            tx,
             &lot,
             input.from_location_id,
             input.to_location_id,
@@ -1598,7 +1727,7 @@ impl PgLotRepository {
         .await?;
 
         let transaction = Self::record_transaction_tx(
-            &mut tx,
+            tx,
             input.lot_id,
             LotTransactionType::Transferred,
             input.quantity,
@@ -1629,17 +1758,21 @@ impl PgLotRepository {
             },
         )
         .await?;
-
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(transaction)
     }
 
-    pub async fn split_async(&self, input: SplitLot) -> Result<Lot> {
+    pub async fn transfer_async(&self, input: TransferLot) -> Result<LotTransaction> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let transaction = Self::transfer_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(transaction)
+    }
 
-        let original =
-            Self::load_lot_on(&mut tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
+    pub(super) async fn split_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: SplitLot,
+    ) -> Result<Lot> {
+        let original = Self::load_lot_on(tx, input.lot_id).await?.ok_or(CommerceError::NotFound)?;
 
         ensure_consolidatable_source(&original, "split")?;
         if input.quantity <= Decimal::ZERO {
@@ -1647,7 +1780,6 @@ impl PgLotRepository {
                 "Split quantity must be positive".to_string(),
             ));
         }
-        // Only unreserved, unquarantined units may leave the lot.
         if original.quantity_available() < input.quantity {
             return Err(CommerceError::ValidationError(format!(
                 "Insufficient quantity to split: {} available, {} requested",
@@ -1661,9 +1793,6 @@ impl PgLotRepository {
             input.new_lot_number.unwrap_or_else(|| format!("{}-SPLIT", original.lot_number));
         let now = Utc::now();
 
-        // `status` is written as `active` rather than copied: the source is
-        // `Active` (`ensure_consolidatable_source`) and copying the column
-        // would silently launder a future non-sellable status onto the child.
         sqlx::query(
             r#"
             INSERT INTO lots (
@@ -1688,8 +1817,6 @@ impl PgLotRepository {
         .await
         .map_err(map_db_error)?;
 
-        // Status-conditional: the row is already locked `FOR UPDATE`, but the
-        // guard keeps the write honest if the read ever moves.
         let new_remaining = original.quantity_remaining - input.quantity;
         let updated = sqlx::query(
             "UPDATE lots SET quantity_remaining = $1, updated_at = $2 WHERE id = $3 AND status = $4",
@@ -1708,13 +1835,9 @@ impl PgLotRepository {
             )));
         }
 
-        // The units move between lots, so the placements move with them and
-        // `inventory_balances` stays put (nothing entered or left the
-        // location). Without this the child is unplaced — invisible to
-        // inventory forever — and the source over-reports.
-        Self::move_placements_on(&mut tx, input.lot_id, new_lot_id, input.quantity, now).await?;
+        Self::move_placements_on(tx, input.lot_id, new_lot_id, input.quantity, now).await?;
         Self::record_genealogy_on(
-            &mut tx,
+            tx,
             new_lot_id,
             input.lot_id,
             LotRelationship::Split,
@@ -1724,7 +1847,7 @@ impl PgLotRepository {
         .await?;
 
         Self::record_transaction_tx(
-            &mut tx,
+            tx,
             input.lot_id,
             LotTransactionType::Split,
             -input.quantity,
@@ -1738,7 +1861,7 @@ impl PgLotRepository {
         .await?;
 
         Self::record_transaction_tx(
-            &mut tx,
+            tx,
             new_lot_id,
             LotTransactionType::Received,
             input.quantity,
@@ -1769,20 +1892,23 @@ impl PgLotRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(new_lot_id).await?.ok_or(CommerceError::NotFound)
+        Self::load_lot_on(tx, new_lot_id).await?.ok_or(CommerceError::NotFound)
     }
 
-    pub async fn merge_async(&self, input: MergeLots) -> Result<Lot> {
-        validate_merge_sources(&input.source_lot_ids)?;
-
+    pub async fn split_async(&self, input: SplitLot) -> Result<Lot> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let created = Self::split_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(created)
+    }
+
+    pub(super) async fn merge_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: MergeLots,
+    ) -> Result<Lot> {
+        validate_merge_sources(&input.source_lot_ids)?;
         let now = Utc::now();
 
-        // Sources are locked `FOR UPDATE` in a canonical id order so two
-        // concurrent merges naming the same lots in different orders cannot
-        // deadlock on each other.
         let mut lock_order: Vec<Uuid> = input.source_lot_ids.clone();
         lock_order.sort_unstable();
 
@@ -1791,7 +1917,7 @@ impl PgLotRepository {
         let mut lots_to_consume: Vec<Lot> = Vec::new();
 
         for lot_id in &lock_order {
-            let lot = Self::load_lot_on(&mut tx, *lot_id).await?.ok_or(CommerceError::NotFound)?;
+            let lot = Self::load_lot_on(tx, *lot_id).await?.ok_or(CommerceError::NotFound)?;
 
             if let Some(ref s) = sku {
                 if s != &lot.sku {
@@ -1835,10 +1961,6 @@ impl PgLotRepository {
             .map_err(map_db_error)?;
         let template = Self::row_to_lot(template_row)?;
 
-        // Provenance a merged lot can honestly claim on its own row: only the
-        // fields every source agrees on. Where they disagree the column stays
-        // NULL and `lot_genealogy` (written below) is the answer — inheriting
-        // source #1's supplier would be a fabricated attribution.
         let provenance = MergedProvenance::of(&lots_to_consume);
 
         sqlx::query(
@@ -1871,8 +1993,6 @@ impl PgLotRepository {
 
         for source in &lots_to_consume {
             let quantity = source.quantity_remaining;
-            // Status-conditional so a concurrent transition cannot be
-            // overwritten, and so the merge cannot consume a lot twice.
             let updated = sqlx::query(
                 "UPDATE lots SET status = 'consumed', quantity_remaining = 0, updated_at = $1
                  WHERE id = $2 AND status = $3",
@@ -1890,24 +2010,14 @@ impl PgLotRepository {
                 )));
             }
 
-            // The units move onto the target lot, so its placements do too —
-            // `inventory_balances` is unchanged because nothing entered or
-            // left the location. Without this the sources drop out of the
-            // lot/inventory invariant (they are `Consumed`) while the target
-            // is unplaced, and consuming the merged lot would never decrement
-            // a balance again.
-            Self::move_placements_on(&mut tx, source.id, new_lot_id, quantity, now).await?;
-            // The source is fully consumed by the merge, so it keeps no
-            // placement: `consume` decrements the lot but not its placement
-            // rows, so a partially-consumed source would otherwise leave a
-            // phantom row behind claiming stock the merged lot now holds.
+            Self::move_placements_on(tx, source.id, new_lot_id, quantity, now).await?;
             sqlx::query("DELETE FROM lot_locations WHERE lot_id = $1")
                 .bind(source.id)
                 .execute(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
             Self::record_genealogy_on(
-                &mut tx,
+                tx,
                 new_lot_id,
                 source.id,
                 LotRelationship::Merge,
@@ -1917,7 +2027,7 @@ impl PgLotRepository {
             .await?;
 
             Self::record_transaction_tx(
-                &mut tx,
+                tx,
                 source.id,
                 LotTransactionType::Merged,
                 -quantity,
@@ -1932,7 +2042,7 @@ impl PgLotRepository {
         }
 
         Self::record_transaction_tx(
-            &mut tx,
+            tx,
             new_lot_id,
             LotTransactionType::Received,
             total_quantity,
@@ -1962,9 +2072,14 @@ impl PgLotRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
+        Self::load_lot_on(tx, new_lot_id).await?.ok_or(CommerceError::NotFound)
+    }
 
-        self.get_async(new_lot_id).await?.ok_or(CommerceError::NotFound)
+    pub async fn merge_async(&self, input: MergeLots) -> Result<Lot> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let created = Self::merge_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(created)
     }
 
     pub async fn quarantine_async(&self, id: Uuid, reason: &str) -> Result<Lot> {
@@ -2041,10 +2156,12 @@ impl PgLotRepository {
         self.genealogy_links_async(lot_id, false).await
     }
 
-    pub async fn add_certificate_async(&self, input: AddLotCertificate) -> Result<LotCertificate> {
+    pub(super) async fn add_certificate_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: AddLotCertificate,
+    ) -> Result<LotCertificate> {
         let id = Uuid::new_v4();
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query(
             r#"
@@ -2083,7 +2200,6 @@ impl PgLotRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(LotCertificate {
             id,
@@ -2097,6 +2213,13 @@ impl PgLotRepository {
             notes: input.notes,
             created_at: now,
         })
+    }
+
+    pub async fn add_certificate_async(&self, input: AddLotCertificate) -> Result<LotCertificate> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let cert = Self::add_certificate_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(cert)
     }
 
     pub async fn get_certificates_async(&self, lot_id: Uuid) -> Result<Vec<LotCertificate>> {

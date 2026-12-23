@@ -498,6 +498,332 @@ impl SqliteWarehouseRepository {
         })
     }
 
+    pub(super) fn update_warehouse_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: i32,
+        input: &UpdateWarehouse,
+    ) -> rusqlite::Result<Warehouse> {
+        let existing = Self::get_warehouse_on(tx, id)
+            .map_err(Self::smuggle)?
+            .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+
+        let code = existing.code;
+        let name = input.name.clone().unwrap_or(existing.name);
+        let warehouse_type = input.warehouse_type.unwrap_or(existing.warehouse_type);
+        let address = input.address.clone().unwrap_or(existing.address);
+        let timezone = input.timezone.clone().or(existing.timezone);
+        let is_active = input.is_active.unwrap_or(existing.is_active);
+        let address_json = serde_json::to_string(&address).unwrap_or_else(|_| "{}".to_string());
+        let now = Utc::now();
+
+        tx.execute(
+            "UPDATE warehouses SET name = ?1, warehouse_type = ?2, address_json = ?3, timezone = ?4, is_active = ?5, updated_at = ?6 WHERE id = ?7",
+            params![
+                name,
+                warehouse_type.to_string(),
+                address_json,
+                timezone,
+                i32::from(is_active),
+                now.to_rfc3339(),
+                id,
+            ],
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse.updated",
+                aggregate_type: "warehouse",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": id,
+                    "code": &code,
+                    "warehouse_type": warehouse_type.to_string(),
+                    "is_active": is_active,
+                }),
+            },
+        )?;
+
+        Ok(Warehouse {
+            id,
+            code,
+            name,
+            warehouse_type,
+            address,
+            timezone,
+            is_active,
+            created_at: existing.created_at,
+            updated_at: now,
+        })
+    }
+
+    pub(super) fn create_zone_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateZone,
+    ) -> rusqlite::Result<Zone> {
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO warehouse_zones (warehouse_id, code, name, description, is_active, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            params![input.warehouse_id, input.code, input.name, input.description, now],
+        )?;
+
+        let id = tx.last_insert_rowid() as i32;
+        let zone = Self::get_zone_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            Self::smuggle(CommerceError::DatabaseError("Failed to retrieve created zone".into()))
+        })?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_zone.created",
+                aggregate_type: "warehouse_zone",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": zone.id,
+                    "warehouse_id": zone.warehouse_id,
+                    "code": &zone.code,
+                }),
+            },
+        )?;
+        Ok(zone)
+    }
+
+    pub(super) fn update_zone_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: i32,
+        input: &UpdateZone,
+    ) -> rusqlite::Result<Zone> {
+        let existing = Self::get_zone_on(tx, id)
+            .map_err(Self::smuggle)?
+            .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+
+        let name = input.name.clone().unwrap_or(existing.name);
+        let description = input.description.clone().or(existing.description);
+        let is_active = input.is_active.unwrap_or(existing.is_active);
+
+        tx.execute(
+            "UPDATE warehouse_zones SET name = ?1, description = ?2, is_active = ?3 WHERE id = ?4",
+            params![name, description, i32::from(is_active), id],
+        )?;
+
+        let zone = Self::get_zone_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            Self::smuggle(CommerceError::DatabaseError("Failed to retrieve updated zone".into()))
+        })?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_zone.updated",
+                aggregate_type: "warehouse_zone",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": zone.id,
+                    "warehouse_id": zone.warehouse_id,
+                    "code": &zone.code,
+                    "is_active": zone.is_active,
+                }),
+            },
+        )?;
+        Ok(zone)
+    }
+
+    pub(super) fn update_location_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: i32,
+        input: &UpdateLocation,
+    ) -> rusqlite::Result<Location> {
+        let existing = Self::get_location_on(tx, id)
+            .map_err(Self::smuggle)?
+            .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
+
+        let location_type = input.location_type.unwrap_or(existing.location_type);
+        let zone = input.zone.clone().or(existing.zone);
+        let aisle = input.aisle.clone().or(existing.aisle);
+        let rack = input.rack.clone().or(existing.rack);
+        let level = input.level.clone().or(existing.level);
+        let bin = input.bin.clone().or(existing.bin);
+        let max_weight = input.max_weight_kg.or(existing.max_weight_kg);
+        let max_volume = input.max_volume_m3.or(existing.max_volume_m3);
+        let is_pickable = input.is_pickable.unwrap_or(existing.is_pickable);
+        let is_receivable = input.is_receivable.unwrap_or(existing.is_receivable);
+        let is_active = input.is_active.unwrap_or(existing.is_active);
+
+        tx.execute(
+            "UPDATE locations SET location_type = ?1, zone = ?2, aisle = ?3, rack = ?4, level = ?5,
+             bin = ?6, max_weight_kg = ?7, max_volume_m3 = ?8, is_pickable = ?9, is_receivable = ?10,
+             is_active = ?11 WHERE id = ?12",
+            params![
+                location_type.to_string(),
+                zone,
+                aisle,
+                rack,
+                level,
+                bin,
+                max_weight.map(|d| d.to_string()),
+                max_volume.map(|d| d.to_string()),
+                i32::from(is_pickable),
+                i32::from(is_receivable),
+                i32::from(is_active),
+                id,
+            ],
+        )?;
+
+        let location = Self::get_location_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
+            Self::smuggle(CommerceError::DatabaseError(
+                "Failed to retrieve updated location".into(),
+            ))
+        })?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_location.updated",
+                aggregate_type: "warehouse_location",
+                aggregate_id: &id.to_string(),
+                payload: serde_json::json!({
+                    "id": location.id,
+                    "warehouse_id": location.warehouse_id,
+                    "code": &location.code,
+                    "location_type": location.location_type.to_string(),
+                    "is_pickable": location.is_pickable,
+                    "is_receivable": location.is_receivable,
+                    "is_active": location.is_active,
+                }),
+            },
+        )?;
+        Ok(location)
+    }
+
+    pub(super) fn adjust_inventory_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &AdjustLocationInventory,
+    ) -> rusqlite::Result<LocationInventory> {
+        let now = Utc::now().to_rfc3339();
+        if input.quantity < Decimal::ZERO {
+            let on_hand: Option<String> = tx
+                .query_row(
+                    "SELECT quantity_on_hand FROM location_inventory WHERE location_id = ?1 AND sku = ?2 AND lot_id = ?3",
+                    params![input.location_id, input.sku, location_lot_key(input.lot_id)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(on_hand) = on_hand else {
+                return Err(Self::smuggle(CommerceError::ValidationError(
+                    "Cannot create negative inventory".into(),
+                )));
+            };
+            let on_hand = parse_decimal_strict(&on_hand, "location_inventory", "quantity_on_hand")
+                .map_err(Self::smuggle)?;
+            if on_hand + input.quantity < Decimal::ZERO {
+                return Err(Self::smuggle(CommerceError::ValidationError(
+                    "Adjustment would result in negative inventory".into(),
+                )));
+            }
+        }
+        super::stock_move::post(
+            tx,
+            &crate::stock_move::StockMove {
+                id: Uuid::new_v4(),
+                sku: &input.sku,
+                lot_id: input.lot_id,
+                from: (input.quantity < Decimal::ZERO).then_some(input.location_id),
+                to: (input.quantity > Decimal::ZERO).then_some(input.location_id),
+                quantity: input.quantity.abs(),
+                release_reserved: Decimal::ZERO,
+                reserve_received: Decimal::ZERO,
+                movement_type: stateset_core::MovementType::Adjustment,
+                lot_effect: crate::stock_move::LotEffect::Track,
+                check_sellable: false,
+                reference_type: input.reference_type.as_deref(),
+                reference_id: input.reference_id,
+                reference_label: None,
+                reason: Some(&input.reason),
+                performed_by: input.performed_by.as_deref(),
+            },
+            &now,
+        )?;
+        let inv = tx.query_row(
+            "SELECT * FROM location_inventory WHERE location_id = ?1 AND sku = ?2 AND lot_id = ?3",
+            params![input.location_id, input.sku, location_lot_key(input.lot_id)],
+            Self::row_to_location_inventory,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_inventory.adjusted",
+                aggregate_type: "warehouse_location",
+                aggregate_id: &input.location_id.to_string(),
+                payload: serde_json::json!({
+                    "location_id": input.location_id,
+                    "sku": &input.sku,
+                    "lot_id": input.lot_id.map(|l| l.to_string()),
+                    "delta": input.quantity.to_string(),
+                    "quantity_on_hand": inv.quantity_on_hand.to_string(),
+                    "reference_type": &input.reference_type,
+                    "reference_id": input.reference_id.map(|r| r.to_string()),
+                }),
+            },
+        )?;
+        Ok(inv)
+    }
+
+    pub(super) fn move_inventory_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &MoveInventory,
+    ) -> rusqlite::Result<LocationMovement> {
+        let now = Utc::now();
+        let movement_id = Uuid::new_v4();
+        super::stock_move::post(
+            tx,
+            &crate::stock_move::StockMove {
+                id: movement_id,
+                sku: &input.sku,
+                lot_id: input.lot_id,
+                from: Some(input.from_location_id),
+                to: Some(input.to_location_id),
+                quantity: input.quantity,
+                release_reserved: Decimal::ZERO,
+                reserve_received: Decimal::ZERO,
+                movement_type: stateset_core::MovementType::Transfer,
+                lot_effect: crate::stock_move::LotEffect::Track,
+                check_sellable: true,
+                reference_type: None,
+                reference_id: None,
+                reference_label: None,
+                reason: input.reason.as_deref(),
+                performed_by: input.performed_by.as_deref(),
+            },
+            &now.to_rfc3339(),
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "warehouse_inventory.moved",
+                aggregate_type: "warehouse_movement",
+                aggregate_id: &movement_id.to_string(),
+                payload: serde_json::json!({
+                    "movement_id": movement_id.to_string(),
+                    "from_location_id": input.from_location_id,
+                    "to_location_id": input.to_location_id,
+                    "sku": &input.sku,
+                    "lot_id": input.lot_id.map(|l| l.to_string()),
+                    "quantity": input.quantity.to_string(),
+                }),
+            },
+        )?;
+        Ok(LocationMovement {
+            id: movement_id,
+            movement_type: MovementType::Transfer,
+            from_location_id: Some(input.from_location_id),
+            to_location_id: Some(input.to_location_id),
+            sku: input.sku.clone(),
+            lot_id: input.lot_id,
+            quantity: input.quantity,
+            reference_type: None,
+            reference_id: None,
+            reason: input.reason.clone(),
+            performed_by: input.performed_by.clone(),
+            created_at: now,
+        })
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -1035,67 +1361,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     }
 
     fn update_warehouse(&self, id: i32, input: UpdateWarehouse) -> Result<Warehouse> {
-        // A partial update merges the caller's `Option` fields over the stored
-        // row, so it is a read-modify-write: reading and writing on a pooled
-        // connection outside a transaction let two concurrent partial updates
-        // each write back the fields they had read, and the later write
-        // reverted the earlier one's field. One IMMEDIATE transaction makes the
-        // merge atomic. Postgres reaches the same outcome with a single
-        // `COALESCE` UPDATE and never reads first.
-        with_immediate_transaction(&self.pool, |tx| {
-            let existing = Self::get_warehouse_on(tx, id)
-                .map_err(Self::smuggle)?
-                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
-
-            let code = existing.code;
-            let name = input.name.clone().unwrap_or(existing.name);
-            let warehouse_type = input.warehouse_type.unwrap_or(existing.warehouse_type);
-            let address = input.address.clone().unwrap_or(existing.address);
-            let timezone = input.timezone.clone().or(existing.timezone);
-            let is_active = input.is_active.unwrap_or(existing.is_active);
-            let address_json = serde_json::to_string(&address).unwrap_or_else(|_| "{}".to_string());
-            let now = Utc::now();
-
-            tx.execute(
-                "UPDATE warehouses SET name = ?1, warehouse_type = ?2, address_json = ?3, timezone = ?4, is_active = ?5, updated_at = ?6 WHERE id = ?7",
-                params![
-                    name,
-                    warehouse_type.to_string(),
-                    address_json,
-                    timezone,
-                    i32::from(is_active),
-                    now.to_rfc3339(),
-                    id,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse.updated",
-                    aggregate_type: "warehouse",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": id,
-                        "code": &code,
-                        "warehouse_type": warehouse_type.to_string(),
-                        "is_active": is_active,
-                    }),
-                },
-            )?;
-
-            // Construct result directly to avoid a second read.
-            Ok(Warehouse {
-                id,
-                code,
-                name,
-                warehouse_type,
-                address,
-                timezone,
-                is_active,
-                created_at: existing.created_at,
-                updated_at: now,
-            })
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_warehouse_tx(tx, id, &input))
     }
 
     fn list_warehouses(&self, filter: WarehouseFilter) -> Result<Vec<Warehouse>> {
@@ -1196,45 +1462,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     // ========================================================================
 
     fn create_zone(&self, input: CreateZone) -> Result<Zone> {
-        let now = Utc::now().to_rfc3339();
-        // Insert and read back on one connection inside one transaction: the
-        // previous shape took a second pooled connection for the read-back,
-        // which both doubled pool pressure and exposed the row to another
-        // writer between the insert and the read.
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO warehouse_zones (warehouse_id, code, name, description, is_active, created_at)
-                 VALUES (?1, ?2, ?3, ?4, 1, ?5)",
-                params![
-                    input.warehouse_id,
-                    input.code,
-                    input.name,
-                    input.description,
-                    now,
-                ],
-            )?;
-
-            let id = tx.last_insert_rowid() as i32;
-            let zone = Self::get_zone_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to retrieve created zone".into(),
-                ))
-            })?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse_zone.created",
-                    aggregate_type: "warehouse_zone",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": zone.id,
-                        "warehouse_id": zone.warehouse_id,
-                        "code": &zone.code,
-                    }),
-                },
-            )?;
-            Ok(zone)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_zone_tx(tx, &input))
     }
 
     fn get_zone(&self, id: i32) -> Result<Option<Zone>> {
@@ -1268,45 +1496,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     }
 
     fn update_zone(&self, id: i32, input: UpdateZone) -> Result<Zone> {
-        // Same read-modify-write merge as `update_warehouse`; previously it
-        // also checked out three separate pooled connections (read, write,
-        // read-back), so concurrent partial updates clobbered each other's
-        // fields and could exhaust a small pool.
-        with_immediate_transaction(&self.pool, |tx| {
-            let existing = Self::get_zone_on(tx, id)
-                .map_err(Self::smuggle)?
-                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
-
-            let name = input.name.clone().unwrap_or(existing.name);
-            let description = input.description.clone().or(existing.description);
-            let is_active = input.is_active.unwrap_or(existing.is_active);
-
-            tx.execute(
-                "UPDATE warehouse_zones SET name = ?1, description = ?2, is_active = ?3 WHERE id = ?4",
-                params![name, description, i32::from(is_active), id],
-            )?;
-
-            let zone = Self::get_zone_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                Self::smuggle(CommerceError::DatabaseError(
-                    "Failed to retrieve updated zone".into(),
-                ))
-            })?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse_zone.updated",
-                    aggregate_type: "warehouse_zone",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": zone.id,
-                        "warehouse_id": zone.warehouse_id,
-                        "code": &zone.code,
-                        "is_active": zone.is_active,
-                    }),
-                },
-            )?;
-            Ok(zone)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_zone_tx(tx, id, &input))
     }
 
     fn delete_zone(&self, id: i32) -> Result<()> {
@@ -1367,73 +1557,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     }
 
     fn update_location(&self, id: i32, input: UpdateLocation) -> Result<Location> {
-        // Same read-modify-write merge as `update_warehouse`. This one also
-        // held a pooled connection while `self.get_location` checked out a
-        // second one (and a third for the read-back), which on the default
-        // 5-connection pool could stall under concurrency; the transaction
-        // does every step on one connection.
-        with_immediate_transaction(&self.pool, |tx| {
-            let existing = Self::get_location_on(tx, id)
-                .map_err(Self::smuggle)?
-                .ok_or_else(|| Self::smuggle(CommerceError::NotFound))?;
-
-            let location_type = input.location_type.unwrap_or(existing.location_type);
-            let zone = input.zone.clone().or(existing.zone);
-            let aisle = input.aisle.clone().or(existing.aisle);
-            let rack = input.rack.clone().or(existing.rack);
-            let level = input.level.clone().or(existing.level);
-            let bin = input.bin.clone().or(existing.bin);
-            let max_weight = input.max_weight_kg.or(existing.max_weight_kg);
-            let max_volume = input.max_volume_m3.or(existing.max_volume_m3);
-            let is_pickable = input.is_pickable.unwrap_or(existing.is_pickable);
-            let is_receivable = input.is_receivable.unwrap_or(existing.is_receivable);
-            let is_active = input.is_active.unwrap_or(existing.is_active);
-
-            tx.execute(
-                "UPDATE locations SET location_type = ?1, zone = ?2, aisle = ?3, rack = ?4, level = ?5,
-                 bin = ?6, max_weight_kg = ?7, max_volume_m3 = ?8, is_pickable = ?9, is_receivable = ?10,
-                 is_active = ?11 WHERE id = ?12",
-                params![
-                    location_type.to_string(),
-                    zone,
-                    aisle,
-                    rack,
-                    level,
-                    bin,
-                    max_weight.map(|d| d.to_string()),
-                    max_volume.map(|d| d.to_string()),
-                    i32::from(is_pickable),
-                    i32::from(is_receivable),
-                    i32::from(is_active),
-                    id,
-                ],
-            )?;
-
-            let location =
-                Self::get_location_on(tx, id).map_err(Self::smuggle)?.ok_or_else(|| {
-                    Self::smuggle(CommerceError::DatabaseError(
-                        "Failed to retrieve updated location".into(),
-                    ))
-                })?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse_location.updated",
-                    aggregate_type: "warehouse_location",
-                    aggregate_id: &id.to_string(),
-                    payload: serde_json::json!({
-                        "id": location.id,
-                        "warehouse_id": location.warehouse_id,
-                        "code": &location.code,
-                        "location_type": location.location_type.to_string(),
-                        "is_pickable": location.is_pickable,
-                        "is_receivable": location.is_receivable,
-                        "is_active": location.is_active,
-                    }),
-                },
-            )?;
-            Ok(location)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::update_location_tx(tx, id, &input))
     }
 
     fn list_locations(&self, filter: LocationFilter) -> Result<Vec<Location>> {
@@ -1696,131 +1820,10 @@ impl WarehouseRepository for SqliteWarehouseRepository {
     }
 
     fn adjust_inventory(&self, input: AdjustLocationInventory) -> Result<LocationInventory> {
-        with_immediate_transaction(&self.pool, |tx| {
-            let now = Utc::now().to_rfc3339();
-            if input.quantity < Decimal::ZERO {
-                // Clients match on these refusals; keep their wording.
-                let on_hand: Option<String> = tx
-                    .query_row(
-                        "SELECT quantity_on_hand FROM location_inventory WHERE location_id = ?1 AND sku = ?2 AND lot_id = ?3",
-                        params![input.location_id, input.sku, location_lot_key(input.lot_id)],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(on_hand) = on_hand else {
-                    return Err(Self::smuggle(CommerceError::ValidationError(
-                        "Cannot create negative inventory".into(),
-                    )));
-                };
-                let on_hand =
-                    parse_decimal_strict(&on_hand, "location_inventory", "quantity_on_hand")
-                        .map_err(Self::smuggle)?;
-                if on_hand + input.quantity < Decimal::ZERO {
-                    return Err(Self::smuggle(CommerceError::ValidationError(
-                        "Adjustment would result in negative inventory".into(),
-                    )));
-                }
-            }
-            super::stock_move::post(
-                tx,
-                &crate::stock_move::StockMove {
-                    id: Uuid::new_v4(),
-                    sku: &input.sku,
-                    lot_id: input.lot_id,
-                    from: (input.quantity < Decimal::ZERO).then_some(input.location_id),
-                    to: (input.quantity > Decimal::ZERO).then_some(input.location_id),
-                    quantity: input.quantity.abs(),
-                    release_reserved: Decimal::ZERO,
-                    reserve_received: Decimal::ZERO,
-                    movement_type: stateset_core::MovementType::Adjustment,
-                    lot_effect: crate::stock_move::LotEffect::Track,
-                    check_sellable: false,
-                    reference_type: input.reference_type.as_deref(),
-                    reference_id: input.reference_id,
-                    reference_label: None,
-                    reason: Some(&input.reason),
-                    performed_by: input.performed_by.as_deref(),
-                },
-                &now,
-            )?;
-            let inv = tx.query_row("SELECT * FROM location_inventory WHERE location_id = ?1 AND sku = ?2 AND lot_id = ?3", params![input.location_id, input.sku, location_lot_key(input.lot_id)], Self::row_to_location_inventory)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse_inventory.adjusted",
-                    aggregate_type: "warehouse_location",
-                    aggregate_id: &input.location_id.to_string(),
-                    payload: serde_json::json!({
-                        "location_id": input.location_id,
-                        "sku": &input.sku,
-                        "lot_id": input.lot_id.map(|l| l.to_string()),
-                        "delta": input.quantity.to_string(),
-                        "quantity_on_hand": inv.quantity_on_hand.to_string(),
-                        "reference_type": &input.reference_type,
-                        "reference_id": input.reference_id.map(|r| r.to_string()),
-                    }),
-                },
-            )?;
-            Ok(inv)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::adjust_inventory_tx(tx, &input))
     }
     fn move_inventory(&self, input: MoveInventory) -> Result<LocationMovement> {
-        let now = Utc::now();
-        let movement_id = Uuid::new_v4();
-        with_immediate_transaction(&self.pool, |tx| {
-            super::stock_move::post(
-                tx,
-                &crate::stock_move::StockMove {
-                    id: movement_id,
-                    sku: &input.sku,
-                    lot_id: input.lot_id,
-                    from: Some(input.from_location_id),
-                    to: Some(input.to_location_id),
-                    quantity: input.quantity,
-                    release_reserved: Decimal::ZERO,
-                    reserve_received: Decimal::ZERO,
-                    movement_type: stateset_core::MovementType::Transfer,
-                    lot_effect: crate::stock_move::LotEffect::Track,
-                    check_sellable: true,
-                    reference_type: None,
-                    reference_id: None,
-                    reference_label: None,
-                    reason: input.reason.as_deref(),
-                    performed_by: input.performed_by.as_deref(),
-                },
-                &now.to_rfc3339(),
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "warehouse_inventory.moved",
-                    aggregate_type: "warehouse_movement",
-                    aggregate_id: &movement_id.to_string(),
-                    payload: serde_json::json!({
-                        "movement_id": movement_id.to_string(),
-                        "from_location_id": input.from_location_id,
-                        "to_location_id": input.to_location_id,
-                        "sku": &input.sku,
-                        "lot_id": input.lot_id.map(|l| l.to_string()),
-                        "quantity": input.quantity.to_string(),
-                    }),
-                },
-            )?;
-            Ok(LocationMovement {
-                id: movement_id,
-                movement_type: MovementType::Transfer,
-                from_location_id: Some(input.from_location_id),
-                to_location_id: Some(input.to_location_id),
-                sku: input.sku.clone(),
-                lot_id: input.lot_id,
-                quantity: input.quantity,
-                reference_type: None,
-                reference_id: None,
-                reason: input.reason.clone(),
-                performed_by: input.performed_by.clone(),
-                created_at: now,
-            })
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::move_inventory_tx(tx, &input))
     }
     fn list_location_inventory(
         &self,

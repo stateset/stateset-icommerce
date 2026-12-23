@@ -5,24 +5,24 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1146 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1167 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 225 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 670 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 691 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1161 | every domain |
+| all | 1182 | every domain |
 | checkout | 177 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 225 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 286 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| operations | 307 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 226 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
@@ -91,10 +91,10 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [a2a-platform](#a2a-platform) | experimental | 16 |
 | [a2a-intelligence](#a2a-intelligence) | experimental | 17 |
 | [quality](#quality) | extended | 22 |
-| [lots](#lots) | extended | 17 |
+| [lots](#lots) | extended | 27 |
 | [search-config](#search-config) | extended | 7 |
 | [serials](#serials) | extended | 10 |
-| [warehouse](#warehouse) | extended | 20 |
+| [warehouse](#warehouse) | extended | 31 |
 | [receiving](#receiving) | extended | 17 |
 | [fulfillment](#fulfillment) | extended | 20 |
 | [accounts-payable](#accounts-payable) | extended | 31 |
@@ -1309,6 +1309,16 @@ Tier: **extended**
 | `list_available_lots_for_sku` | extended | read | List available lots for a SKU in FIFO order. |
 | `quarantine_lot` | extended | write | Quarantine a lot. |
 | `release_lot_quarantine` | extended | write | Release a lot from quarantine. |
+| `update_lot` | extended | write | Update mutable metadata, status, cost, or expiration dates on an existing lot. |
+| `adjust_lot` | extended | write | Adjust a lot quantity by a signed decimal delta and record an audit transaction. |
+| `consume_lot` | extended | write | Consume available quantity from a lot for an order, work order, or reference. |
+| `reserve_lot` | extended | write | Reserve available quantity from a lot against a reference. |
+| `release_lot_reservation` | extended | write | Release an active lot reservation back to available stock. |
+| `confirm_lot_reservation` | extended | write | Confirm and consume an active lot reservation. |
+| `transfer_lot` | extended | write | Transfer stock of a lot between warehouse locations. |
+| `split_lot` | extended | write | Split available stock from a lot into a new child lot with genealogy link. |
+| `merge_lots` | extended | write | Merge two or more active lots of the same SKU into a new consolidated lot. |
+| `add_lot_certificate` | extended | write | Attach a compliance or quality certificate (COA, COC, MSDS, etc.) to a lot. |
 | `list_expiring_lots` | extended | read | List lots expiring within a number of days. |
 | `list_expired_lots` | extended | read | List expired lots. |
 | `list_quarantined_lots` | extended | read | List quarantined lots. |
@@ -1361,6 +1371,17 @@ Tier: **extended**
 | `get_warehouse` | extended | read | Get a warehouse by ID or code. |
 | `create_warehouse` | extended | write | Create a warehouse. |
 | `create_location` | extended | write | Create a warehouse location. |
+| `update_warehouse` | extended | write | Update warehouse name, type, address, timezone, or active status. |
+| `update_location` | extended | write | Update warehouse location type, coordinates, capacity limits, or flags. |
+| `create_warehouse_zone` | extended | write | Create a storage zone inside a warehouse. |
+| `update_warehouse_zone` | extended | write | Update a warehouse storage zone name, description, or active status. |
+| `create_warehouse_bin` | extended | write | Create a bin-level storage container inside a warehouse. |
+| `update_warehouse_bin` | extended | write | Update warehouse bin metadata, bin type, active state, or capacity limit. |
+| `adjust_location_inventory` | extended | write | Adjust on-hand inventory at a specific warehouse location by a signed decimal. |
+| `move_location_inventory` | extended | write | Move stock of a SKU between two warehouse locations. |
+| `adjust_bin_level` | extended | write | Adjust SKU stock quantity stored in a warehouse bin by a signed decimal. |
+| `move_between_bins` | extended | write | Move SKU stock between two bins in the same warehouse. |
+| `reconcile_warehouse_bins` | extended | read | Compare summed bin on-hand stock against warehouse on-hand stock for a SKU and report any variance. |
 | `get_location` | extended | read | Get a warehouse location by ID. |
 | `list_locations` | extended | read | List warehouse locations. |
 | `list_pickable_locations` | extended | read | List pickable locations for a SKU in a warehouse. |
