@@ -4,36 +4,59 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use stateset_core::KernelPolicy;
 
-enum Action {
-    Begin,
-    Finish(Value),
-    Reconcile,
-}
+type TaskRunner = Box<dyn FnOnce() -> Result<Value> + Send>;
 
 /// Runs on a libuv worker so a synchronous PostgreSQL backend can use its
 /// own live runtime without blocking the JavaScript event loop.
 pub struct HostEffectTask {
-    commerce: Handle,
-    command: Value,
-    policy: Value,
-    action: Action,
+    runner: Option<TaskRunner>,
 }
 
 impl HostEffectTask {
-    pub(super) fn begin(commerce: Handle, command: Value, policy: Value) -> Self {
-        Self { commerce, command, policy, action: Action::Begin }
+    fn new(runner: impl FnOnce() -> Result<Value> + Send + 'static) -> Self {
+        Self { runner: Some(Box::new(runner)) }
     }
-    pub(super) fn finish(
-        commerce: Handle,
-        command: Value,
-        policy: Value,
-        confirmation: Value,
-    ) -> Self {
-        Self { commerce, command, policy, action: Action::Finish(confirmation) }
-    }
-    pub(super) fn reconcile(commerce: Handle, command: Value, policy: Value) -> Self {
-        Self { commerce, command, policy, action: Action::Reconcile }
-    }
+}
+
+pub(super) fn begin_host_effect_task(
+    commerce: Handle,
+    command: Value,
+    policy: Value,
+) -> HostEffectTask {
+    HostEffectTask::new(move || {
+        let commerce = commerce.get()?;
+        let policy: KernelPolicy = decode(policy)?;
+        encode(commerce.begin_kernel_host_effect(&decode(command)?, policy))
+    })
+}
+
+pub(super) fn finish_host_effect_task(
+    commerce: Handle,
+    command: Value,
+    policy: Value,
+    confirmation: Value,
+) -> HostEffectTask {
+    HostEffectTask::new(move || {
+        let commerce = commerce.get()?;
+        let policy: KernelPolicy = decode(policy)?;
+        encode(commerce.finish_kernel_host_effect(
+            &decode(command)?,
+            policy,
+            &decode(confirmation)?,
+        ))
+    })
+}
+
+pub(super) fn reconcile_host_effect_task(
+    commerce: Handle,
+    command: Value,
+    policy: Value,
+) -> HostEffectTask {
+    HostEffectTask::new(move || {
+        let commerce = commerce.get()?;
+        let policy: KernelPolicy = decode(policy)?;
+        encode(commerce.reconcile_kernel_host_effect(&decode(command)?, policy))
+    })
 }
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
@@ -52,22 +75,10 @@ impl Task for HostEffectTask {
     type JsValue = JsUnknown;
     fn compute(&mut self) -> Result<Value> {
         guard(|| {
-            let commerce = self.commerce.get()?;
-            let policy: KernelPolicy = decode(self.policy.take())?;
-            let command = self.command.take();
-            match &mut self.action {
-                Action::Begin => {
-                    encode(commerce.begin_kernel_host_effect(&decode(command)?, policy))
-                }
-                Action::Finish(confirmation) => encode(commerce.finish_kernel_host_effect(
-                    &decode(command)?,
-                    policy,
-                    &decode(confirmation.take())?,
-                )),
-                Action::Reconcile => {
-                    encode(commerce.reconcile_kernel_host_effect(&decode(command)?, policy))
-                }
-            }
+            let runner = self.runner.take().ok_or_else(|| {
+                wrap(ErrCode::Internal, "Kernel host effect task already executed", "empty task")
+            })?;
+            runner()
         })
     }
     fn resolve(&mut self, env: Env, output: Value) -> Result<JsUnknown> {

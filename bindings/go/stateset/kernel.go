@@ -46,6 +46,7 @@ extern char* stateset_kernel_audit_export_signed_state_proof_hybrid_sha384(State
 extern char* stateset_kernel_audit_verify_signed_state_proof_mldsa87_with_policy(const char* signed_json, const char* mldsa87_public_key_hex, const char* policy);
 extern char* stateset_kernel_audit_verify_signed_state_proof_hybrid_with_policy(const char* signed_json, const char* ed25519_public_key_hex, const char* mldsa87_public_key_hex, const char* policy);
 extern char* stateset_kernel_audit_verify_quorum_state_proof_with_policy(const char* quorum_json, const char* trusted_pqc_keys_json, size_t required_threshold, const char* policy);
+extern char* stateset_kernel_audit_signed_checkpoint_ed25519_hex(StateSetHandle handle, const char* signer_id, const char* key_id, const char* ed25519_seed_hex);
 extern char* stateset_kernel_audit_signed_checkpoint_mldsa87_sha384(StateSetHandle handle, const char* signer_id, const char* key_id, const char* mldsa87_seed_hex);
 extern char* stateset_kernel_audit_signed_checkpoint_hybrid_sha384(StateSetHandle handle, const char* signer_id, const char* key_id, const char* ed25519_seed_hex, const char* mldsa87_seed_hex);
 extern int stateset_kernel_audit_verify_signed_checkpoint_pqc(const char* signed_checkpoint_json, const char* registry_json, const char* required_signer, const char* policy, const char* verify_at);
@@ -637,6 +638,26 @@ func VerifyQuorumStateProofWithPolicy(quorumJSON, trustedPqcKeysJSON string, req
 		cKeys,
 		C.size_t(requiredThreshold),
 		cPolicy,
+	))
+}
+
+// SignedCheckpointEd25519Hex mints a kernel audit checkpoint signed with an Ed25519 64-char hex seed.
+func (api *KernelAuditAPI) SignedCheckpointEd25519Hex(signerID, keyID, ed25519SeedHex string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cSigner := C.CString(signerID)
+	cKeyID := C.CString(keyID)
+	cSeed := C.CString(ed25519SeedHex)
+	defer C.free(unsafe.Pointer(cSigner))
+	defer C.free(unsafe.Pointer(cKeyID))
+	defer C.free(unsafe.Pointer(cSeed))
+
+	return rawJSONResult(C.stateset_kernel_audit_signed_checkpoint_ed25519_hex(
+		api.commerce.handle,
+		cSigner,
+		cKeyID,
+		cSeed,
 	))
 }
 

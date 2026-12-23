@@ -17,6 +17,12 @@ This project follows Keep a Changelog and Semantic Versioning.
   - Exposed full `Approvals` (8/8 methods: `create`, `get`, `get_by_idempotency_key`, `list`, `approve`, `deny`, `expire_stale`, `evidence_for`) and `Outbox` (9/9 portable methods: `pending`, `claim_pending`, `mark_published_by`, `record_failure_by`, `dead_letters`, `redrive_dead_letter`, `delivery_health`, `mark_published`, `record_failure`) operator APIs across **Node.js**, **Python**, and **Go**, lifting gated binding parity to **98.7% (Node) / 98.9% (Python) / 98.9% (Go)** with zero gaps vs Node.
   - Added `approvals` and `outbox` to `OPERATOR_ONLY_MODULES` in `bindings/node/scripts/generate-tool-descriptors.mjs` so auto-generated native agent toolkits never expose operator approval or outbox mutations directly to models.
   - Added 7 preview-by-default MCP/CLI tools in the `audit` domain (`kernel_list_approvals`, `kernel_get_approval`, `kernel_create_approval`, `kernel_decide_approval`, `outbox_delivery_health`, `outbox_list_dead_letters`, `outbox_redrive_dead_letter`), with the 3 mutating tools governed through native Trust Kernel host effects (`host.kernel_create_approval`, `host.kernel_decide_approval`, `host.outbox_redrive_dead_letter`) enforcing fail-closed operator-principal identity binding (`528/528` governed MCP mutations).
+- **100% Portable Binding Parity Across Node.js, Python, and Go**
+  (`bindings/node/src/{host_effect,lib,domains/kernel_audit}.rs`,
+  `bindings/python/src/domains/kernel_audit.rs`,
+  `bindings/go/{src/kernel.rs,stateset/kernel.go}`,
+  `bindings/parity-baseline.json`, `docs/src/appendix/binding-parity.md`):
+  - Exposed `kernel_audit.signed_checkpoint_ed25519_hex` across Node.js (`signedCheckpointEd25519Hex`), Python (`signed_checkpoint_ed25519_hex`), and Go (`SignedCheckpointEd25519Hex`), refactored Node's `HostEffectTask` into individually traceable `begin/finish/reconcile_host_effect_task` helpers, and explicitly documented the 13 Rust-only `&dyn *Provider` trait-object / `&[u8; 32]` / typed-struct overloads in `bindings/parity-baseline.json`. All three gated bindings (`node`, `python`, `go`) now reach **100% (`1,273/1,273`)** coverage across all **72** engine domains with **0** gaps.
 
 ## [2.8.0] - 2026-12-22
 

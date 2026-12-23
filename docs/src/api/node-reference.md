@@ -1513,6 +1513,10 @@ Class `KernelAudit`.
   offline under an explicit security policy (`legacy_compatible`, `post_quantum_required`,
   or `cnsa2_strict`).
 
+- **`signedCheckpointEd25519Hex(signerId: string, keyId: string, ed25519SeedHex: string): Promise<string>`**
+
+  Mint a kernel audit checkpoint signed with an Ed25519 64-char hex seed.
+
 - **`signedCheckpointMldsa87Sha384(signerId: string, keyId: string, mldsa87SeedHex: string): Promise<string>`**
 
   Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`.

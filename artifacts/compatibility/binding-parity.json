@@ -1902,16 +1902,17 @@
       "evidence": "traced: #[napi] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1269,
-      "applicableCount": 1286,
-      "coverage": 98.7,
+      "exposedCount": 1273,
+      "applicableCount": 1273,
+      "coverage": 100,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 82.1,
+          "coverage": 100,
           "exposed": [
             "apply_cart_promotions",
             "backend",
+            "begin_kernel_host_effect",
             "calculate_cart_tax",
             "economic_budget_status",
             "emit_event",
@@ -1921,12 +1922,14 @@
             "export_signed_state_proof_mldsa87_hex",
             "export_signed_state_proof_mldsa87_sha384_hex",
             "export_verifiable_state_proof",
+            "finish_kernel_host_effect",
             "health_check",
             "list_economic_budget_commitments",
             "list_economic_budgets",
             "list_webhooks",
             "metrics_snapshot",
             "provision_economic_budget",
+            "reconcile_kernel_host_effect",
             "register_webhook",
             "register_webhook_strict",
             "subscribe_events",
@@ -1934,13 +1937,7 @@
             "unregister_webhook",
             "webhook_deliveries"
           ],
-          "missing": [
-            "begin_kernel_host_effect",
-            "export_signed_state_proof_ed25519",
-            "finish_kernel_host_effect",
-            "reconcile_kernel_host_effect",
-            "transactions"
-          ]
+          "missing": []
         },
         "accounts_payable": {
           "coverage": 100,
@@ -2615,25 +2612,20 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 64.3,
+          "coverage": 100,
           "exposed": [
             "anchor_pq_finality_checkpoint_json",
             "checkpoint",
             "export_bundle",
             "list_pq_finality_checkpoints_json",
             "signed_checkpoint",
+            "signed_checkpoint_ed25519_hex",
             "signed_checkpoint_hybrid_sha384_hex",
             "signed_checkpoint_mldsa87_sha384_hex",
             "verify_chain",
             "verify_checkpoint"
           ],
-          "missing": [
-            "anchor_pq_finality_checkpoint_record",
-            "list_pq_finality_checkpoints",
-            "signed_checkpoint_ed25519_hex",
-            "signed_checkpoint_hybrid_sha384",
-            "signed_checkpoint_mldsa87_sha384"
-          ]
+          "missing": []
         },
         "lots": {
           "coverage": 100,
@@ -2767,7 +2759,7 @@
           "missing": []
         },
         "payments": {
-          "coverage": 87.9,
+          "coverage": 100,
           "exposed": [
             "authorize_interactive",
             "cancel",
@@ -2799,12 +2791,7 @@
             "set_default_payment_method",
             "update"
           ],
-          "missing": [
-            "authorize_routed",
-            "authorize_with_provider",
-            "capture_with_provider",
-            "refund_with_provider"
-          ]
+          "missing": []
         },
         "prepayments": {
           "coverage": 100,
@@ -3167,7 +3154,7 @@
           "missing": []
         },
         "shipments": {
-          "coverage": 96,
+          "coverage": 100,
           "exposed": [
             "add_event",
             "add_item",
@@ -3194,9 +3181,7 @@
             "ship",
             "update"
           ],
-          "missing": [
-            "buy_label_with_provider"
-          ]
+          "missing": []
         },
         "shipping_zones": {
           "coverage": 100,
@@ -3297,7 +3282,7 @@
           "missing": []
         },
         "tax": {
-          "coverage": 91.3,
+          "coverage": 100,
           "exposed": [
             "calculate",
             "calculate_for_item",
@@ -3321,10 +3306,7 @@
             "update_settings",
             "verify_exemption"
           ],
-          "missing": [
-            "calculate_with_provider",
-            "commit_with_provider"
-          ]
+          "missing": []
         },
         "topology_snapshots": {
           "coverage": 100,
@@ -3638,13 +3620,13 @@
       "evidence": "traced: #[pymethods] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1272,
-      "applicableCount": 1286,
-      "coverage": 98.9,
+      "exposedCount": 1273,
+      "applicableCount": 1273,
+      "coverage": 100,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 92.9,
+          "coverage": 100,
           "exposed": [
             "apply_cart_promotions",
             "backend",
@@ -3673,10 +3655,7 @@
             "unregister_webhook",
             "webhook_deliveries"
           ],
-          "missing": [
-            "export_signed_state_proof_ed25519",
-            "transactions"
-          ]
+          "missing": []
         },
         "accounts_payable": {
           "coverage": 100,
@@ -4351,25 +4330,20 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 64.3,
+          "coverage": 100,
           "exposed": [
             "anchor_pq_finality_checkpoint_json",
             "checkpoint",
             "export_bundle",
             "list_pq_finality_checkpoints_json",
             "signed_checkpoint",
+            "signed_checkpoint_ed25519_hex",
             "signed_checkpoint_hybrid_sha384_hex",
             "signed_checkpoint_mldsa87_sha384_hex",
             "verify_chain",
             "verify_checkpoint"
           ],
-          "missing": [
-            "anchor_pq_finality_checkpoint_record",
-            "list_pq_finality_checkpoints",
-            "signed_checkpoint_ed25519_hex",
-            "signed_checkpoint_hybrid_sha384",
-            "signed_checkpoint_mldsa87_sha384"
-          ]
+          "missing": []
         },
         "lots": {
           "coverage": 100,
@@ -4503,7 +4477,7 @@
           "missing": []
         },
         "payments": {
-          "coverage": 87.9,
+          "coverage": 100,
           "exposed": [
             "authorize_interactive",
             "cancel",
@@ -4535,12 +4509,7 @@
             "set_default_payment_method",
             "update"
           ],
-          "missing": [
-            "authorize_routed",
-            "authorize_with_provider",
-            "capture_with_provider",
-            "refund_with_provider"
-          ]
+          "missing": []
         },
         "prepayments": {
           "coverage": 100,
@@ -4903,7 +4872,7 @@
           "missing": []
         },
         "shipments": {
-          "coverage": 96,
+          "coverage": 100,
           "exposed": [
             "add_event",
             "add_item",
@@ -4930,9 +4899,7 @@
             "ship",
             "update"
           ],
-          "missing": [
-            "buy_label_with_provider"
-          ]
+          "missing": []
         },
         "shipping_zones": {
           "coverage": 100,
@@ -5033,7 +5000,7 @@
           "missing": []
         },
         "tax": {
-          "coverage": 91.3,
+          "coverage": 100,
           "exposed": [
             "calculate",
             "calculate_for_item",
@@ -5057,10 +5024,7 @@
             "update_settings",
             "verify_exemption"
           ],
-          "missing": [
-            "calculate_with_provider",
-            "commit_with_provider"
-          ]
+          "missing": []
         },
         "topology_snapshots": {
           "coverage": 100,
@@ -5374,13 +5338,13 @@
       "evidence": "traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1272,
-      "applicableCount": 1286,
-      "coverage": 98.9,
+      "exposedCount": 1273,
+      "applicableCount": 1273,
+      "coverage": 100,
       "notes": null,
       "domains": {
         "commerce": {
-          "coverage": 92.9,
+          "coverage": 100,
           "exposed": [
             "apply_cart_promotions",
             "backend",
@@ -5409,10 +5373,7 @@
             "unregister_webhook",
             "webhook_deliveries"
           ],
-          "missing": [
-            "export_signed_state_proof_ed25519",
-            "transactions"
-          ]
+          "missing": []
         },
         "accounts_payable": {
           "coverage": 100,
@@ -6087,25 +6048,20 @@
           "missing": []
         },
         "kernel_audit": {
-          "coverage": 64.3,
+          "coverage": 100,
           "exposed": [
             "anchor_pq_finality_checkpoint_json",
             "checkpoint",
             "export_bundle",
             "list_pq_finality_checkpoints_json",
             "signed_checkpoint",
+            "signed_checkpoint_ed25519_hex",
             "signed_checkpoint_hybrid_sha384_hex",
             "signed_checkpoint_mldsa87_sha384_hex",
             "verify_chain",
             "verify_checkpoint"
           ],
-          "missing": [
-            "anchor_pq_finality_checkpoint_record",
-            "list_pq_finality_checkpoints",
-            "signed_checkpoint_ed25519_hex",
-            "signed_checkpoint_hybrid_sha384",
-            "signed_checkpoint_mldsa87_sha384"
-          ]
+          "missing": []
         },
         "lots": {
           "coverage": 100,
@@ -6239,7 +6195,7 @@
           "missing": []
         },
         "payments": {
-          "coverage": 87.9,
+          "coverage": 100,
           "exposed": [
             "authorize_interactive",
             "cancel",
@@ -6271,12 +6227,7 @@
             "set_default_payment_method",
             "update"
           ],
-          "missing": [
-            "authorize_routed",
-            "authorize_with_provider",
-            "capture_with_provider",
-            "refund_with_provider"
-          ]
+          "missing": []
         },
         "prepayments": {
           "coverage": 100,
@@ -6639,7 +6590,7 @@
           "missing": []
         },
         "shipments": {
-          "coverage": 96,
+          "coverage": 100,
           "exposed": [
             "add_event",
             "add_item",
@@ -6666,9 +6617,7 @@
             "ship",
             "update"
           ],
-          "missing": [
-            "buy_label_with_provider"
-          ]
+          "missing": []
         },
         "shipping_zones": {
           "coverage": 100,
@@ -6769,7 +6718,7 @@
           "missing": []
         },
         "tax": {
-          "coverage": 91.3,
+          "coverage": 100,
           "exposed": [
             "calculate",
             "calculate_for_item",
@@ -6793,10 +6742,7 @@
             "update_settings",
             "verify_exemption"
           ],
-          "missing": [
-            "calculate_with_provider",
-            "commit_with_provider"
-          ]
+          "missing": []
         },
         "topology_snapshots": {
           "coverage": 100,
@@ -7111,12 +7057,12 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 59,
-      "applicableCount": 1286,
+      "applicableCount": 1273,
       "coverage": 4.6,
       "notes": "host (C#) layer is not traced; known in-memory fake at the host level",
       "domains": {
         "commerce": {
-          "coverage": 32.1,
+          "coverage": 34.6,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
@@ -7204,7 +7150,7 @@
           ]
         },
         "kernel_audit": {
-          "coverage": 14.3,
+          "coverage": 20,
           "exposed": [
             "anchor_pq_finality_checkpoint_json",
             "list_pq_finality_checkpoints_json"
@@ -7227,7 +7173,7 @@
           ]
         },
         "payments": {
-          "coverage": 3,
+          "coverage": 3.4,
           "exposed": [
             "create"
           ]
@@ -7261,7 +7207,7 @@
           ]
         },
         "shipments": {
-          "coverage": 24,
+          "coverage": 25,
           "exposed": [
             "cancel",
             "create",
@@ -7288,12 +7234,12 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 88,
-      "applicableCount": 1286,
-      "coverage": 6.8,
+      "applicableCount": 1273,
+      "coverage": 6.9,
       "notes": "host (Java/JNI) layer is not traced",
       "domains": {
         "commerce": {
-          "coverage": 32.1,
+          "coverage": 34.6,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
@@ -7402,7 +7348,7 @@
           ]
         },
         "kernel_audit": {
-          "coverage": 14.3,
+          "coverage": 20,
           "exposed": [
             "anchor_pq_finality_checkpoint_json",
             "list_pq_finality_checkpoints_json"
@@ -7431,7 +7377,7 @@
           ]
         },
         "payments": {
-          "coverage": 3,
+          "coverage": 3.4,
           "exposed": [
             "create"
           ]
@@ -7499,12 +7445,12 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 72,
-      "applicableCount": 1286,
-      "coverage": 5.6,
+      "applicableCount": 1273,
+      "coverage": 5.7,
       "notes": "host (Kotlin/JNI) layer is not traced",
       "domains": {
         "commerce": {
-          "coverage": 32.1,
+          "coverage": 34.6,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
@@ -7594,7 +7540,7 @@
           ]
         },
         "kernel_audit": {
-          "coverage": 14.3,
+          "coverage": 20,
           "exposed": [
             "anchor_pq_finality_checkpoint_json",
             "list_pq_finality_checkpoints_json"
@@ -7619,7 +7565,7 @@
           ]
         },
         "payments": {
-          "coverage": 9.1,
+          "coverage": 10.3,
           "exposed": [
             "create",
             "get",
@@ -7660,7 +7606,7 @@
           ]
         },
         "shipments": {
-          "coverage": 32,
+          "coverage": 33.3,
           "exposed": [
             "cancel",
             "create",
@@ -7689,12 +7635,12 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 187,
-      "applicableCount": 1286,
-      "coverage": 14.5,
+      "applicableCount": 1273,
+      "coverage": 14.7,
       "notes": "engine linkage is behind an optional cargo feature",
       "domains": {
         "commerce": {
-          "coverage": 32.1,
+          "coverage": 34.6,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
@@ -7873,7 +7819,7 @@
           ]
         },
         "payments": {
-          "coverage": 3,
+          "coverage": 3.4,
           "exposed": [
             "create"
           ]
@@ -7956,7 +7902,7 @@
           ]
         },
         "shipments": {
-          "coverage": 36,
+          "coverage": 37.5,
           "exposed": [
             "cancel",
             "count",
@@ -7986,7 +7932,7 @@
           ]
         },
         "tax": {
-          "coverage": 34.8,
+          "coverage": 38.1,
           "exposed": [
             "calculate",
             "create_jurisdiction",
@@ -8044,7 +7990,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1286,
+      "applicableCount": 1273,
       "coverage": 0,
       "notes": "does not depend on stateset-embedded",
       "domains": {}
@@ -8056,12 +8002,12 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 62,
-      "applicableCount": 1286,
-      "coverage": 4.8,
+      "applicableCount": 1273,
+      "coverage": 4.9,
       "notes": "host (Swift) layer is not traced; known in-memory fake at the host level",
       "domains": {
         "commerce": {
-          "coverage": 32.1,
+          "coverage": 34.6,
           "exposed": [
             "begin_kernel_host_effect",
             "execute_kernel_command",
@@ -8151,7 +8097,7 @@
           ]
         },
         "kernel_audit": {
-          "coverage": 14.3,
+          "coverage": 20,
           "exposed": [
             "anchor_pq_finality_checkpoint_json",
             "list_pq_finality_checkpoints_json"
@@ -8174,7 +8120,7 @@
           ]
         },
         "payments": {
-          "coverage": 3,
+          "coverage": 3.4,
           "exposed": [
             "create"
           ]
@@ -8209,7 +8155,7 @@
           ]
         },
         "shipments": {
-          "coverage": 24,
+          "coverage": 25,
           "exposed": [
             "cancel",
             "create",
@@ -8236,7 +8182,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1286,
+      "applicableCount": 1273,
       "coverage": 0,
       "notes": "in-memory reimplementation; does not link stateset-embedded",
       "domains": {}
@@ -8244,84 +8190,56 @@
   ],
   "parityVsReference": {
     "python": {
-      "shared": 1269,
-      "referenceExposed": 1269,
+      "shared": 1273,
+      "referenceExposed": 1273,
       "parity": 100,
-      "beyondReference": [
-        "commerce.begin_kernel_host_effect",
-        "commerce.finish_kernel_host_effect",
-        "commerce.reconcile_kernel_host_effect"
-      ]
+      "beyondReference": []
     },
     "go": {
-      "shared": 1269,
-      "referenceExposed": 1269,
+      "shared": 1273,
+      "referenceExposed": 1273,
       "parity": 100,
-      "beyondReference": [
-        "commerce.begin_kernel_host_effect",
-        "commerce.finish_kernel_host_effect",
-        "commerce.reconcile_kernel_host_effect"
-      ]
+      "beyondReference": []
     },
     "dotnet": {
-      "shared": 56,
-      "referenceExposed": 1269,
-      "parity": 4.4,
-      "beyondReference": [
-        "commerce.begin_kernel_host_effect",
-        "commerce.finish_kernel_host_effect",
-        "commerce.reconcile_kernel_host_effect"
-      ]
+      "shared": 59,
+      "referenceExposed": 1273,
+      "parity": 4.6,
+      "beyondReference": []
     },
     "java": {
-      "shared": 85,
-      "referenceExposed": 1269,
-      "parity": 6.7,
-      "beyondReference": [
-        "commerce.begin_kernel_host_effect",
-        "commerce.finish_kernel_host_effect",
-        "commerce.reconcile_kernel_host_effect"
-      ]
+      "shared": 88,
+      "referenceExposed": 1273,
+      "parity": 6.9,
+      "beyondReference": []
     },
     "kotlin": {
-      "shared": 69,
-      "referenceExposed": 1269,
-      "parity": 5.4,
-      "beyondReference": [
-        "commerce.begin_kernel_host_effect",
-        "commerce.finish_kernel_host_effect",
-        "commerce.reconcile_kernel_host_effect"
-      ]
+      "shared": 72,
+      "referenceExposed": 1273,
+      "parity": 5.7,
+      "beyondReference": []
     },
     "php": {
-      "shared": 184,
-      "referenceExposed": 1269,
-      "parity": 14.5,
-      "beyondReference": [
-        "commerce.begin_kernel_host_effect",
-        "commerce.finish_kernel_host_effect",
-        "commerce.reconcile_kernel_host_effect"
-      ]
+      "shared": 187,
+      "referenceExposed": 1273,
+      "parity": 14.7,
+      "beyondReference": []
     },
     "ruby": {
       "shared": 0,
-      "referenceExposed": 1269,
+      "referenceExposed": 1273,
       "parity": 0,
       "beyondReference": []
     },
     "swift": {
-      "shared": 59,
-      "referenceExposed": 1269,
-      "parity": 4.6,
-      "beyondReference": [
-        "commerce.begin_kernel_host_effect",
-        "commerce.finish_kernel_host_effect",
-        "commerce.reconcile_kernel_host_effect"
-      ]
+      "shared": 62,
+      "referenceExposed": 1273,
+      "parity": 4.9,
+      "beyondReference": []
     },
     "wasm": {
       "shared": 0,
-      "referenceExposed": 1269,
+      "referenceExposed": 1273,
       "parity": 0,
       "beyondReference": []
     }
@@ -8334,8 +8252,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 220,
-      "applicableCount": 1286,
-      "coverage": 17.1,
+      "applicableCount": 1273,
+      "coverage": 17.3,
       "notes": null,
       "hostMethodCount": 245,
       "mappedTypes": {
@@ -8560,7 +8478,7 @@
           ]
         },
         "payments": {
-          "coverage": 18.2,
+          "coverage": 20.7,
           "exposed": [
             "create",
             "create_refund",
@@ -8663,7 +8581,7 @@
           ]
         },
         "shipments": {
-          "coverage": 24,
+          "coverage": 25,
           "exposed": [
             "cancel",
             "create",
@@ -8690,7 +8608,7 @@
           ]
         },
         "tax": {
-          "coverage": 56.5,
+          "coverage": 61.9,
           "exposed": [
             "calculate",
             "create_exemption",
@@ -8753,8 +8671,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 71,
-      "applicableCount": 1286,
-      "coverage": 5.5,
+      "applicableCount": 1273,
+      "coverage": 5.6,
       "notes": null,
       "hostMethodCount": 71,
       "mappedTypes": {
@@ -8849,7 +8767,7 @@
           ]
         },
         "payments": {
-          "coverage": 9.1,
+          "coverage": 10.3,
           "exposed": [
             "create",
             "get",
@@ -8892,7 +8810,7 @@
           ]
         },
         "shipments": {
-          "coverage": 24,
+          "coverage": 25,
           "exposed": [
             "cancel",
             "create",
@@ -8919,7 +8837,7 @@
           ]
         },
         "tax": {
-          "coverage": 17.4,
+          "coverage": 19,
           "exposed": [
             "calculate",
             "get_effective_rate",
@@ -8945,8 +8863,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 134,
-      "applicableCount": 1286,
-      "coverage": 10.4,
+      "applicableCount": 1273,
+      "coverage": 10.5,
       "notes": null,
       "hostMethodCount": 148,
       "mappedTypes": {
@@ -9057,7 +8975,7 @@
           ]
         },
         "payments": {
-          "coverage": 18.2,
+          "coverage": 20.7,
           "exposed": [
             "count",
             "create",
@@ -9123,7 +9041,7 @@
           ]
         },
         "shipments": {
-          "coverage": 24,
+          "coverage": 25,
           "exposed": [
             "count",
             "create",
@@ -9155,7 +9073,7 @@
           ]
         },
         "tax": {
-          "coverage": 73.9,
+          "coverage": 81,
           "exposed": [
             "calculate",
             "create_exemption",
@@ -9366,7 +9284,7 @@
       {
         "className": "KernelAudit",
         "domain": "kernel_audit",
-        "methodCount": 24
+        "methodCount": 25
       },
       {
         "className": "Lots",
@@ -9948,7 +9866,7 @@
       {
         "className": "KernelAudit",
         "domain": "kernel_audit",
-        "methodCount": 27
+        "methodCount": 28
       },
       {
         "className": "KernelOutboxEvent",
@@ -10565,7 +10483,7 @@
       {
         "className": "KernelAuditAPI",
         "domain": "kernel_audit",
-        "methodCount": 14
+        "methodCount": 15
       },
       {
         "className": "LotsAPI",
@@ -11829,11 +11747,24 @@
       "commerce.events": "returns a borrowed &EventSystem; bindings expose subscribe_events / webhooks instead",
       "commerce.metrics": "returns a borrowed &Metrics handle; metrics_snapshot is the portable form",
       "commerce.kernel_executor": "returns the typed SqliteKernelExecutor; bindings use execute_kernel_command",
+      "commerce.transactions": "returns a Rust-typed CanonicalTransactionApi builder; bindings use execute_kernel_command",
+      "commerce.export_signed_state_proof_ed25519": "Rust &[u8; 32] seed overload; bindings expose export_signed_state_proof_ed25519_hex",
       "agent.command": "generic over a Rust payload type (T: Serialize); bindings use execute_kernel_command",
       "agent.executor": "returns a borrowed &SqliteKernelExecutor",
       "agent.identity": "returns a borrowed &EconomicAgent",
       "agent.transactions": "returns a borrowed &CanonicalTransactionApi",
-      "outbox.deliver_batch_with_backoff": "generic over a Rust closure (F: FnMut(&KernelOutboxEvent) -> Result<(), String>); bindings use claim_pending + mark_published_by / record_failure_by"
+      "kernel_audit.anchor_pq_finality_checkpoint_record": "Rust typed AnchoredPqFinalityCheckpoint overload; bindings expose anchor_pq_finality_checkpoint_json",
+      "kernel_audit.list_pq_finality_checkpoints": "Rust typed Vec<AnchoredPqFinalityCheckpoint> overload; bindings expose list_pq_finality_checkpoints_json",
+      "kernel_audit.signed_checkpoint_mldsa87_sha384": "Rust &[u8; 32] seed overload; bindings expose signed_checkpoint_mldsa87_sha384_hex",
+      "kernel_audit.signed_checkpoint_hybrid_sha384": "Rust &[u8; 32] seed overload; bindings expose signed_checkpoint_hybrid_sha384_hex",
+      "outbox.deliver_batch_with_backoff": "generic over a Rust closure (F: FnMut(&KernelOutboxEvent) -> Result<(), String>); bindings use claim_pending + mark_published_by / record_failure_by",
+      "payments.authorize_routed": "takes &[ProcessorRoute<'_>] carrying borrowed &dyn PaymentProvider trait objects; no language boundary can carry it",
+      "payments.authorize_with_provider": "takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it",
+      "payments.capture_with_provider": "takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it",
+      "payments.refund_with_provider": "takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it",
+      "shipments.buy_label_with_provider": "takes a borrowed &dyn ShipmentProvider trait object; no language boundary can carry it",
+      "tax.calculate_with_provider": "takes a borrowed &dyn TaxProvider trait object; no language boundary can carry it",
+      "tax.commit_with_provider": "takes a borrowed &dyn TaxProvider trait object; no language boundary can carry it"
     }
   }
 }

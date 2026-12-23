@@ -810,6 +810,33 @@ pub extern "C" fn stateset_kernel_audit_verify_quorum_state_proof_with_policy(
     json_result(result)
 }
 
+/// Mint a kernel audit checkpoint signed with an Ed25519 64-char hex seed.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_kernel_audit_signed_checkpoint_ed25519_hex(
+    handle: *mut CommerceHandle,
+    signer_id: *const c_char,
+    key_id: *const c_char,
+    ed25519_seed_hex: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, String> {
+        let signer = cstr_to_string(signer_id).ok_or("Missing signer_id")?;
+        let kid = cstr_to_string(key_id).ok_or("Missing key_id")?;
+        let seed_hex = cstr_to_string(ed25519_seed_hex).ok_or("Missing ed25519_seed_hex")?;
+        use_handle(handle, |commerce| {
+            let (public_key_hex, signed_checkpoint) = commerce
+                .kernel_audit()
+                .map_err(|e| e.to_string())?
+                .signed_checkpoint_ed25519_hex(signer, kid, &seed_hex)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_checkpoint": signed_checkpoint,
+            }))
+        })
+    })();
+    json_result(result)
+}
+
 /// Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
 #[unsafe(no_mangle)]
 pub extern "C" fn stateset_kernel_audit_signed_checkpoint_mldsa87_sha384(

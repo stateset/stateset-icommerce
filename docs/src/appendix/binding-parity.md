@@ -41,16 +41,16 @@ described as supported for production. A binding moves up a tier by being added 
 
 | Binding | Tier | Evidence | Gated | Exposed | Coverage | Parity vs Node |
 | --- | --- | --- | --- | --- | --- | --- |
-| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1269/1286 | 98.7% | reference |
-| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1272/1286 | 98.9% | 100% |
-| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1272/1286 | 98.9% | 100% |
-| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1286 | 4.6% | 4.4% |
-| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1286 | 6.8% | 6.7% |
-| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1286 | 5.6% | 5.4% |
-| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1286 | 14.5% | 14.5% |
-| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1286 | 0% | 0% |
-| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1286 | 4.8% | 4.6% |
-| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1286 | 0% | 0% |
+| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1273/1273 | 100% | reference |
+| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1273/1273 | 100% | 100% |
+| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1273/1273 | 100% | 100% |
+| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1273 | 4.6% | 4.6% |
+| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1273 | 6.9% | 6.9% |
+| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1273 | 5.7% | 5.7% |
+| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1273 | 14.7% | 14.7% |
+| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1273 | 0% | 0% |
+| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1273 | 4.9% | 4.9% |
+| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1273 | 0% | 0% |
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
 methods the binding also exposes.
@@ -59,9 +59,9 @@ methods the binding also exposes.
 
 | Binding | Host methods | Name-matched | Coverage | Unmatched host methods |
 | --- | --- | --- | --- | --- |
-| .NET | 245 | 220/1286 | 17.1% | 7 |
-| Swift | 71 | 71/1286 | 5.5% | 0 |
-| WASM | 148 | 134/1286 | 10.4% | 14 |
+| .NET | 245 | 220/1273 | 17.3% | 7 |
+| Swift | 71 | 71/1273 | 5.6% | 0 |
+| WASM | 148 | 134/1273 | 10.5% | 14 |
 
 ## Per-domain matrix
 
@@ -69,7 +69,7 @@ Cells are exposed / applicable engine methods.
 
 | Domain | Engine methods | Exempt | Node.js | Python | Go | .NET | Java | Kotlin | PHP | Ruby | Swift | WASM |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `commerce` | 32 | 4 | 23/28 | 26/28 | 26/28 | 9/28 | 9/28 | 9/28 | 9/28 | 0/28 | 9/28 | 0/28 |
+| `commerce` | 32 | 6 | 26/26 | 26/26 | 26/26 | 9/26 | 9/26 | 9/26 | 9/26 | 0/26 | 9/26 | 0/26 |
 | `accounts_payable` | 41 | 0 | 41/41 | 41/41 | 41/41 | 2/41 | 3/41 | 3/41 | 4/41 | 0/41 | 3/41 | 0/41 |
 | `accounts_receivable` | 28 | 0 | 28/28 | 28/28 | 28/28 | 2/28 | 3/28 | 2/28 | 3/28 | 0/28 | 2/28 | 0/28 |
 | `activity_logs` | 5 | 0 | 5/5 | 5/5 | 5/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
@@ -98,14 +98,14 @@ Cells are exposed / applicable engine methods.
 | `integration_mappings` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `inventory` | 17 | 0 | 17/17 | 17/17 | 17/17 | 3/17 | 8/17 | 3/17 | 8/17 | 0/17 | 3/17 | 0/17 |
 | `invoices` | 21 | 0 | 21/21 | 21/21 | 21/21 | 0/21 | 0/21 | 0/21 | 10/21 | 0/21 | 0/21 | 0/21 |
-| `kernel_audit` | 14 | 0 | 9/14 | 9/14 | 9/14 | 2/14 | 2/14 | 2/14 | 0/14 | 0/14 | 2/14 | 0/14 |
+| `kernel_audit` | 14 | 4 | 10/10 | 10/10 | 10/10 | 2/10 | 2/10 | 2/10 | 0/10 | 0/10 | 2/10 | 0/10 |
 | `lots` | 35 | 0 | 35/35 | 35/35 | 35/35 | 2/35 | 4/35 | 2/35 | 5/35 | 0/35 | 2/35 | 0/35 |
 | `loyalty` | 14 | 0 | 14/14 | 14/14 | 14/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 |
 | `maintenance` | 10 | 0 | 10/10 | 10/10 | 10/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
 | `orders` | 19 | 0 | 19/19 | 19/19 | 19/19 | 4/19 | 8/19 | 6/19 | 8/19 | 0/19 | 4/19 | 0/19 |
 | `outbox` | 10 | 1 | 9/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 |
 | `payment_obligations` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
-| `payments` | 33 | 0 | 29/33 | 29/33 | 29/33 | 1/33 | 1/33 | 3/33 | 1/33 | 0/33 | 1/33 | 0/33 |
+| `payments` | 33 | 4 | 29/29 | 29/29 | 29/29 | 1/29 | 1/29 | 3/29 | 1/29 | 0/29 | 1/29 | 0/29 |
 | `prepayments` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `price_levels` | 9 | 0 | 9/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 |
 | `price_schedules` | 10 | 0 | 10/10 | 10/10 | 10/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
@@ -123,13 +123,13 @@ Cells are exposed / applicable engine methods.
 | `search_config` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `segments` | 11 | 0 | 11/11 | 11/11 | 11/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 |
 | `serials` | 36 | 0 | 36/36 | 36/36 | 36/36 | 2/36 | 3/36 | 2/36 | 4/36 | 0/36 | 2/36 | 0/36 |
-| `shipments` | 25 | 0 | 24/25 | 24/25 | 24/25 | 6/25 | 0/25 | 8/25 | 9/25 | 0/25 | 6/25 | 0/25 |
+| `shipments` | 25 | 1 | 24/24 | 24/24 | 24/24 | 6/24 | 0/24 | 8/24 | 9/24 | 0/24 | 6/24 | 0/24 |
 | `shipping_zones` | 12 | 0 | 12/12 | 12/12 | 12/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 |
 | `stock_snapshots` | 7 | 0 | 7/7 | 7/7 | 7/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 |
 | `store_credits` | 7 | 0 | 7/7 | 7/7 | 7/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 |
 | `subscriptions` | 35 | 0 | 35/35 | 35/35 | 35/35 | 0/35 | 0/35 | 0/35 | 11/35 | 0/35 | 0/35 | 0/35 |
 | `supplier_skus` | 7 | 0 | 7/7 | 7/7 | 7/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 |
-| `tax` | 23 | 0 | 21/23 | 21/23 | 21/23 | 0/23 | 0/23 | 0/23 | 8/23 | 0/23 | 0/23 | 0/23 |
+| `tax` | 23 | 2 | 21/21 | 21/21 | 21/21 | 0/21 | 0/21 | 0/21 | 8/21 | 0/21 | 0/21 | 0/21 |
 | `topology_snapshots` | 6 | 0 | 6/6 | 6/6 | 6/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
 | `transfer_orders` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `units_of_measure` | 11 | 0 | 11/11 | 11/11 | 11/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 |
@@ -171,11 +171,24 @@ unless `--allow-loss` is also passed. Gated bindings: `node`, `python`, `go`
 | all | `commerce.events` | returns a borrowed &EventSystem; bindings expose subscribe_events / webhooks instead |
 | all | `commerce.metrics` | returns a borrowed &Metrics handle; metrics_snapshot is the portable form |
 | all | `commerce.kernel_executor` | returns the typed SqliteKernelExecutor; bindings use execute_kernel_command |
+| all | `commerce.transactions` | returns a Rust-typed CanonicalTransactionApi builder; bindings use execute_kernel_command |
+| all | `commerce.export_signed_state_proof_ed25519` | Rust &[u8; 32] seed overload; bindings expose export_signed_state_proof_ed25519_hex |
 | all | `agent.command` | generic over a Rust payload type (T: Serialize); bindings use execute_kernel_command |
 | all | `agent.executor` | returns a borrowed &SqliteKernelExecutor |
 | all | `agent.identity` | returns a borrowed &EconomicAgent |
 | all | `agent.transactions` | returns a borrowed &CanonicalTransactionApi |
+| all | `kernel_audit.anchor_pq_finality_checkpoint_record` | Rust typed AnchoredPqFinalityCheckpoint overload; bindings expose anchor_pq_finality_checkpoint_json |
+| all | `kernel_audit.list_pq_finality_checkpoints` | Rust typed Vec<AnchoredPqFinalityCheckpoint> overload; bindings expose list_pq_finality_checkpoints_json |
+| all | `kernel_audit.signed_checkpoint_mldsa87_sha384` | Rust &[u8; 32] seed overload; bindings expose signed_checkpoint_mldsa87_sha384_hex |
+| all | `kernel_audit.signed_checkpoint_hybrid_sha384` | Rust &[u8; 32] seed overload; bindings expose signed_checkpoint_hybrid_sha384_hex |
 | all | `outbox.deliver_batch_with_backoff` | generic over a Rust closure (F: FnMut(&KernelOutboxEvent) -> Result<(), String>); bindings use claim_pending + mark_published_by / record_failure_by |
+| all | `payments.authorize_routed` | takes &[ProcessorRoute<'_>] carrying borrowed &dyn PaymentProvider trait objects; no language boundary can carry it |
+| all | `payments.authorize_with_provider` | takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it |
+| all | `payments.capture_with_provider` | takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it |
+| all | `payments.refund_with_provider` | takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it |
+| all | `shipments.buy_label_with_provider` | takes a borrowed &dyn ShipmentProvider trait object; no language boundary can carry it |
+| all | `tax.calculate_with_provider` | takes a borrowed &dyn TaxProvider trait object; no language boundary can carry it |
+| all | `tax.commit_with_provider` | takes a borrowed &dyn TaxProvider trait object; no language boundary can carry it |
 
 ## Name mapping
 
@@ -380,20 +393,20 @@ None found.
 | --- | --- | --- | --- |
 | `apply_cart_promotions` | yes | yes | yes |
 | `backend` | yes | yes | yes |
-| `begin_kernel_host_effect` | — | yes | yes |
+| `begin_kernel_host_effect` | yes | yes | yes |
 | `calculate_cart_tax` | yes | yes | yes |
 | `database` | exempt | exempt | exempt |
 | `economic_budget_status` | yes | yes | yes |
 | `emit_event` | yes | yes | yes |
 | `events` | exempt | exempt | exempt |
 | `execute_kernel_command` | yes | yes | yes |
-| `export_signed_state_proof_ed25519` | — | — | — |
+| `export_signed_state_proof_ed25519` | exempt | exempt | exempt |
 | `export_signed_state_proof_ed25519_hex` | yes | yes | yes |
 | `export_signed_state_proof_hybrid_sha384_hex` | yes | yes | yes |
 | `export_signed_state_proof_mldsa87_hex` | yes | yes | yes |
 | `export_signed_state_proof_mldsa87_sha384_hex` | yes | yes | yes |
 | `export_verifiable_state_proof` | yes | yes | yes |
-| `finish_kernel_host_effect` | — | yes | yes |
+| `finish_kernel_host_effect` | yes | yes | yes |
 | `health_check` | yes | yes | yes |
 | `kernel_executor` | exempt | exempt | exempt |
 | `list_economic_budget_commitments` | yes | yes | yes |
@@ -402,11 +415,11 @@ None found.
 | `metrics` | exempt | exempt | exempt |
 | `metrics_snapshot` | yes | yes | yes |
 | `provision_economic_budget` | yes | yes | yes |
-| `reconcile_kernel_host_effect` | — | yes | yes |
+| `reconcile_kernel_host_effect` | yes | yes | yes |
 | `register_webhook` | yes | yes | yes |
 | `register_webhook_strict` | yes | yes | yes |
 | `subscribe_events` | yes | yes | yes |
-| `transactions` | — | — | — |
+| `transactions` | exempt | exempt | exempt |
 | `try_register_webhook` | yes | yes | yes |
 | `unregister_webhook` | yes | yes | yes |
 | `webhook_deliveries` | yes | yes | yes |
@@ -1064,16 +1077,16 @@ None found.
 | Engine method | Node.js | Python | Go |
 | --- | --- | --- | --- |
 | `anchor_pq_finality_checkpoint_json` | yes | yes | yes |
-| `anchor_pq_finality_checkpoint_record` | — | — | — |
+| `anchor_pq_finality_checkpoint_record` | exempt | exempt | exempt |
 | `checkpoint` | yes | yes | yes |
 | `export_bundle` | yes | yes | yes |
-| `list_pq_finality_checkpoints` | — | — | — |
+| `list_pq_finality_checkpoints` | exempt | exempt | exempt |
 | `list_pq_finality_checkpoints_json` | yes | yes | yes |
 | `signed_checkpoint` | yes | yes | yes |
-| `signed_checkpoint_ed25519_hex` | — | — | — |
-| `signed_checkpoint_hybrid_sha384` | — | — | — |
+| `signed_checkpoint_ed25519_hex` | yes | yes | yes |
+| `signed_checkpoint_hybrid_sha384` | exempt | exempt | exempt |
 | `signed_checkpoint_hybrid_sha384_hex` | yes | yes | yes |
-| `signed_checkpoint_mldsa87_sha384` | — | — | — |
+| `signed_checkpoint_mldsa87_sha384` | exempt | exempt | exempt |
 | `signed_checkpoint_mldsa87_sha384_hex` | yes | yes | yes |
 | `verify_chain` | yes | yes | yes |
 | `verify_checkpoint` | yes | yes | yes |
@@ -1209,11 +1222,11 @@ None found.
 | Engine method | Node.js | Python | Go |
 | --- | --- | --- | --- |
 | `authorize_interactive` | yes | yes | yes |
-| `authorize_routed` | — | — | — |
-| `authorize_with_provider` | — | — | — |
+| `authorize_routed` | exempt | exempt | exempt |
+| `authorize_with_provider` | exempt | exempt | exempt |
 | `cancel` | yes | yes | yes |
 | `capture_routed` | yes | yes | yes |
-| `capture_with_provider` | — | — | — |
+| `capture_with_provider` | exempt | exempt | exempt |
 | `complete_refund` | yes | yes | yes |
 | `count` | yes | yes | yes |
 | `create` | yes | yes | yes |
@@ -1237,7 +1250,7 @@ None found.
 | `open_captures_for_order` | yes | yes | yes |
 | `reconcile_routed_authorization` | yes | yes | yes |
 | `refund_routed` | yes | yes | yes |
-| `refund_with_provider` | — | — | — |
+| `refund_with_provider` | exempt | exempt | exempt |
 | `selected_processor` | yes | yes | yes |
 | `set_default_payment_method` | yes | yes | yes |
 | `update` | yes | yes | yes |
@@ -1592,7 +1605,7 @@ None found.
 | `add_event` | yes | yes | yes |
 | `add_item` | yes | yes | yes |
 | `add_item_with_version` | yes | yes | yes |
-| `buy_label_with_provider` | — | — | — |
+| `buy_label_with_provider` | exempt | exempt | exempt |
 | `cancel` | yes | yes | yes |
 | `count` | yes | yes | yes |
 | `create` | yes | yes | yes |
@@ -1714,8 +1727,8 @@ None found.
 | --- | --- | --- | --- |
 | `calculate` | yes | yes | yes |
 | `calculate_for_item` | yes | yes | yes |
-| `calculate_with_provider` | — | — | — |
-| `commit_with_provider` | — | — | — |
+| `calculate_with_provider` | exempt | exempt | exempt |
+| `commit_with_provider` | exempt | exempt | exempt |
 | `create_exemption` | yes | yes | yes |
 | `create_jurisdiction` | yes | yes | yes |
 | `create_rate` | yes | yes | yes |

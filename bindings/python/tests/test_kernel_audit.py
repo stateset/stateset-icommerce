@@ -122,3 +122,16 @@ def test_pq_finality_and_cnsa2_mlkem1024_golden_vectors():
         )
     )
     assert rt["order_id"] == "ORD-PY-1024"
+
+
+def test_python_signed_checkpoint_ed25519_hex():
+    commerce = Commerce(":memory:")
+    envelope = json.loads(
+        commerce.kernel_audit.signed_checkpoint_ed25519_hex(
+            "operator:py-ed", "ed-key-1", "42" * 32
+        )
+    )
+    assert len(envelope["public_key_hex"]) == 64
+    assert envelope["signed_checkpoint"]["signer_id"] == "operator:py-ed"
+    assert envelope["signed_checkpoint"]["key_id"] == "ed-key-1"
+

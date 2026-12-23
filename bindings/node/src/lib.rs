@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod errors;
 mod host_effect;
-use host_effect::HostEffectTask;
+use host_effect::{
+    HostEffectTask, begin_host_effect_task, finish_host_effect_task, reconcile_host_effect_task,
+};
 
 use errors::{ErrCode, coded, from_cause, guard, guard_async, wrap};
 
@@ -540,7 +542,7 @@ impl Commerce {
         command: serde_json::Value,
         policy: serde_json::Value,
     ) -> AsyncTask<HostEffectTask> {
-        AsyncTask::new(HostEffectTask::begin(self.inner.clone(), command, policy))
+        AsyncTask::new(begin_host_effect_task(self.inner.clone(), command, policy))
     }
 
     /// Seal verified provider evidence for the current dispatch claim.
@@ -554,7 +556,7 @@ impl Commerce {
         policy: serde_json::Value,
         confirmation: serde_json::Value,
     ) -> AsyncTask<HostEffectTask> {
-        AsyncTask::new(HostEffectTask::finish(self.inner.clone(), command, policy, confirmation))
+        AsyncTask::new(finish_host_effect_task(self.inner.clone(), command, policy, confirmation))
     }
 
     /// Resolve a lost acknowledgement using independently verified operator evidence.
@@ -567,7 +569,7 @@ impl Commerce {
         command: serde_json::Value,
         policy: serde_json::Value,
     ) -> AsyncTask<HostEffectTask> {
-        AsyncTask::new(HostEffectTask::reconcile(self.inner.clone(), command, policy))
+        AsyncTask::new(reconcile_host_effect_task(self.inner.clone(), command, policy))
     }
 
     /// Provision immutable, durable monetary authority for governed commands.

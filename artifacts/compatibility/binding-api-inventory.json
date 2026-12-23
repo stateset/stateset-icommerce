@@ -1348,7 +1348,7 @@
       "exportedTypeCount": 730,
       "apiTypeCount": 72,
       "rootAccessorCount": 86,
-      "apiMethodCount": 1266,
+      "apiMethodCount": 1267,
       "exportedTypes": [
         "A2AAgentMessage",
         "A2AAgentMessageFilter",
@@ -4362,6 +4362,10 @@
         {
           "receiver": "KernelAuditAPI",
           "name": "SignedCheckpoint"
+        },
+        {
+          "receiver": "KernelAuditAPI",
+          "name": "SignedCheckpointEd25519Hex"
         },
         {
           "receiver": "KernelAuditAPI",

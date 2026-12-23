@@ -9677,6 +9677,8 @@ export declare class KernelAudit {
    * or `cnsa2_strict`).
    */
   static verifyQuorumStateProofWithPolicy(quorumJson: string, trustedPqcKeysJson: string, requiredThreshold: number, policy: string): Promise<string>
+  /** Mint a kernel audit checkpoint signed with an Ed25519 64-char hex seed. */
+  signedCheckpointEd25519Hex(signerId: string, keyId: string, ed25519SeedHex: string): Promise<string>
   /** Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`. */
   signedCheckpointMldsa87Sha384(signerId: string, keyId: string, mldsa87SeedHex: string): Promise<string>
   /** Mint a kernel audit checkpoint signed with hybrid `ed25519+mldsa87-sha384`. */

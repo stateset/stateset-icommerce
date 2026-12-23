@@ -814,4 +814,13 @@ func TestApprovalsAndOutboxLifecycle(t *testing.T) {
 	if healthAfter.Ready != 0 || healthAfter.DeadLettered != 0 || healthAfter.Published < 2 {
 		t.Fatalf("unexpected final outbox health: %+v", healthAfter)
 	}
+
+	edCpRaw, err := c.KernelAudit().SignedCheckpointEd25519Hex("operator:go-ed", "ed-key-1", strings.Repeat("42", 32))
+	if err != nil {
+		t.Fatalf("KernelAudit.SignedCheckpointEd25519Hex: %v", err)
+	}
+	edCp := mustParseMap(t, edCpRaw)
+	if pk, _ := edCp["public_key_hex"].(string); len(pk) != 64 {
+		t.Fatalf("expected 64-char Ed25519 public key hex, got %s", edCpRaw)
+	}
 }

@@ -73,6 +73,12 @@ test('exports real governed receipts, checks tampering, and verifies after the d
     assert.equal(bundle.entries[0].receipt.receipt_id, receipt.receipt_id);
     assert.equal(bundle.entries[0].receipt.result.amount, '12.34');
     assert.equal(await audit.verifyCheckpoint(await audit.checkpoint()), true);
+    const edSigned = JSON.parse(
+      await audit.signedCheckpointEd25519Hex('operator:node-ed', 'ed-key-1', '42'.repeat(32)),
+    );
+    assert.equal(edSigned.public_key_hex.length, 64);
+    assert.equal(edSigned.signed_checkpoint.signer_id, 'operator:node-ed');
+    assert.equal(edSigned.signed_checkpoint.key_id, 'ed-key-1');
     assert.equal(JSON.parse(await KernelAudit.verifyBundle(bundleJson)).valid, true);
     bundle.entries[0].receipt.result.amount = '12.35';
     assert.equal(JSON.parse(await KernelAudit.verifyBundle(JSON.stringify(bundle))).valid, false);

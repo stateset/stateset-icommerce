@@ -379,6 +379,28 @@ impl KernelAudit {
         .await
     }
 
+    /// Mint a kernel audit checkpoint signed with an Ed25519 64-char hex seed.
+    #[napi]
+    pub async fn signed_checkpoint_ed25519_hex(
+        &self,
+        signer_id: String,
+        key_id: String,
+        ed25519_seed_hex: String,
+    ) -> Result<String> {
+        guard_async(async move {
+            let commerce = self.commerce.get()?;
+            let audit = commerce.kernel_audit().map_err(|e| from_cause(ErrCode::Internal, e))?;
+            let (public_key_hex, signed_checkpoint) = audit
+                .signed_checkpoint_ed25519_hex(signer_id, key_id, &ed25519_seed_hex)
+                .map_err(|e| from_cause(ErrCode::Validation, e))?;
+            audit_json(&serde_json::json!({
+                "public_key_hex": public_key_hex,
+                "signed_checkpoint": signed_checkpoint,
+            }))
+        })
+        .await
+    }
+
     /// Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
     #[napi]
     pub async fn signed_checkpoint_mldsa87_sha384(
