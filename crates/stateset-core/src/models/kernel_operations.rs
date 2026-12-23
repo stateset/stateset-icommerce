@@ -505,6 +505,28 @@ pub struct InspectionTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateInspectionCommand {
+    pub inspection_id: Uuid,
+    pub status: Option<super::InspectionStatus>,
+    pub inspector_id: Option<String>,
+    pub scheduled_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NcrTarget {
+    pub ncr_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefectCodeTarget {
+    pub defect_code_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CloseNonConformance {
     pub ncr_id: Uuid,
     pub disposition: Option<super::Disposition>,

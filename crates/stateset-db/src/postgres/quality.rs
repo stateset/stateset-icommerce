@@ -717,6 +717,220 @@ impl PgQualityRepository {
         Ok(hold)
     }
 
+    pub(super) async fn update_inspection_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateInspection,
+    ) -> Result<Inspection> {
+        let now = Utc::now();
+
+        let res = sqlx::query(
+            "UPDATE inspections SET status = COALESCE($1, status), inspector_id = COALESCE($2, inspector_id),
+                scheduled_at = COALESCE($3, scheduled_at), notes = COALESCE($4, notes), updated_at = $5
+             WHERE id = $6",
+        )
+        .bind(input.status.map(|s| s.to_string()))
+        .bind(input.inspector_id)
+        .bind(input.scheduled_at)
+        .bind(input.notes)
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if res.rows_affected() == 0 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let updated =
+            Self::load_inspection_for_update(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.updated",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": updated.inspection_number,
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Ok(updated)
+    }
+
+    pub(super) async fn record_inspection_result_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: RecordInspectionResult,
+    ) -> Result<InspectionItem> {
+        if input.quantity_passed < Decimal::ZERO || input.quantity_failed < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Inspection passed/failed quantities must not be negative".to_string(),
+            ));
+        }
+
+        let quantity_inspected: Decimal = sqlx::query_scalar(
+            "SELECT quantity_inspected FROM inspection_items WHERE id = $1 FOR UPDATE",
+        )
+        .bind(input.item_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        if input.quantity_passed + input.quantity_failed > quantity_inspected {
+            return Err(CommerceError::ValidationError(format!(
+                "Inspection result exceeds inspected quantity: {} passed + {} failed > {} inspected",
+                input.quantity_passed, input.quantity_failed, quantity_inspected
+            )));
+        }
+
+        let defect_codes = serde_json::to_value(&input.defect_codes).unwrap_or_default();
+        let measurements = input
+            .measurements
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        sqlx::query(
+            "UPDATE inspection_items SET quantity_passed = $1, quantity_failed = $2, result = $3,
+                defect_codes = $4, measurements = $5, notes = $6
+             WHERE id = $7",
+        )
+        .bind(input.quantity_passed)
+        .bind(input.quantity_failed)
+        .bind(input.result.to_string())
+        .bind(defect_codes)
+        .bind(measurements)
+        .bind(input.notes)
+        .bind(input.item_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        sqlx::query(
+            "UPDATE inspections SET updated_at = $1
+             WHERE id = (SELECT inspection_id FROM inspection_items WHERE id = $2)",
+        )
+        .bind(Utc::now())
+        .bind(input.item_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let row = sqlx::query_as::<_, InspectionItemRow>(
+            "SELECT id, inspection_id, sku, lot_number, serial_number, quantity_inspected, quantity_passed,
+                    quantity_failed, defect_codes, measurements, result, notes, created_at
+             FROM inspection_items WHERE id = $1",
+        )
+        .bind(input.item_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let item = Self::row_to_inspection_item(row)?;
+        let inspection_id_str = item.inspection_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.result_recorded",
+                aggregate_type: "inspection",
+                aggregate_id: &inspection_id_str,
+                payload: serde_json::json!({
+                    "inspection_id": inspection_id_str,
+                    "item_id": item.id.to_string(),
+                    "sku": item.sku,
+                    "quantity_inspected": item.quantity_inspected.to_string(),
+                    "quantity_passed": item.quantity_passed.to_string(),
+                    "quantity_failed": item.quantity_failed.to_string(),
+                    "result": item.result.to_string(),
+                    "defect_codes": item.defect_codes,
+                }),
+            },
+        )
+        .await?;
+        Ok(item)
+    }
+
+    pub(super) async fn create_defect_code_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: CreateDefectCode,
+    ) -> Result<DefectCode> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            "INSERT INTO defect_codes (id, code, name, description, category, severity, is_active, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,true,$7)",
+        )
+        .bind(id)
+        .bind(&input.code)
+        .bind(&input.name)
+        .bind(&input.description)
+        .bind(&input.category)
+        .bind(input.severity.to_string())
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "defect_code.created",
+                aggregate_type: "defect_code",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "defect_code_id": id_str,
+                    "code": input.code,
+                    "category": input.category,
+                    "severity": input.severity.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(DefectCode {
+            id,
+            code: input.code,
+            name: input.name,
+            description: input.description,
+            category: input.category,
+            severity: input.severity,
+            is_active: true,
+            created_at: now,
+        })
+    }
+
+    pub(super) async fn deactivate_defect_code_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<()> {
+        let res = sqlx::query(
+            "UPDATE defect_codes SET is_active = false WHERE id = $1 AND is_active = true",
+        )
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "defect_code.deactivated",
+                    aggregate_type: "defect_code",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "defect_code_id": id_str }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -1153,44 +1367,8 @@ impl PgQualityRepository {
         id: Uuid,
         input: UpdateInspection,
     ) -> Result<Inspection> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let res = sqlx::query(
-            "UPDATE inspections SET status = COALESCE($1, status), inspector_id = COALESCE($2, inspector_id),
-                scheduled_at = COALESCE($3, scheduled_at), notes = COALESCE($4, notes), updated_at = $5
-             WHERE id = $6",
-        )
-        .bind(input.status.map(|s| s.to_string()))
-        .bind(input.inspector_id)
-        .bind(input.scheduled_at)
-        .bind(input.notes)
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if res.rows_affected() == 0 {
-            return Err(CommerceError::NotFound);
-        }
-
-        let updated =
-            Self::load_inspection_for_update(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.updated",
-                aggregate_type: "inspection",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "inspection_id": id_str,
-                    "inspection_number": updated.inspection_number,
-                    "status": updated.status.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let updated = Self::update_inspection_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1285,97 +1463,9 @@ impl PgQualityRepository {
         &self,
         input: RecordInspectionResult,
     ) -> Result<InspectionItem> {
-        if input.quantity_passed < Decimal::ZERO || input.quantity_failed < Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Inspection passed/failed quantities must not be negative".to_string(),
-            ));
-        }
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        // The passed + failed counts cannot exceed the quantity inspected.
-        // Read, validate and write happen on one transaction with the item
-        // row locked, so a concurrent edit cannot slip between them.
-        let quantity_inspected: Decimal = sqlx::query_scalar(
-            "SELECT quantity_inspected FROM inspection_items WHERE id = $1 FOR UPDATE",
-        )
-        .bind(input.item_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        if input.quantity_passed + input.quantity_failed > quantity_inspected {
-            return Err(CommerceError::ValidationError(format!(
-                "Inspection result exceeds inspected quantity: {} passed + {} failed > {} inspected",
-                input.quantity_passed, input.quantity_failed, quantity_inspected
-            )));
-        }
-
-        let defect_codes = serde_json::to_value(&input.defect_codes).unwrap_or_default();
-        let measurements = input
-            .measurements
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        sqlx::query(
-            "UPDATE inspection_items SET quantity_passed = $1, quantity_failed = $2, result = $3,
-                defect_codes = $4, measurements = $5, notes = $6
-             WHERE id = $7",
-        )
-        .bind(input.quantity_passed)
-        .bind(input.quantity_failed)
-        .bind(input.result.to_string())
-        .bind(defect_codes)
-        .bind(measurements)
-        .bind(input.notes)
-        .bind(input.item_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        sqlx::query(
-            "UPDATE inspections SET updated_at = $1
-             WHERE id = (SELECT inspection_id FROM inspection_items WHERE id = $2)",
-        )
-        .bind(Utc::now())
-        .bind(input.item_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let row = sqlx::query_as::<_, InspectionItemRow>(
-            "SELECT id, inspection_id, sku, lot_number, serial_number, quantity_inspected, quantity_passed,
-                    quantity_failed, defect_codes, measurements, result, notes, created_at
-             FROM inspection_items WHERE id = $1",
-        )
-        .bind(input.item_id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let item = Self::row_to_inspection_item(row)?;
-        let inspection_id_str = item.inspection_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.result_recorded",
-                aggregate_type: "inspection",
-                aggregate_id: &inspection_id_str,
-                payload: serde_json::json!({
-                    "inspection_id": inspection_id_str,
-                    "item_id": item.id.to_string(),
-                    "sku": item.sku,
-                    "quantity_inspected": item.quantity_inspected.to_string(),
-                    "quantity_passed": item.quantity_passed.to_string(),
-                    "quantity_failed": item.quantity_failed.to_string(),
-                    "result": item.result.to_string(),
-                    "defect_codes": item.defect_codes,
-                }),
-            },
-        )
-        .await?;
+        let item = Self::record_inspection_result_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
         Ok(item)
     }
 
@@ -1678,43 +1768,9 @@ impl PgQualityRepository {
 
     pub async fn create_defect_code_async(&self, input: CreateDefectCode) -> Result<DefectCode> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
-        sqlx::query(
-            "INSERT INTO defect_codes (id, code, name, description, category, severity, is_active, created_at)
-             VALUES ($1,$2,$3,$4,$5,$6,true,$7)",
-        )
-        .bind(id)
-        .bind(&input.code)
-        .bind(&input.name)
-        .bind(&input.description)
-        .bind(&input.category)
-        .bind(input.severity.to_string())
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "defect_code.created",
-                aggregate_type: "defect_code",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "defect_code_id": id_str,
-                    "code": input.code,
-                    "category": input.category,
-                    "severity": input.severity.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let defect = Self::create_defect_code_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_defect_code_async(&input.code).await?.ok_or(CommerceError::NotFound)
+        Ok(defect)
     }
 
     pub async fn get_defect_code_async(&self, code: &str) -> Result<Option<DefectCode>> {
@@ -1754,26 +1810,7 @@ impl PgQualityRepository {
 
     pub async fn deactivate_defect_code_async(&self, id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let res = sqlx::query(
-            "UPDATE defect_codes SET is_active = false WHERE id = $1 AND is_active = true",
-        )
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if res.rows_affected() > 0 {
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "defect_code.deactivated",
-                    aggregate_type: "defect_code",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({ "defect_code_id": id_str }),
-                },
-            )
-            .await?;
-        }
+        Self::deactivate_defect_code_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

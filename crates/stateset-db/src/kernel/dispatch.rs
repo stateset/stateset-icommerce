@@ -96,6 +96,19 @@ macro_rules! dispatch {
             "manufacturing.bom.activate" => {
                 $run!(ActivateBomRevision, execute_activate_bom, execute_activate_bom_async)
             }
+            "manufacturing.bom.update" => {
+                $run!(UpdateBomRevision, execute_update_bom, execute_update_bom_async)
+            }
+            "manufacturing.bom.component.update" => $run!(
+                UpdateBomLine,
+                execute_update_bom_component,
+                execute_update_bom_component_async
+            ),
+            "manufacturing.bom.component.remove" => $run!(
+                BomComponentTarget,
+                execute_remove_bom_component,
+                execute_remove_bom_component_async
+            ),
             "manufacturing.work_order.create" => {
                 $run!(CreateWorkOrder, execute_create_work_order, execute_create_work_order_async)
             }
@@ -118,6 +131,51 @@ macro_rules! dispatch {
                 ManufacturingOrderTarget,
                 execute_cancel_work_order,
                 execute_cancel_work_order_async
+            ),
+            "manufacturing.work_order.hold" => $run!(
+                ManufacturingOrderTarget,
+                execute_hold_work_order,
+                execute_hold_work_order_async
+            ),
+            "manufacturing.work_order.resume" => $run!(
+                ManufacturingOrderTarget,
+                execute_resume_work_order,
+                execute_resume_work_order_async
+            ),
+            "manufacturing.work_order.task.add" => $run!(
+                AddManufacturingTask,
+                execute_add_work_order_task,
+                execute_add_work_order_task_async
+            ),
+            "manufacturing.work_order.task.update" => $run!(
+                UpdateManufacturingTask,
+                execute_update_work_order_task,
+                execute_update_work_order_task_async
+            ),
+            "manufacturing.work_order.task.remove" => $run!(
+                ManufacturingTaskTarget,
+                execute_remove_work_order_task,
+                execute_remove_work_order_task_async
+            ),
+            "manufacturing.work_order.task.start" => $run!(
+                ManufacturingTaskTarget,
+                execute_start_work_order_task,
+                execute_start_work_order_task_async
+            ),
+            "manufacturing.work_order.task.complete" => $run!(
+                CompleteManufacturingTask,
+                execute_complete_work_order_task,
+                execute_complete_work_order_task_async
+            ),
+            "manufacturing.work_order.material.add" => $run!(
+                AddManufacturingMaterial,
+                execute_add_work_order_material,
+                execute_add_work_order_material_async
+            ),
+            "manufacturing.work_order.material.consume" => $run!(
+                ConsumeMaterial,
+                execute_consume_work_order_material,
+                execute_consume_work_order_material_async
             ),
             "warranties.create" => {
                 $run!(CreateWarranty, execute_create_warranty, execute_create_warranty_async)
@@ -1188,6 +1246,16 @@ macro_rules! dispatch {
                 execute_post_purgatory_order,
                 execute_post_purgatory_order_async
             ),
+            "quality.defect_code.create" => $run!(
+                CreateDefectCode,
+                execute_create_defect_code,
+                execute_create_defect_code_async
+            ),
+            "quality.defect_code.deactivate" => $run!(
+                DefectCodeTarget,
+                execute_deactivate_defect_code,
+                execute_deactivate_defect_code_async
+            ),
             "quality.hold.create" => $run!(
                 PlaceQualityHold,
                 execute_create_quality_hold,
@@ -1206,8 +1274,21 @@ macro_rules! dispatch {
             "quality.inspection.create" => {
                 $run!(CreateInspection, execute_create_inspection, execute_create_inspection_async)
             }
+            "quality.inspection.result.record" => $run!(
+                RecordInspectionResult,
+                execute_record_inspection_result,
+                execute_record_inspection_result_async
+            ),
             "quality.inspection.start" => {
                 $run!(InspectionTarget, execute_start_inspection, execute_start_inspection_async)
+            }
+            "quality.inspection.update" => $run!(
+                UpdateInspectionCommand,
+                execute_update_inspection,
+                execute_update_inspection_async
+            ),
+            "quality.ncr.cancel" => {
+                $run!(NcrTarget, execute_cancel_ncr, execute_cancel_ncr_async)
             }
             "quality.ncr.close" => {
                 $run!(CloseNonConformance, execute_close_ncr, execute_close_ncr_async)

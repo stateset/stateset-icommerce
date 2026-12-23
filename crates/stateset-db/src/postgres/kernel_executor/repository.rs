@@ -2941,6 +2941,123 @@ impl PgKernelExecutor {
         )
         .await
     }
+
+    /// Execute `quality.inspection.update` under the configured kernel policy.
+    pub async fn execute_update_inspection_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateInspectionCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Inspection>> {
+        self.repository_step(
+            command,
+            "quality.inspection.update",
+            "inspection",
+            "quality.inspection.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgQualityRepository::update_inspection_tx(
+                    tx,
+                    p.inspection_id,
+                    stateset_core::UpdateInspection {
+                        status: p.status,
+                        inspector_id: p.inspector_id.clone(),
+                        scheduled_at: p.scheduled_at,
+                        notes: p.notes.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `quality.inspection.result.record` under the configured kernel policy.
+    pub async fn execute_record_inspection_result_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::RecordInspectionResult>,
+    ) -> Result<ExecutionReceipt<stateset_core::InspectionItem>> {
+        self.repository_step(
+            command,
+            "quality.inspection.result.record",
+            "inspection_item",
+            "quality.inspection.result.record.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgQualityRepository::record_inspection_result_tx(tx, p.clone()).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `quality.ncr.cancel` under the configured kernel policy.
+    pub async fn execute_cancel_ncr_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::NcrTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::NonConformance>> {
+        self.repository_step(
+            command,
+            "quality.ncr.cancel",
+            "ncr",
+            "quality.ncr.cancel.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgQualityRepository::finish_ncr_tx(
+                    tx,
+                    p.ncr_id,
+                    stateset_core::NcrStatus::Cancelled,
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `quality.defect_code.create` under the configured kernel policy.
+    pub async fn execute_create_defect_code_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateDefectCode>,
+    ) -> Result<ExecutionReceipt<stateset_core::DefectCode>> {
+        self.repository_step(
+            command,
+            "quality.defect_code.create",
+            "defect_code",
+            "quality.defect_code.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgQualityRepository::create_defect_code_tx(tx, p.clone()).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `quality.defect_code.deactivate` under the configured kernel policy.
+    pub async fn execute_deactivate_defect_code_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::DefectCodeTarget>,
+    ) -> Result<ExecutionReceipt<serde_json::Value>> {
+        self.repository_step(
+            command,
+            "quality.defect_code.deactivate",
+            "defect_code",
+            "quality.defect_code.deactivate.v1",
+            async |tx| {
+                let p = &command.payload;
+                db::PgQualityRepository::deactivate_defect_code_tx(tx, p.defect_code_id).await?;
+                Ok((
+                    p.defect_code_id.to_string(),
+                    serde_json::json!({
+                        "deactivated": true,
+                        "defectCodeId": p.defect_code_id.to_string(),
+                    }),
+                ))
+            },
+        )
+        .await
+    }
     /// Execute `assets.create` under the configured kernel policy.
     pub async fn execute_create_fixed_asset_async(
         &self,

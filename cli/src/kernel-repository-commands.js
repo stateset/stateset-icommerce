@@ -1543,6 +1543,34 @@ export const repositoryCommands = Object.freeze({
     entity: 'hold',
     payload: (p) => fields(p, ['holdId', 'notes']),
   },
+  update_inspection: {
+    capability: 'quality.inspection.update',
+    entity: 'inspection',
+    payload: (p) => fields(p, ['inspectionId', 'status', 'inspectorId', 'scheduledAt', 'notes']),
+  },
+  record_inspection_result: {
+    capability: 'quality.inspection.result.record',
+    entity: 'item',
+    payload: (p) => ({
+      ...fields(p, ['itemId', 'quantityPassed', 'quantityFailed', 'result', 'notes']),
+      defect_codes: p.defectCodes ?? [],
+      measurements: p.measurements ? JSON.parse(p.measurements) : undefined,
+    }),
+  },
+  cancel_ncr: {
+    capability: 'quality.ncr.cancel',
+    entity: 'ncr',
+    payload: (p) => fields(p, ['ncrId']),
+  },
+  create_defect_code: {
+    capability: 'quality.defect_code.create',
+    entity: 'defectCode',
+    payload: (p) => fields(p, ['code', 'name', 'description', 'category', 'severity']),
+  },
+  deactivate_defect_code: {
+    capability: 'quality.defect_code.deactivate',
+    payload: (p) => fields(p, ['defectCodeId']),
+  },
   create_lot: {
     capability: 'lots.create',
     entity: 'lot',

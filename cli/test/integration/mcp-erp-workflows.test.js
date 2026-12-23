@@ -1600,3 +1600,244 @@ test('strict credit management lifecycle: account updates, reservations, charges
   assert.equal(withdrawnApp.status, 'withdrawn');
   assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });
+
+test('strict manufacturing lifecycle: BOM edits, work order hold/resume, tasks, and material consumption', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'manufacturing.bom.create',
+    'manufacturing.bom.update',
+    'manufacturing.bom.component.add',
+    'manufacturing.bom.component.update',
+    'manufacturing.bom.component.remove',
+    'manufacturing.bom.activate',
+    'manufacturing.work_order.create',
+    'manufacturing.work_order.start',
+    'manufacturing.work_order.hold',
+    'manufacturing.work_order.resume',
+    'manufacturing.work_order.task.add',
+    'manufacturing.work_order.task.update',
+    'manufacturing.work_order.task.remove',
+    'manufacturing.work_order.task.start',
+    'manufacturing.work_order.task.complete',
+    'manufacturing.work_order.material.add',
+    'manufacturing.work_order.material.consume',
+    'manufacturing.work_order.complete',
+  ]);
+
+  const finished = await commerce.products.create({
+    name: 'Precision Sensor',
+    variants: [{ sku: 'SENSOR-FIN-1', priceExact: '120.00' }],
+  });
+  const wh = await commerce.warehouse.createWarehouse({ code: 'MFG-1', name: 'Plant 1' });
+  const loc = await commerce.warehouse.createLocation({
+    warehouseId: wh.id,
+    code: 'FLOOR-A',
+    locationType: 'bulk',
+  });
+  await commerce.warehouse.adjustInventory({
+    locationId: loc.id,
+    sku: 'RES-10K',
+    quantity: '50',
+    reason: 'Initial manufacturing stock',
+  });
+  await commerce.warehouse.adjustInventory({
+    locationId: loc.id,
+    sku: 'CASE-ALU',
+    quantity: '20',
+    reason: 'Initial enclosure stock',
+  });
+
+  const { bom } = await call(checker, 'create_bom', {
+    name: 'Sensor Assembly Rev A',
+    productId: finished.id,
+    revision: 'A',
+  });
+
+  const { bom: renamedBom } = await call(checker, 'update_bom', {
+    bomId: bom.id,
+    name: 'Sensor Assembly Rev B',
+    description: 'Updated BOM specification',
+    revision: 'B',
+  });
+  assert.equal(renamedBom.name, 'Sensor Assembly Rev B');
+  assert.equal(renamedBom.revision, 'B');
+
+  const { component: comp1 } = await call(checker, 'add_bom_component', {
+    bomId: bom.id,
+    name: '10k Resistor',
+    sku: 'RES-10K',
+    quantity: '2',
+    unitOfMeasure: 'each',
+  });
+  const { component: comp2 } = await call(checker, 'add_bom_component', {
+    bomId: bom.id,
+    name: 'Temp Sticker',
+    sku: 'STICKER-TMP',
+    quantity: '1',
+    unitOfMeasure: 'each',
+  });
+
+  const { component: editedComp } = await call(checker, 'update_bom_component', {
+    componentId: comp1.id,
+    name: '10k Precision Resistor',
+    sku: 'RES-10K',
+    quantity: '4',
+    unitOfMeasure: 'each',
+  });
+  assert.equal(editedComp.name, '10k Precision Resistor');
+  assert.match(editedComp.quantity, /^4(?:\.0+)?$/);
+
+  const removedComp = await checker.executeTool('remove_bom_component', {
+    componentId: comp2.id,
+  });
+  assert.equal(removedComp.ok, true, JSON.stringify(removedComp));
+  assert.equal((await commerce.bom.getComponents(bom.id)).length, 1);
+
+  await call(checker, 'activate_bom', { bomId: bom.id });
+
+  const { workOrder } = await call(checker, 'create_work_order', {
+    productId: finished.id,
+    bomId: bom.id,
+    quantityToBuild: '5',
+    stock: {
+      sourceLocationId: loc.id,
+      outputLocationId: loc.id,
+      outputSku: 'SENSOR-FIN-1',
+    },
+  });
+
+  const { task: task1 } = await call(checker, 'add_work_order_task', {
+    workOrderId: workOrder.id,
+    sequence: 1,
+    taskName: 'PCB Soldering',
+    estimatedHours: '2.5',
+  });
+  const { task: task2 } = await call(checker, 'add_work_order_task', {
+    workOrderId: workOrder.id,
+    sequence: 2,
+    taskName: 'Temporary Check',
+  });
+
+  const { task: updatedTask } = await call(checker, 'update_work_order_task', {
+    taskId: task1.id,
+    taskName: 'SMT PCB Soldering',
+    estimatedHours: '3.0',
+    notes: 'Reflow oven profile B',
+  });
+  assert.equal(updatedTask.task_name, 'SMT PCB Soldering');
+
+  const removedTask = await checker.executeTool('remove_work_order_task', { taskId: task2.id });
+  assert.equal(removedTask.ok, true, JSON.stringify(removedTask));
+
+  const { material: extraMat } = await call(checker, 'add_work_order_material', {
+    workOrderId: workOrder.id,
+    componentSku: 'CASE-ALU',
+    componentName: 'Aluminum Enclosure',
+    quantity: '5',
+  });
+  assert.equal(extraMat.component_sku, 'CASE-ALU');
+
+  await call(checker, 'start_work_order', { workOrderId: workOrder.id });
+  const { workOrder: held } = await call(checker, 'hold_work_order', { workOrderId: workOrder.id });
+  assert.equal(held.status, 'on_hold');
+  const { workOrder: resumed } = await call(checker, 'resume_work_order', {
+    workOrderId: workOrder.id,
+  });
+  assert.equal(resumed.status, 'in_progress');
+
+  const { task: startedTask } = await call(checker, 'start_work_order_task', { taskId: task1.id });
+  assert.equal(startedTask.status, 'in_progress');
+  const { task: completedTask } = await call(checker, 'complete_work_order_task', {
+    taskId: task1.id,
+    actualHours: '2.75',
+  });
+  assert.equal(completedTask.status, 'completed');
+
+  const { material: consumed } = await call(checker, 'consume_work_order_material', {
+    materialId: extraMat.id,
+    quantity: '5',
+  });
+  assert.match(consumed.consumed_quantity, /^5(?:\.0+)?$/);
+
+  const { workOrder: finishedWo } = await call(checker, 'complete_work_order', {
+    workOrderId: workOrder.id,
+    quantityCompleted: '5',
+  });
+  assert.equal(finishedWo.status, 'completed');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict quality lifecycle: inspection updates, item results, NCR cancellation, and defect codes', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'quality.inspection.create',
+    'quality.inspection.update',
+    'quality.inspection.start',
+    'quality.inspection.result.record',
+    'quality.inspection.complete',
+    'quality.ncr.create',
+    'quality.ncr.cancel',
+    'quality.defect_code.create',
+    'quality.defect_code.deactivate',
+  ]);
+
+  const { defectCode } = await call(checker, 'create_defect_code', {
+    code: 'SURF-001',
+    name: 'Surface Scratch',
+    description: 'Visible scratch > 2mm on anodized finish',
+    category: 'cosmetic',
+    severity: 'minor',
+  });
+  assert.equal(defectCode.code, 'SURF-001');
+  assert.equal(defectCode.is_active, true);
+
+  const { inspection } = await call(checker, 'create_inspection', {
+    inspectionType: 'receiving',
+    referenceType: 'purchase_order',
+    referenceId: '00000000-0000-0000-0000-000000000042',
+    items: [{ sku: 'CASE-ALU', quantityToInspect: '10' }],
+  });
+
+  const { inspection: updatedInsp } = await call(checker, 'update_inspection', {
+    inspectionId: inspection.id,
+    inspectorId: 'inspector-qa-1',
+    notes: 'Priority incoming lot check',
+  });
+  assert.equal(updatedInsp.inspector_id, 'inspector-qa-1');
+
+  await call(checker, 'start_inspection', { inspectionId: inspection.id });
+  const itemId = inspection.items[0].id;
+  const { item: recordedItem } = await call(checker, 'record_inspection_result', {
+    itemId,
+    quantityPassed: '9',
+    quantityFailed: '1',
+    result: 'conditional_pass',
+    defectCodes: ['SURF-001'],
+    measurements: JSON.stringify({ toleranceMm: 0.02 }),
+    notes: '1 housing had minor cosmetic mark',
+  });
+  assert.equal(recordedItem.result, 'conditional_pass');
+  assert.match(recordedItem.quantity_passed, /^9(?:\.0+)?$/);
+  assert.match(recordedItem.quantity_failed, /^1(?:\.0+)?$/);
+
+  const { inspection: completedInsp } = await call(checker, 'complete_inspection', {
+    inspectionId: inspection.id,
+  });
+  assert.equal(completedInsp.status, 'partial_pass');
+
+  const { ncr } = await call(checker, 'create_ncr', {
+    source: 'inspection',
+    severity: 'minor',
+    sku: 'CASE-ALU',
+    quantityAffected: '1',
+    description: 'Duplicate NCR opened in error',
+  });
+  const { ncr: cancelledNcr } = await call(checker, 'cancel_ncr', { ncrId: ncr.id });
+  assert.equal(cancelledNcr.status, 'cancelled');
+
+  const deactivated = await checker.executeTool('deactivate_defect_code', {
+    defectCodeId: defectCode.id,
+  });
+  assert.equal(deactivated.ok, true, JSON.stringify(deactivated));
+  const storedCode = await commerce.quality.getDefectCode('SURF-001');
+  assert.equal(storedCode.isActive, false);
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});

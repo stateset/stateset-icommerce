@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:a0de60e6ac1706f5df4db5ef5fbba4c98fcc764f79eff5ed68557ef6925d42b5",
+  "digest": "sha256:2a6eef766c88bf52a9c45adda5dd0fc60282d05ae35acd2c9d7fcdd26eb37dcb",
   "counts": {
-    "total": 1130,
+    "total": 1147,
     "readOnly": 560,
-    "mutations": 570,
-    "governed": 568,
+    "mutations": 587,
+    "governed": 585,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -1217,6 +1217,20 @@
       "commandType": "wishlists.add_item"
     },
     {
+      "name": "add_work_order_material",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.material.add"
+    },
+    {
+      "name": "add_work_order_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.task.add"
+    },
+    {
       "name": "adjust_credit_limit",
       "permission": "admin",
       "mutation": true,
@@ -2152,6 +2166,13 @@
       "commandType": "warehouse.inbound.cancel"
     },
     {
+      "name": "cancel_ncr",
+      "permission": "delete",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "quality.ncr.cancel"
+    },
+    {
       "name": "cancel_order",
       "permission": "delete",
       "mutation": true,
@@ -2603,6 +2624,13 @@
       "commandType": "manufacturing.work_order.complete"
     },
     {
+      "name": "complete_work_order_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.task.complete"
+    },
+    {
       "name": "compliance_summary",
       "permission": "read",
       "mutation": false,
@@ -2665,6 +2693,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "inventory.reservation.confirm"
+    },
+    {
+      "name": "consume_work_order_material",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.material.consume"
     },
     {
       "name": "convert_currency",
@@ -2862,6 +2897,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "warehouse.count.create"
+    },
+    {
+      "name": "create_defect_code",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "quality.defect_code.create"
     },
     {
       "name": "create_edi_document",
@@ -3349,6 +3391,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "ar.write_off.create"
+    },
+    {
+      "name": "deactivate_defect_code",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "quality.defect_code.deactivate"
     },
     {
       "name": "deactivate_promotion",
@@ -5200,6 +5249,13 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "hold_work_order",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.hold"
+    },
+    {
       "name": "import_csv",
       "permission": "write",
       "mutation": true,
@@ -6781,6 +6837,13 @@
       "commandType": "warehouse.count.record"
     },
     {
+      "name": "record_inspection_result",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "quality.inspection.result.record"
+    },
+    {
       "name": "record_invoice_payment",
       "permission": "admin",
       "mutation": true,
@@ -6941,6 +7004,13 @@
       "commandType": "ap.bill.item.remove"
     },
     {
+      "name": "remove_bom_component",
+      "permission": "delete",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.bom.component.remove"
+    },
+    {
       "name": "remove_cart_discount",
       "permission": "delete",
       "mutation": true,
@@ -6990,6 +7060,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "shipments.item.remove"
+    },
+    {
+      "name": "remove_work_order_task",
+      "permission": "delete",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.task.remove"
     },
     {
       "name": "reopen_gl_period",
@@ -7062,6 +7139,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "subscriptions.resume"
+    },
+    {
+      "name": "resume_work_order",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.resume"
     },
     {
       "name": "revalue_gl",
@@ -7408,6 +7492,13 @@
       "commandType": "manufacturing.work_order.start"
     },
     {
+      "name": "start_work_order_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.task.start"
+    },
+    {
       "name": "submit_credit_application",
       "permission": "admin",
       "mutation": true,
@@ -7659,6 +7750,20 @@
       "commandType": "ap.bill.update"
     },
     {
+      "name": "update_bom",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.bom.update"
+    },
+    {
+      "name": "update_bom_component",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.bom.component.update"
+    },
+    {
       "name": "update_cart",
       "permission": "write",
       "mutation": true,
@@ -7752,6 +7857,13 @@
       "commandType": "host.update_gl_account",
       "execution": "host_effect",
       "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "update_inspection",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "quality.inspection.update"
     },
     {
       "name": "update_integration_field_mapping",
@@ -7917,6 +8029,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "tax.settings.update"
+    },
+    {
+      "name": "update_work_order_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "manufacturing.work_order.task.update"
     },
     {
       "name": "validate_coupon",

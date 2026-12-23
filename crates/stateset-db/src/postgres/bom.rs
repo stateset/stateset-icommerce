@@ -359,6 +359,113 @@ impl PgBomRepository {
             updated_at: now,
         })
     }
+
+    pub(super) async fn update_component_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        component_id: Uuid,
+        component: CreateBomComponent,
+    ) -> Result<BomComponent> {
+        super::bom_integrity::lock_graph(tx).await?;
+
+        let bom_id: Uuid =
+            sqlx::query_scalar("SELECT bom_id FROM manufacturing_bom_components WHERE id = $1")
+                .bind(component_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        super::bom_integrity::editable(tx, bom_id, Utc::now()).await?;
+        crate::bom_integrity::component(&component)?;
+        let now = Utc::now();
+        let uom = component.unit_of_measure.unwrap_or_else(|| "each".to_string());
+
+        sqlx::query(
+            "UPDATE manufacturing_bom_components SET component_product_id = $1, component_sku = $2, name = $3, quantity = $4, unit_of_measure = $5, position = $6, notes = $7, updated_at = $8 WHERE id = $9",
+        )
+        .bind(component.component_product_id)
+        .bind(&component.component_sku)
+        .bind(&component.name)
+        .bind(component.quantity)
+        .bind(&uom)
+        .bind(&component.position)
+        .bind(&component.notes)
+        .bind(now)
+        .bind(component_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let row = sqlx::query_as::<_, BomComponentRow>(
+            "SELECT * FROM manufacturing_bom_components WHERE id = $1",
+        )
+        .bind(component_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::bom_integrity::validate_graph(tx, bom_id, Utc::now()).await?;
+        let bom_id_str = bom_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bom_component.updated",
+                aggregate_type: "bom",
+                aggregate_id: &bom_id_str,
+                payload: serde_json::json!({
+                    "bom_id": bom_id_str,
+                    "component_id": component_id.to_string(),
+                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
+                    "component_sku": component.component_sku,
+                    "quantity": component.quantity.to_string(),
+                    "unit_of_measure": uom,
+                    "position": component.position,
+                }),
+            },
+        )
+        .await?;
+        Ok(Self::row_to_component(row))
+    }
+
+    pub(super) async fn remove_component_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        component_id: Uuid,
+    ) -> Result<Uuid> {
+        super::bom_integrity::lock_graph(tx).await?;
+
+        let bom_id: Uuid =
+            sqlx::query_scalar("SELECT bom_id FROM manufacturing_bom_components WHERE id = $1")
+                .bind(component_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        super::bom_integrity::editable(tx, bom_id, Utc::now()).await?;
+        let res = sqlx::query("DELETE FROM manufacturing_bom_components WHERE id = $1")
+            .bind(component_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        if res.rows_affected() > 0 {
+            let bom_id_str = bom_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom_component.removed",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "component_id": component_id.to_string(),
+                    }),
+                },
+            )
+            .await?;
+        }
+
+        Ok(bom_id)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -577,105 +684,15 @@ impl PgBomRepository {
         component: CreateBomComponent,
     ) -> Result<BomComponent> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::bom_integrity::lock_graph(&mut tx).await?;
-
-        let bom_id: Uuid =
-            sqlx::query_scalar("SELECT bom_id FROM manufacturing_bom_components WHERE id = $1")
-                .bind(component_id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
-        super::bom_integrity::editable(&mut tx, bom_id, Utc::now()).await?;
-        crate::bom_integrity::component(&component)?;
-        let now = Utc::now();
-        let uom = component.unit_of_measure.unwrap_or_else(|| "each".to_string());
-
-        sqlx::query(
-            "UPDATE manufacturing_bom_components SET component_product_id = $1, component_sku = $2, name = $3, quantity = $4, unit_of_measure = $5, position = $6, notes = $7, updated_at = $8 WHERE id = $9",
-        )
-        .bind(component.component_product_id)
-        .bind(&component.component_sku)
-        .bind(&component.name)
-        .bind(component.quantity)
-        .bind(&uom)
-        .bind(&component.position)
-        .bind(&component.notes)
-        .bind(now)
-        .bind(component_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        // Fetch and return the updated component
-        let row = sqlx::query_as::<_, BomComponentRow>(
-            "SELECT * FROM manufacturing_bom_components WHERE id = $1",
-        )
-        .bind(component_id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::bom_integrity::validate_graph(&mut tx, bom_id, Utc::now()).await?;
-        let bom_id_str = bom_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "bom_component.updated",
-                aggregate_type: "bom",
-                aggregate_id: &bom_id_str,
-                payload: serde_json::json!({
-                    "bom_id": bom_id_str,
-                    "component_id": component_id.to_string(),
-                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
-                    "component_sku": component.component_sku,
-                    "quantity": component.quantity.to_string(),
-                    "unit_of_measure": uom,
-                    "position": component.position,
-                }),
-            },
-        )
-        .await?;
+        let result = Self::update_component_in_tx(&mut tx, component_id, component).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(Self::row_to_component(row))
+        Ok(result)
     }
 
     /// Remove component (async)
     pub async fn remove_component_async(&self, component_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::bom_integrity::lock_graph(&mut tx).await?;
-
-        let bom_id: Uuid =
-            sqlx::query_scalar("SELECT bom_id FROM manufacturing_bom_components WHERE id = $1")
-                .bind(component_id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
-        super::bom_integrity::editable(&mut tx, bom_id, Utc::now()).await?;
-        let res = sqlx::query("DELETE FROM manufacturing_bom_components WHERE id = $1")
-            .bind(component_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        if res.rows_affected() > 0 {
-            let bom_id_str = bom_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bom_component.removed",
-                    aggregate_type: "bom",
-                    aggregate_id: &bom_id_str,
-                    payload: serde_json::json!({
-                        "bom_id": bom_id_str,
-                        "component_id": component_id.to_string(),
-                    }),
-                },
-            )
-            .await?;
-        }
-
+        Self::remove_component_in_tx(&mut tx, component_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

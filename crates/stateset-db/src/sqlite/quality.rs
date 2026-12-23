@@ -608,6 +608,226 @@ impl SqliteQualityRepository {
         Ok(hold)
     }
 
+    pub(super) fn update_inspection_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: UpdateInspection,
+    ) -> Result<Inspection> {
+        let now = Utc::now();
+
+        let mut updates = vec!["updated_at = ?"];
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.to_rfc3339())];
+
+        if let Some(status) = &input.status {
+            updates.push("status = ?");
+            params.push(Box::new(status.to_string()));
+        }
+        if let Some(inspector_id) = &input.inspector_id {
+            updates.push("inspector_id = ?");
+            params.push(Box::new(inspector_id.clone()));
+        }
+        if let Some(scheduled_at) = &input.scheduled_at {
+            updates.push("scheduled_at = ?");
+            params.push(Box::new(scheduled_at.to_rfc3339()));
+        }
+        if let Some(notes) = &input.notes {
+            updates.push("notes = ?");
+            params.push(Box::new(notes.clone()));
+        }
+
+        let id_str = id.to_string();
+        params.push(Box::new(id_str.clone()));
+
+        let sql = format!("UPDATE inspections SET {} WHERE id = ?", updates.join(", "));
+
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            params.iter().map(std::convert::AsRef::as_ref).collect();
+        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
+        if rows == 0 {
+            return Err(CommerceError::NotFound);
+        }
+        let updated = Self::load_inspection_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.updated",
+                aggregate_type: "inspection",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "inspection_id": id_str,
+                    "inspection_number": updated.inspection_number,
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
+
+    pub(super) fn record_inspection_result_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: RecordInspectionResult,
+    ) -> Result<InspectionItem> {
+        if input.quantity_passed < Decimal::ZERO || input.quantity_failed < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Inspection passed/failed quantities must not be negative".to_string(),
+            ));
+        }
+
+        let now = Utc::now();
+        let inspected_raw: String = tx
+            .query_row(
+                "SELECT quantity_inspected FROM inspection_items WHERE id = ?",
+                [input.item_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => CommerceError::NotFound,
+                other => map_db_error(other),
+            })?;
+        let quantity_inspected =
+            parse_decimal_row(&inspected_raw, "inspection_item", "quantity_inspected")
+                .map_err(map_db_error)?;
+        if input.quantity_passed + input.quantity_failed > quantity_inspected {
+            return Err(CommerceError::ValidationError(format!(
+                "Inspection result exceeds inspected quantity: {} passed + {} failed > {} inspected",
+                input.quantity_passed, input.quantity_failed, quantity_inspected
+            )));
+        }
+
+        let defect_codes_json = serde_json::to_string(&input.defect_codes).unwrap_or_default();
+        let measurements_json =
+            input.measurements.map(|m| serde_json::to_string(&m).unwrap_or_default());
+
+        tx.execute(
+            "UPDATE inspection_items SET quantity_passed = ?, quantity_failed = ?, result = ?,
+                     defect_codes = ?, measurements = ?, notes = ?
+             WHERE id = ?",
+            rusqlite::params![
+                input.quantity_passed.to_string(),
+                input.quantity_failed.to_string(),
+                input.result.to_string(),
+                &defect_codes_json,
+                &measurements_json,
+                &input.notes,
+                input.item_id.to_string(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        tx.execute(
+            "UPDATE inspections SET updated_at = ? WHERE id = (SELECT inspection_id FROM inspection_items WHERE id = ?)",
+            rusqlite::params![now.to_rfc3339(), input.item_id.to_string()],
+        )
+        .map_err(map_db_error)?;
+
+        let item = tx
+            .query_row(
+                "SELECT * FROM inspection_items WHERE id = ?",
+                [input.item_id.to_string()],
+                Self::row_to_inspection_item,
+            )
+            .map_err(map_db_error)?;
+        let inspection_id_str = item.inspection_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "inspection.result_recorded",
+                aggregate_type: "inspection",
+                aggregate_id: &inspection_id_str,
+                payload: serde_json::json!({
+                    "inspection_id": inspection_id_str,
+                    "item_id": item.id.to_string(),
+                    "sku": item.sku,
+                    "quantity_inspected": item.quantity_inspected.to_string(),
+                    "quantity_passed": item.quantity_passed.to_string(),
+                    "quantity_failed": item.quantity_failed.to_string(),
+                    "result": item.result.to_string(),
+                    "defect_codes": item.defect_codes,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(item)
+    }
+
+    pub(super) fn create_defect_code_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateDefectCode,
+    ) -> Result<DefectCode> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        tx.execute(
+            "INSERT INTO defect_codes (id, code, name, description, category, severity, is_active, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+            rusqlite::params![
+                &id_str,
+                &input.code,
+                &input.name,
+                &input.description,
+                &input.category,
+                input.severity.to_string(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "defect_code.created",
+                aggregate_type: "defect_code",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "defect_code_id": id_str,
+                    "code": input.code,
+                    "category": input.category,
+                    "severity": input.severity.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(DefectCode {
+            id,
+            code: input.code,
+            name: input.name,
+            description: input.description,
+            category: input.category,
+            severity: input.severity,
+            is_active: true,
+            created_at: now,
+        })
+    }
+
+    pub(super) fn deactivate_defect_code_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<()> {
+        let id_str = id.to_string();
+        let rows = tx
+            .execute(
+                "UPDATE defect_codes SET is_active = 0 WHERE id = ? AND is_active = 1",
+                [&id_str],
+            )
+            .map_err(map_db_error)?;
+        if rows > 0 {
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "defect_code.deactivated",
+                    aggregate_type: "defect_code",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({ "defect_code_id": id_str }),
+                },
+            )
+            .map_err(map_db_error)?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -1047,54 +1267,7 @@ impl QualityRepository for SqliteQualityRepository {
     fn update_inspection(&self, id: Uuid, input: UpdateInspection) -> Result<Inspection> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let mut updates = vec!["updated_at = ?"];
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.to_rfc3339())];
-
-        if let Some(status) = &input.status {
-            updates.push("status = ?");
-            params.push(Box::new(status.to_string()));
-        }
-        if let Some(inspector_id) = &input.inspector_id {
-            updates.push("inspector_id = ?");
-            params.push(Box::new(inspector_id.clone()));
-        }
-        if let Some(scheduled_at) = &input.scheduled_at {
-            updates.push("scheduled_at = ?");
-            params.push(Box::new(scheduled_at.to_rfc3339()));
-        }
-        if let Some(notes) = &input.notes {
-            updates.push("notes = ?");
-            params.push(Box::new(notes.clone()));
-        }
-
-        let id_str = id.to_string();
-        params.push(Box::new(id_str.clone()));
-
-        let sql = format!("UPDATE inspections SET {} WHERE id = ?", updates.join(", "));
-
-        let params_refs: Vec<&dyn rusqlite::ToSql> =
-            params.iter().map(std::convert::AsRef::as_ref).collect();
-        let rows = tx.execute(&sql, params_refs.as_slice()).map_err(map_db_error)?;
-        if rows == 0 {
-            return Err(CommerceError::NotFound);
-        }
-        let updated = Self::load_inspection_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.updated",
-                aggregate_type: "inspection",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "inspection_id": id_str,
-                    "inspection_number": updated.inspection_number,
-                    "status": updated.status.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let updated = Self::update_inspection_tx(&tx, id, input)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1215,94 +1388,9 @@ impl QualityRepository for SqliteQualityRepository {
     }
 
     fn record_inspection_result(&self, input: RecordInspectionResult) -> Result<InspectionItem> {
-        if input.quantity_passed < Decimal::ZERO || input.quantity_failed < Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Inspection passed/failed quantities must not be negative".to_string(),
-            ));
-        }
-
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        // The passed + failed counts cannot exceed the quantity inspected: you
-        // cannot pass or fail more units than the inspection item covers.
-        // Read, validate and write happen on one transaction so a concurrent
-        // edit of the item cannot slip between them.
-        let inspected_raw: String = tx
-            .query_row(
-                "SELECT quantity_inspected FROM inspection_items WHERE id = ?",
-                [input.item_id.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => CommerceError::NotFound,
-                other => map_db_error(other),
-            })?;
-        let quantity_inspected =
-            parse_decimal_row(&inspected_raw, "inspection_item", "quantity_inspected")
-                .map_err(map_db_error)?;
-        if input.quantity_passed + input.quantity_failed > quantity_inspected {
-            return Err(CommerceError::ValidationError(format!(
-                "Inspection result exceeds inspected quantity: {} passed + {} failed > {} inspected",
-                input.quantity_passed, input.quantity_failed, quantity_inspected
-            )));
-        }
-
-        let defect_codes_json = serde_json::to_string(&input.defect_codes).unwrap_or_default();
-        let measurements_json =
-            input.measurements.map(|m| serde_json::to_string(&m).unwrap_or_default());
-
-        tx.execute(
-            "UPDATE inspection_items SET quantity_passed = ?, quantity_failed = ?, result = ?,
-                     defect_codes = ?, measurements = ?, notes = ?
-             WHERE id = ?",
-            rusqlite::params![
-                input.quantity_passed.to_string(),
-                input.quantity_failed.to_string(),
-                input.result.to_string(),
-                &defect_codes_json,
-                &measurements_json,
-                &input.notes,
-                input.item_id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        // Also update the inspection's updated_at
-        tx.execute(
-            "UPDATE inspections SET updated_at = ? WHERE id = (SELECT inspection_id FROM inspection_items WHERE id = ?)",
-            rusqlite::params![now.to_rfc3339(), input.item_id.to_string()],
-        )
-        .map_err(map_db_error)?;
-
-        let item = tx
-            .query_row(
-                "SELECT * FROM inspection_items WHERE id = ?",
-                [input.item_id.to_string()],
-                Self::row_to_inspection_item,
-            )
-            .map_err(map_db_error)?;
-        let inspection_id_str = item.inspection_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "inspection.result_recorded",
-                aggregate_type: "inspection",
-                aggregate_id: &inspection_id_str,
-                payload: serde_json::json!({
-                    "inspection_id": inspection_id_str,
-                    "item_id": item.id.to_string(),
-                    "sku": item.sku,
-                    "quantity_inspected": item.quantity_inspected.to_string(),
-                    "quantity_passed": item.quantity_passed.to_string(),
-                    "quantity_failed": item.quantity_failed.to_string(),
-                    "result": item.result.to_string(),
-                    "defect_codes": item.defect_codes,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let item = Self::record_inspection_result_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
         Ok(item)
     }
@@ -1654,52 +1742,9 @@ impl QualityRepository for SqliteQualityRepository {
     fn create_defect_code(&self, input: CreateDefectCode) -> Result<DefectCode> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-
-        tx.execute(
-            "INSERT INTO defect_codes (id, code, name, description, category, severity, is_active, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-            rusqlite::params![
-                &id_str,
-                &input.code,
-                &input.name,
-                &input.description,
-                &input.category,
-                input.severity.to_string(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "defect_code.created",
-                aggregate_type: "defect_code",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "defect_code_id": id_str,
-                    "code": input.code,
-                    "category": input.category,
-                    "severity": input.severity.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let defect = Self::create_defect_code_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Ok(DefectCode {
-            id,
-            code: input.code,
-            name: input.name,
-            description: input.description,
-            category: input.category,
-            severity: input.severity,
-            is_active: true,
-            created_at: now,
-        })
+        Ok(defect)
     }
 
     fn get_defect_code(&self, code: &str) -> Result<Option<DefectCode>> {
@@ -1746,25 +1791,7 @@ impl QualityRepository for SqliteQualityRepository {
     fn deactivate_defect_code(&self, id: Uuid) -> Result<()> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id_str = id.to_string();
-        let rows = tx
-            .execute(
-                "UPDATE defect_codes SET is_active = 0 WHERE id = ? AND is_active = 1",
-                [&id_str],
-            )
-            .map_err(map_db_error)?;
-        if rows > 0 {
-            super::kernel_outbox::record_outbox_fact(
-                &tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "defect_code.deactivated",
-                    aggregate_type: "defect_code",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({ "defect_code_id": id_str }),
-                },
-            )
-            .map_err(map_db_error)?;
-        }
+        Self::deactivate_defect_code_tx(&tx, id)?;
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }

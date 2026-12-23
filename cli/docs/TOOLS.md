@@ -5,24 +5,24 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1115 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1132 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 225 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 639 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 656 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1130 | every domain |
+| all | 1147 | every domain |
 | checkout | 177 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 225 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 255 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| operations | 272 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 226 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
@@ -46,7 +46,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [promotions](#promotions) | core | 17 |
 | [subscriptions](#subscriptions) | extended | 20 |
 | [sync](#sync) | experimental | 20 |
-| [manufacturing](#manufacturing) | extended | 14 |
+| [manufacturing](#manufacturing) | extended | 26 |
 | [payments](#payments) | core | 23 |
 | [stablecoin](#stablecoin) | experimental | 4 |
 | [treasury](#treasury) | experimental | 6 |
@@ -90,7 +90,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [a2a-observability](#a2a-observability) | experimental | 15 |
 | [a2a-platform](#a2a-platform) | experimental | 16 |
 | [a2a-intelligence](#a2a-intelligence) | experimental | 17 |
-| [quality](#quality) | extended | 17 |
+| [quality](#quality) | extended | 22 |
 | [lots](#lots) | extended | 17 |
 | [search-config](#search-config) | extended | 7 |
 | [serials](#serials) | extended | 10 |
@@ -448,6 +448,18 @@ Tier: **extended**
 | `cancel_work_order` | extended | delete | Cancel a work order. |
 | `get_work_order_tasks` | extended | read | List production routing tasks assigned to a manufacturing work order. |
 | `get_work_order_materials` | extended | read | List raw material allocations and consumption lines for a manufacturing work order. |
+| `update_bom` | extended | write | Update a Bill of Materials name, description, revision, or status. |
+| `update_bom_component` | extended | write | Update an existing component line on a draft Bill of Materials. |
+| `remove_bom_component` | extended | delete | Remove a component line from a draft Bill of Materials. |
+| `hold_work_order` | extended | write | Place an in-progress manufacturing work order on hold. |
+| `resume_work_order` | extended | write | Resume a held manufacturing work order back to in_progress. |
+| `add_work_order_task` | extended | write | Add a production routing task step to a manufacturing work order. |
+| `update_work_order_task` | extended | write | Update sequence, name, status, hours, assignee, timestamps, or notes on a work order task. |
+| `remove_work_order_task` | extended | delete | Remove a routing task from a manufacturing work order. |
+| `start_work_order_task` | extended | write | Start a pending work order task. |
+| `complete_work_order_task` | extended | write | Complete a work order task with optional actual hours recorded. |
+| `add_work_order_material` | extended | write | Add a raw material requirement line to a manufacturing work order. |
+| `consume_work_order_material` | extended | write | Record exact material consumption against a reserved work order material line. |
 
 ## payments
 
@@ -1264,6 +1276,11 @@ Tier: **extended**
 | `count_active_quality_holds` | extended | read | Count active quality holds. |
 | `list_defect_codes` | extended | read | List quality defect codes with an optional category filter. |
 | `get_defect_code` | extended | read | Get details for a specific quality defect code. |
+| `update_inspection` | extended | write | Update status, inspector, schedule, or notes on a quality inspection. |
+| `record_inspection_result` | extended | write | Record pass/fail quantities, defect codes, and measurements for an inspection item. |
+| `cancel_ncr` | extended | delete | Cancel an open non-conformance report opened in error. |
+| `create_defect_code` | extended | admin | Create a reusable quality defect code definition. |
+| `deactivate_defect_code` | extended | admin | Deactivate an existing quality defect code. |
 
 ## lots
 

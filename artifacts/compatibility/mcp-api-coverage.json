@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1115,
+  "totalDomainTools": 1132,
   "totalCommerceGetters": 70,
   "mappedCommerceGetters": 70,
   "uncoveredCommerceGetters": [],
@@ -48,7 +48,7 @@
     {
       "getter": "bom",
       "module": "manufacturing",
-      "toolCount": 14
+      "toolCount": 26
     },
     {
       "getter": "carts",
@@ -238,7 +238,7 @@
     {
       "getter": "quality",
       "module": "quality",
-      "toolCount": 17
+      "toolCount": 22
     },
     {
       "getter": "receiving",
@@ -353,7 +353,7 @@
     {
       "getter": "workOrders",
       "module": "manufacturing",
-      "toolCount": 14
+      "toolCount": 26
     },
     {
       "getter": "x402",
@@ -363,11 +363,8 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 809,
-  "mappedAuditedMethods": 712,
+  "mappedAuditedMethods": 729,
   "uncoveredAuditedMethods": [
-    "Bom.removeComponent",
-    "Bom.update",
-    "Bom.updateComponent",
     "Fulfillment.addCarton",
     "Fulfillment.addCartonItem",
     "Fulfillment.assignPack",
@@ -403,11 +400,6 @@
     "PurchaseOrders.update",
     "PurchaseOrders.updateItem",
     "PurchaseOrders.updateSupplier",
-    "Quality.cancelNcr",
-    "Quality.createDefectCode",
-    "Quality.deactivateDefectCode",
-    "Quality.recordInspectionResult",
-    "Quality.updateInspection",
     "Serials.activate",
     "Serials.changeStatus",
     "Serials.confirmReservation",
@@ -440,15 +432,6 @@
     "Warranties.update",
     "Warranties.updateClaim",
     "Warranties.void",
-    "WorkOrders.addMaterial",
-    "WorkOrders.addTask",
-    "WorkOrders.completeTask",
-    "WorkOrders.consumeMaterial",
-    "WorkOrders.hold",
-    "WorkOrders.removeTask",
-    "WorkOrders.resume",
-    "WorkOrders.startTask",
-    "WorkOrders.updateTask",
     "X402.cancelIntent",
     "X402.chargeCreditTerms",
     "X402.confirmDelivery",
@@ -501,12 +484,8 @@
     {
       "className": "Bom",
       "methodCount": 12,
-      "mappedMethodCount": 9,
-      "uncoveredMethods": [
-        "removeComponent",
-        "update",
-        "updateComponent"
-      ],
+      "mappedMethodCount": 12,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -679,14 +658,8 @@
     {
       "className": "Quality",
       "methodCount": 32,
-      "mappedMethodCount": 27,
-      "uncoveredMethods": [
-        "cancelNcr",
-        "createDefectCode",
-        "deactivateDefectCode",
-        "recordInspectionResult",
-        "updateInspection"
-      ],
+      "mappedMethodCount": 32,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -792,18 +765,8 @@
     {
       "className": "WorkOrders",
       "methodCount": 23,
-      "mappedMethodCount": 14,
-      "uncoveredMethods": [
-        "addMaterial",
-        "addTask",
-        "completeTask",
-        "consumeMaterial",
-        "hold",
-        "removeTask",
-        "resume",
-        "startTask",
-        "updateTask"
-      ],
+      "mappedMethodCount": 23,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },

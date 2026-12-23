@@ -2789,6 +2789,110 @@ impl SqliteKernelExecutor {
             },
         )
     }
+
+    /// Execute `quality.inspection.update` under the configured kernel policy.
+    pub fn execute_update_inspection(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateInspectionCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Inspection>> {
+        self.repository_step(
+            command,
+            "quality.inspection.update",
+            "inspection",
+            "quality.inspection.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteQualityRepository::update_inspection_tx(
+                    tx,
+                    p.inspection_id,
+                    stateset_core::UpdateInspection {
+                        status: p.status,
+                        inspector_id: p.inspector_id.clone(),
+                        scheduled_at: p.scheduled_at,
+                        notes: p.notes.clone(),
+                    },
+                )?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `quality.inspection.result.record` under the configured kernel policy.
+    pub fn execute_record_inspection_result(
+        &self,
+        command: &CommandEnvelope<stateset_core::RecordInspectionResult>,
+    ) -> Result<ExecutionReceipt<stateset_core::InspectionItem>> {
+        self.repository_step(
+            command,
+            "quality.inspection.result.record",
+            "inspection_item",
+            "quality.inspection.result.record.v1",
+            |tx| {
+                let p = &command.payload;
+                let result =
+                    db::SqliteQualityRepository::record_inspection_result_tx(tx, p.clone())?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `quality.ncr.cancel` under the configured kernel policy.
+    pub fn execute_cancel_ncr(
+        &self,
+        command: &CommandEnvelope<stateset_core::NcrTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::NonConformance>> {
+        self.repository_step(command, "quality.ncr.cancel", "ncr", "quality.ncr.cancel.v1", |tx| {
+            let p = &command.payload;
+            let result = db::SqliteQualityRepository::finish_ncr_tx(
+                tx,
+                p.ncr_id,
+                stateset_core::NcrStatus::Cancelled,
+            )?;
+            Ok((result.id.to_string(), result))
+        })
+    }
+
+    /// Execute `quality.defect_code.create` under the configured kernel policy.
+    pub fn execute_create_defect_code(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateDefectCode>,
+    ) -> Result<ExecutionReceipt<stateset_core::DefectCode>> {
+        self.repository_step(
+            command,
+            "quality.defect_code.create",
+            "defect_code",
+            "quality.defect_code.create.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteQualityRepository::create_defect_code_tx(tx, p.clone())?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `quality.defect_code.deactivate` under the configured kernel policy.
+    pub fn execute_deactivate_defect_code(
+        &self,
+        command: &CommandEnvelope<stateset_core::DefectCodeTarget>,
+    ) -> Result<ExecutionReceipt<serde_json::Value>> {
+        self.repository_step(
+            command,
+            "quality.defect_code.deactivate",
+            "defect_code",
+            "quality.defect_code.deactivate.v1",
+            |tx| {
+                let p = &command.payload;
+                db::SqliteQualityRepository::deactivate_defect_code_tx(tx, p.defect_code_id)?;
+                Ok((
+                    p.defect_code_id.to_string(),
+                    serde_json::json!({
+                        "deactivated": true,
+                        "defectCodeId": p.defect_code_id.to_string(),
+                    }),
+                ))
+            },
+        )
+    }
     /// Execute `assets.create` under the configured kernel policy.
     pub fn execute_create_fixed_asset(
         &self,

@@ -324,6 +324,282 @@ impl SqliteWorkOrderRepository {
             .map_err(super::map_db_error)?;
         self.get_on(tx, id)?.ok_or(CommerceError::NotFound)
     }
+
+    pub(super) fn hold_in_tx(&self, tx: &rusqlite::Transaction<'_>, id: Uuid) -> Result<WorkOrder> {
+        super::work_order_stock::transition(tx, id, WorkOrderStatus::OnHold)
+            .map_err(super::map_db_error)?;
+        self.get_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn resume_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<WorkOrder> {
+        super::work_order_stock::transition(tx, id, WorkOrderStatus::InProgress)
+            .map_err(super::map_db_error)?;
+        self.get_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn add_task_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        work_order_id: Uuid,
+        task: CreateWorkOrderTask,
+    ) -> Result<WorkOrderTask> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let sequence = task.sequence.unwrap_or(1);
+
+        (|| -> rusqlite::Result<_> {
+            let id_str = id.to_string();
+            let wo_str = work_order_id.to_string();
+            tx.execute(
+                "INSERT INTO manufacturing_work_order_tasks (id, work_order_id, sequence, task_name, status, estimated_hours, assigned_to, notes, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &wo_str,
+                    sequence,
+                    &task.task_name,
+                    task.estimated_hours.map(|h| h.to_string()),
+                    task.assigned_to.map(|u| u.to_string()),
+                    &task.notes,
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "work_order_task.added",
+                    aggregate_type: "work_order",
+                    aggregate_id: &wo_str,
+                    payload: serde_json::json!({
+                        "task_id": id_str,
+                        "work_order_id": wo_str,
+                        "sequence": sequence,
+                        "status": "pending",
+                        "estimated_hours": task.estimated_hours.map(|h| h.to_string()),
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        Ok(WorkOrderTask {
+            id,
+            work_order_id,
+            sequence,
+            task_name: task.task_name,
+            status: TaskStatus::Pending,
+            estimated_hours: task.estimated_hours,
+            actual_hours: None,
+            assigned_to: task.assigned_to,
+            started_at: None,
+            completed_at: None,
+            notes: task.notes,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub(super) fn update_task_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        task_id: Uuid,
+        task: UpdateWorkOrderTask,
+    ) -> Result<WorkOrderTask> {
+        let now = Utc::now();
+        (|| -> rusqlite::Result<_> {
+            let existing = Self::get_task_on(tx, task_id)?;
+            let new_sequence = task.sequence.unwrap_or(existing.sequence);
+            let new_task_name = task.task_name.clone().unwrap_or(existing.task_name);
+            let new_status = task.status.unwrap_or(existing.status);
+            let new_estimated = task.estimated_hours.or(existing.estimated_hours);
+            let new_actual = task.actual_hours.or(existing.actual_hours);
+            let new_assigned = task.assigned_to.or(existing.assigned_to);
+            let new_started = task.started_at.or(existing.started_at);
+            let new_completed = task.completed_at.or(existing.completed_at);
+            let new_notes = task.notes.clone().or(existing.notes);
+
+            tx.execute(
+                "UPDATE manufacturing_work_order_tasks SET sequence = ?, task_name = ?, status = ?,
+                 estimated_hours = ?, actual_hours = ?, assigned_to = ?, started_at = ?,
+                 completed_at = ?, notes = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![
+                    new_sequence,
+                    &new_task_name,
+                    new_status.to_string(),
+                    new_estimated.map(|h| h.to_string()),
+                    new_actual.map(|h| h.to_string()),
+                    new_assigned.map(|u| u.to_string()),
+                    new_started.map(|dt| dt.to_rfc3339()),
+                    new_completed.map(|dt| dt.to_rfc3339()),
+                    &new_notes,
+                    now.to_rfc3339(),
+                    task_id.to_string(),
+                ],
+            )?;
+            let wo_str = existing.work_order_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "work_order_task.updated",
+                    aggregate_type: "work_order",
+                    aggregate_id: &wo_str,
+                    payload: serde_json::json!({
+                        "task_id": task_id.to_string(),
+                        "work_order_id": wo_str,
+                        "sequence": new_sequence,
+                        "status": new_status.to_string(),
+                        "estimated_hours": new_estimated.map(|h| h.to_string()),
+                        "actual_hours": new_actual.map(|h| h.to_string()),
+                    }),
+                },
+            )?;
+            Self::get_task_on(tx, task_id)
+        })()
+        .map_err(map_db_error)
+    }
+
+    pub(super) fn remove_task_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        task_id: Uuid,
+    ) -> Result<()> {
+        (|| -> rusqlite::Result<_> {
+            let task_id_str = task_id.to_string();
+            let wo_id: Option<String> = match tx.query_row(
+                "SELECT work_order_id FROM manufacturing_work_order_tasks WHERE id = ?",
+                [&task_id_str],
+                |row| row.get(0),
+            ) {
+                Ok(id) => Some(id),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(e),
+            };
+            let rows = tx.execute(
+                "DELETE FROM manufacturing_work_order_tasks WHERE id = ?",
+                [&task_id_str],
+            )?;
+            if rows > 0 {
+                let agg_id = wo_id.as_deref().unwrap_or(&task_id_str);
+                super::kernel_outbox::record_outbox_fact(
+                    tx,
+                    crate::kernel_outbox::RecordedFact {
+                        event_type: "work_order_task.removed",
+                        aggregate_type: "work_order",
+                        aggregate_id: agg_id,
+                        payload: serde_json::json!({
+                            "task_id": task_id_str,
+                            "work_order_id": wo_id,
+                        }),
+                    },
+                )?;
+            }
+            Ok(())
+        })()
+        .map_err(map_db_error)
+    }
+
+    pub(super) fn start_task_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        task_id: Uuid,
+    ) -> Result<WorkOrderTask> {
+        let now = Utc::now();
+        (|| -> rusqlite::Result<_> {
+            let rows = tx.execute(
+                "UPDATE manufacturing_work_order_tasks SET status = 'in_progress', started_at = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![now.to_rfc3339(), now.to_rfc3339(), task_id.to_string()],
+            )?;
+            if rows == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::get_task_on(tx, task_id)?;
+            let wo_str = updated.work_order_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "work_order_task.started",
+                    aggregate_type: "work_order",
+                    aggregate_id: &wo_str,
+                    payload: serde_json::json!({
+                        "task_id": task_id.to_string(),
+                        "work_order_id": wo_str,
+                        "status": "in_progress",
+                    }),
+                },
+            )?;
+            Ok(updated)
+        })()
+        .map_err(map_db_error)
+    }
+
+    pub(super) fn complete_task_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        task_id: Uuid,
+        actual_hours: Option<Decimal>,
+    ) -> Result<WorkOrderTask> {
+        let now = Utc::now();
+        (|| -> rusqlite::Result<_> {
+            let rows = tx.execute(
+                "UPDATE manufacturing_work_order_tasks SET status = 'completed', actual_hours = ?, completed_at = ?, updated_at = ? WHERE id = ?",
+                rusqlite::params![
+                    actual_hours.map(|h| h.to_string()),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                    task_id.to_string(),
+                ],
+            )?;
+            if rows == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let updated = Self::get_task_on(tx, task_id)?;
+            let wo_str = updated.work_order_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "work_order_task.completed",
+                    aggregate_type: "work_order",
+                    aggregate_id: &wo_str,
+                    payload: serde_json::json!({
+                        "task_id": task_id.to_string(),
+                        "work_order_id": wo_str,
+                        "status": "completed",
+                        "actual_hours": actual_hours.map(|h| h.to_string()),
+                    }),
+                },
+            )?;
+            Ok(updated)
+        })()
+        .map_err(map_db_error)
+    }
+
+    pub(super) fn add_material_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        work_order_id: Uuid,
+        material: AddWorkOrderMaterial,
+    ) -> Result<WorkOrderMaterial> {
+        let material_id = super::work_order_stock::add_material(tx, work_order_id, &material)
+            .map_err(super::map_db_error)?;
+        Self::get_material_on(tx, material_id)
+    }
+
+    pub(super) fn consume_material_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        material_id: Uuid,
+        quantity: Decimal,
+    ) -> Result<WorkOrderMaterial> {
+        super::work_order_stock::consume_material(tx, material_id, quantity)
+            .map_err(super::map_db_error)?;
+        Self::get_material_on(tx, material_id)
+    }
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -369,9 +645,10 @@ impl SqliteWorkOrderRepository {
         )
     }
 
-    fn get_material_internal(&self, material_id: Uuid) -> Result<WorkOrderMaterial> {
-        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
+    fn get_material_on(
+        conn: &rusqlite::Connection,
+        material_id: Uuid,
+    ) -> Result<WorkOrderMaterial> {
         conn.query_row(
             "SELECT id, work_order_id, component_id, component_sku, component_name,
                     reserved_quantity, consumed_quantity, inventory_reservation_id, created_at, updated_at
@@ -554,16 +831,14 @@ impl WorkOrderRepository for SqliteWorkOrderRepository {
 
     fn hold(&self, id: Uuid) -> Result<WorkOrder> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::transition(tx, id, WorkOrderStatus::OnHold)
-        })?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            self.hold_in_tx(tx, id).map_err(super::bins::smuggle)
+        })
     }
 
     fn resume(&self, id: Uuid) -> Result<WorkOrder> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::transition(tx, id, WorkOrderStatus::InProgress)
-        })?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+            self.resume_in_tx(tx, id).map_err(super::bins::smuggle)
+        })
     }
 
     fn cancel(&self, id: Uuid) -> Result<WorkOrder> {
@@ -573,148 +848,20 @@ impl WorkOrderRepository for SqliteWorkOrderRepository {
     }
 
     fn add_task(&self, work_order_id: Uuid, task: CreateWorkOrderTask) -> Result<WorkOrderTask> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let sequence = task.sequence.unwrap_or(1);
-
         with_immediate_transaction(&self.pool, |tx| {
-            let id_str = id.to_string();
-            let wo_str = work_order_id.to_string();
-            tx.execute(
-                "INSERT INTO manufacturing_work_order_tasks (id, work_order_id, sequence, task_name, status, estimated_hours, assigned_to, notes, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &wo_str,
-                    sequence,
-                    &task.task_name,
-                    task.estimated_hours.map(|h| h.to_string()),
-                    task.assigned_to.map(|u| u.to_string()),
-                    &task.notes,
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "work_order_task.added",
-                    aggregate_type: "work_order",
-                    aggregate_id: &wo_str,
-                    payload: serde_json::json!({
-                        "task_id": id_str,
-                        "work_order_id": wo_str,
-                        "sequence": sequence,
-                        "status": "pending",
-                        "estimated_hours": task.estimated_hours.map(|h| h.to_string()),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        Ok(WorkOrderTask {
-            id,
-            work_order_id,
-            sequence,
-            task_name: task.task_name,
-            status: TaskStatus::Pending,
-            estimated_hours: task.estimated_hours,
-            actual_hours: None,
-            assigned_to: task.assigned_to,
-            started_at: None,
-            completed_at: None,
-            notes: task.notes,
-            created_at: now,
-            updated_at: now,
+            self.add_task_in_tx(tx, work_order_id, task.clone()).map_err(super::bins::smuggle)
         })
     }
 
     fn update_task(&self, task_id: Uuid, task: UpdateWorkOrderTask) -> Result<WorkOrderTask> {
-        let now = Utc::now();
         with_immediate_transaction(&self.pool, |tx| {
-            let existing = Self::get_task_on(tx, task_id)?;
-            let new_sequence = task.sequence.unwrap_or(existing.sequence);
-            let new_task_name = task.task_name.clone().unwrap_or(existing.task_name);
-            let new_status = task.status.unwrap_or(existing.status);
-            let new_estimated = task.estimated_hours.or(existing.estimated_hours);
-            let new_actual = task.actual_hours.or(existing.actual_hours);
-            let new_assigned = task.assigned_to.or(existing.assigned_to);
-            let new_started = task.started_at.or(existing.started_at);
-            let new_completed = task.completed_at.or(existing.completed_at);
-            let new_notes = task.notes.clone().or(existing.notes);
-
-            tx.execute(
-                "UPDATE manufacturing_work_order_tasks SET sequence = ?, task_name = ?, status = ?,
-                 estimated_hours = ?, actual_hours = ?, assigned_to = ?, started_at = ?,
-                 completed_at = ?, notes = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![
-                    new_sequence,
-                    &new_task_name,
-                    new_status.to_string(),
-                    new_estimated.map(|h| h.to_string()),
-                    new_actual.map(|h| h.to_string()),
-                    new_assigned.map(|u| u.to_string()),
-                    new_started.map(|dt| dt.to_rfc3339()),
-                    new_completed.map(|dt| dt.to_rfc3339()),
-                    &new_notes,
-                    now.to_rfc3339(),
-                    task_id.to_string(),
-                ],
-            )?;
-            let wo_str = existing.work_order_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "work_order_task.updated",
-                    aggregate_type: "work_order",
-                    aggregate_id: &wo_str,
-                    payload: serde_json::json!({
-                        "task_id": task_id.to_string(),
-                        "work_order_id": wo_str,
-                        "sequence": new_sequence,
-                        "status": new_status.to_string(),
-                        "estimated_hours": new_estimated.map(|h| h.to_string()),
-                        "actual_hours": new_actual.map(|h| h.to_string()),
-                    }),
-                },
-            )?;
-            Self::get_task_on(tx, task_id)
+            self.update_task_in_tx(tx, task_id, task.clone()).map_err(super::bins::smuggle)
         })
     }
 
     fn remove_task(&self, task_id: Uuid) -> Result<()> {
         with_immediate_transaction(&self.pool, |tx| {
-            let task_id_str = task_id.to_string();
-            let wo_id: Option<String> = match tx.query_row(
-                "SELECT work_order_id FROM manufacturing_work_order_tasks WHERE id = ?",
-                [&task_id_str],
-                |row| row.get(0),
-            ) {
-                Ok(id) => Some(id),
-                Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(e),
-            };
-            let rows = tx.execute(
-                "DELETE FROM manufacturing_work_order_tasks WHERE id = ?",
-                [&task_id_str],
-            )?;
-            if rows > 0 {
-                let agg_id = wo_id.as_deref().unwrap_or(&task_id_str);
-                super::kernel_outbox::record_outbox_fact(
-                    tx,
-                    crate::kernel_outbox::RecordedFact {
-                        event_type: "work_order_task.removed",
-                        aggregate_type: "work_order",
-                        aggregate_id: agg_id,
-                        payload: serde_json::json!({
-                            "task_id": task_id_str,
-                            "work_order_id": wo_id,
-                        }),
-                    },
-                )?;
-            }
-            Ok(())
+            self.remove_task_in_tx(tx, task_id).map_err(super::bins::smuggle)
         })
     }
 
@@ -723,66 +870,14 @@ impl WorkOrderRepository for SqliteWorkOrderRepository {
     }
 
     fn start_task(&self, task_id: Uuid) -> Result<WorkOrderTask> {
-        let now = Utc::now();
         with_immediate_transaction(&self.pool, |tx| {
-            let rows = tx.execute(
-                "UPDATE manufacturing_work_order_tasks SET status = 'in_progress', started_at = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![now.to_rfc3339(), now.to_rfc3339(), task_id.to_string()],
-            )?;
-            if rows == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::get_task_on(tx, task_id)?;
-            let wo_str = updated.work_order_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "work_order_task.started",
-                    aggregate_type: "work_order",
-                    aggregate_id: &wo_str,
-                    payload: serde_json::json!({
-                        "task_id": task_id.to_string(),
-                        "work_order_id": wo_str,
-                        "status": "in_progress",
-                    }),
-                },
-            )?;
-            Ok(updated)
+            self.start_task_in_tx(tx, task_id).map_err(super::bins::smuggle)
         })
     }
 
     fn complete_task(&self, task_id: Uuid, actual_hours: Option<Decimal>) -> Result<WorkOrderTask> {
-        let now = Utc::now();
         with_immediate_transaction(&self.pool, |tx| {
-            let rows = tx.execute(
-                "UPDATE manufacturing_work_order_tasks SET status = 'completed', actual_hours = ?, completed_at = ?, updated_at = ? WHERE id = ?",
-                rusqlite::params![
-                    actual_hours.map(|h| h.to_string()),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                    task_id.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            let updated = Self::get_task_on(tx, task_id)?;
-            let wo_str = updated.work_order_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "work_order_task.completed",
-                    aggregate_type: "work_order",
-                    aggregate_id: &wo_str,
-                    payload: serde_json::json!({
-                        "task_id": task_id.to_string(),
-                        "work_order_id": wo_str,
-                        "status": "completed",
-                        "actual_hours": actual_hours.map(|h| h.to_string()),
-                    }),
-                },
-            )?;
-            Ok(updated)
+            self.complete_task_in_tx(tx, task_id, actual_hours).map_err(super::bins::smuggle)
         })
     }
 
@@ -791,17 +886,16 @@ impl WorkOrderRepository for SqliteWorkOrderRepository {
         work_order_id: Uuid,
         material: AddWorkOrderMaterial,
     ) -> Result<WorkOrderMaterial> {
-        let material_id = with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::add_material(tx, work_order_id, &material)
-        })?;
-        self.get_material_internal(material_id)
+        with_immediate_transaction(&self.pool, |tx| {
+            self.add_material_in_tx(tx, work_order_id, material.clone())
+                .map_err(super::bins::smuggle)
+        })
     }
 
     fn consume_material(&self, material_id: Uuid, quantity: Decimal) -> Result<WorkOrderMaterial> {
         with_immediate_transaction(&self.pool, |tx| {
-            super::work_order_stock::consume_material(tx, material_id, quantity)
-        })?;
-        self.get_material_internal(material_id)
+            self.consume_material_in_tx(tx, material_id, quantity).map_err(super::bins::smuggle)
+        })
     }
 
     fn get_materials(&self, work_order_id: Uuid) -> Result<Vec<WorkOrderMaterial>> {

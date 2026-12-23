@@ -169,6 +169,312 @@ impl PgWorkOrderRepository {
         super::work_order_stock::transition(tx, &inventory, id, WorkOrderStatus::Cancelled).await?;
         Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
+
+    pub(super) async fn hold_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<WorkOrder> {
+        let inventory = super::inventory::PgInventoryRepository::new(self.pool.clone());
+        super::work_order_stock::transition(tx, &inventory, id, WorkOrderStatus::OnHold).await?;
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn resume_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<WorkOrder> {
+        let inventory = super::inventory::PgInventoryRepository::new(self.pool.clone());
+        super::work_order_stock::transition(tx, &inventory, id, WorkOrderStatus::InProgress)
+            .await?;
+        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    async fn get_task_on(conn: &mut sqlx::PgConnection, task_id: Uuid) -> Result<WorkOrderTask> {
+        let row = sqlx::query_as::<_, WorkOrderTaskRow>(
+            "SELECT * FROM manufacturing_work_order_tasks WHERE id = $1",
+        )
+        .bind(task_id)
+        .fetch_one(conn)
+        .await
+        .map_err(map_db_error)?;
+        Self::row_to_task(row)
+    }
+
+    async fn get_material_on(
+        conn: &mut sqlx::PgConnection,
+        material_id: Uuid,
+    ) -> Result<WorkOrderMaterial> {
+        let row = sqlx::query_as::<_, WorkOrderMaterialRow>(
+            "SELECT * FROM manufacturing_work_order_materials WHERE id = $1",
+        )
+        .bind(material_id)
+        .fetch_one(conn)
+        .await
+        .map_err(map_db_error)?;
+        Ok(Self::row_to_material(row))
+    }
+
+    pub(super) async fn add_task_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        work_order_id: Uuid,
+        task: CreateWorkOrderTask,
+    ) -> Result<WorkOrderTask> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let sequence = task.sequence.unwrap_or(1);
+
+        sqlx::query(
+            r#"
+            INSERT INTO manufacturing_work_order_tasks (id, work_order_id, sequence, task_name, status, estimated_hours, assigned_to, notes, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9)
+            "#,
+        )
+        .bind(id)
+        .bind(work_order_id)
+        .bind(sequence)
+        .bind(&task.task_name)
+        .bind(task.estimated_hours)
+        .bind(task.assigned_to)
+        .bind(&task.notes)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let wo_str = work_order_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "work_order_task.added",
+                aggregate_type: "work_order",
+                aggregate_id: &wo_str,
+                payload: serde_json::json!({
+                    "task_id": id.to_string(),
+                    "work_order_id": wo_str,
+                    "sequence": sequence,
+                    "status": "pending",
+                    "estimated_hours": task.estimated_hours.map(|h| h.to_string()),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(WorkOrderTask {
+            id,
+            work_order_id,
+            sequence,
+            task_name: task.task_name,
+            status: TaskStatus::Pending,
+            estimated_hours: task.estimated_hours,
+            actual_hours: None,
+            assigned_to: task.assigned_to,
+            started_at: None,
+            completed_at: None,
+            notes: task.notes,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub(super) async fn update_task_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        task_id: Uuid,
+        task: UpdateWorkOrderTask,
+    ) -> Result<WorkOrderTask> {
+        let existing_row = sqlx::query_as::<_, WorkOrderTaskRow>(
+            "SELECT * FROM manufacturing_work_order_tasks WHERE id = $1 FOR UPDATE",
+        )
+        .bind(task_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_task(existing_row)?;
+        let now = Utc::now();
+
+        let new_sequence = task.sequence.unwrap_or(existing.sequence);
+        let new_task_name = task.task_name.unwrap_or(existing.task_name);
+        let new_status = task.status.unwrap_or(existing.status);
+        let new_estimated = task.estimated_hours.or(existing.estimated_hours);
+        let new_actual = task.actual_hours.or(existing.actual_hours);
+        let new_assigned = task.assigned_to.or(existing.assigned_to);
+        let new_started = task.started_at.or(existing.started_at);
+        let new_completed = task.completed_at.or(existing.completed_at);
+        let new_notes = task.notes.or(existing.notes);
+
+        sqlx::query(
+            "UPDATE manufacturing_work_order_tasks SET sequence = $1, task_name = $2, status = $3, estimated_hours = $4, actual_hours = $5, assigned_to = $6, started_at = $7, completed_at = $8, notes = $9, updated_at = $10 WHERE id = $11",
+        )
+        .bind(new_sequence)
+        .bind(&new_task_name)
+        .bind(new_status.to_string())
+        .bind(new_estimated)
+        .bind(new_actual)
+        .bind(new_assigned)
+        .bind(new_started)
+        .bind(new_completed)
+        .bind(&new_notes)
+        .bind(now)
+        .bind(task_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let wo_str = existing.work_order_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "work_order_task.updated",
+                aggregate_type: "work_order",
+                aggregate_id: &wo_str,
+                payload: serde_json::json!({
+                    "task_id": task_id.to_string(),
+                    "work_order_id": wo_str,
+                    "sequence": new_sequence,
+                    "status": new_status.to_string(),
+                    "estimated_hours": new_estimated.map(|h| h.to_string()),
+                    "actual_hours": new_actual.map(|h| h.to_string()),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_task_on(tx.as_mut(), task_id).await
+    }
+
+    pub(super) async fn remove_task_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        task_id: Uuid,
+    ) -> Result<()> {
+        let wo_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT work_order_id FROM manufacturing_work_order_tasks WHERE id = $1",
+        )
+        .bind(task_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let res = sqlx::query("DELETE FROM manufacturing_work_order_tasks WHERE id = $1")
+            .bind(task_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        if res.rows_affected() > 0 {
+            let task_id_str = task_id.to_string();
+            let wo_str = wo_id.map(|v| v.to_string());
+            let agg_id = wo_str.as_deref().unwrap_or(&task_id_str);
+            super::kernel_outbox::record_outbox_fact(
+                tx.as_mut(),
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "work_order_task.removed",
+                    aggregate_type: "work_order",
+                    aggregate_id: agg_id,
+                    payload: serde_json::json!({
+                        "task_id": task_id_str,
+                        "work_order_id": wo_str,
+                    }),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn start_task_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        task_id: Uuid,
+    ) -> Result<WorkOrderTask> {
+        let now = Utc::now();
+        let row = sqlx::query_as::<_, WorkOrderTaskRow>(
+            "UPDATE manufacturing_work_order_tasks SET status = 'in_progress', started_at = $1, updated_at = $2 WHERE id = $3 RETURNING *",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(task_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let updated = Self::row_to_task(row)?;
+
+        let wo_str = updated.work_order_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "work_order_task.started",
+                aggregate_type: "work_order",
+                aggregate_id: &wo_str,
+                payload: serde_json::json!({
+                    "task_id": task_id.to_string(),
+                    "work_order_id": wo_str,
+                    "status": "in_progress",
+                }),
+            },
+        )
+        .await?;
+
+        Ok(updated)
+    }
+
+    pub(super) async fn complete_task_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        task_id: Uuid,
+        actual_hours: Option<Decimal>,
+    ) -> Result<WorkOrderTask> {
+        let now = Utc::now();
+        let row = sqlx::query_as::<_, WorkOrderTaskRow>(
+            "UPDATE manufacturing_work_order_tasks SET status = 'completed', actual_hours = $1, completed_at = $2, updated_at = $3 WHERE id = $4 RETURNING *",
+        )
+        .bind(actual_hours)
+        .bind(now)
+        .bind(now)
+        .bind(task_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let updated = Self::row_to_task(row)?;
+
+        let wo_str = updated.work_order_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "work_order_task.completed",
+                aggregate_type: "work_order",
+                aggregate_id: &wo_str,
+                payload: serde_json::json!({
+                    "task_id": task_id.to_string(),
+                    "work_order_id": wo_str,
+                    "status": "completed",
+                    "actual_hours": actual_hours.map(|h| h.to_string()),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(updated)
+    }
+
+    pub(super) async fn add_material_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        work_order_id: Uuid,
+        material: AddWorkOrderMaterial,
+    ) -> Result<WorkOrderMaterial> {
+        let material_id =
+            super::work_order_stock::add_material(tx, work_order_id, &material).await?;
+        Self::get_material_on(tx.as_mut(), material_id).await
+    }
+
+    pub(super) async fn consume_material_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        material_id: Uuid,
+        quantity: Decimal,
+    ) -> Result<WorkOrderMaterial> {
+        super::work_order_stock::consume_material(tx, material_id, quantity).await?;
+        Self::get_material_on(tx.as_mut(), material_id).await
+    }
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -366,30 +672,6 @@ impl PgWorkOrderRepository {
         Ok(map)
     }
 
-    async fn get_task_by_id(&self, task_id: Uuid) -> Result<WorkOrderTask> {
-        let row = sqlx::query_as::<_, WorkOrderTaskRow>(
-            "SELECT * FROM manufacturing_work_order_tasks WHERE id = $1",
-        )
-        .bind(task_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        Self::row_to_task(row)
-    }
-
-    async fn get_material_by_id(&self, material_id: Uuid) -> Result<WorkOrderMaterial> {
-        let row = sqlx::query_as::<_, WorkOrderMaterialRow>(
-            "SELECT * FROM manufacturing_work_order_materials WHERE id = $1",
-        )
-        .bind(material_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        Ok(Self::row_to_material(row))
-    }
-
     /// Create work order (async)
     pub async fn create_async(&self, input: CreateWorkOrder) -> Result<WorkOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
@@ -540,21 +822,17 @@ impl PgWorkOrderRepository {
     /// Hold work order (async)
     pub async fn hold_async(&self, id: Uuid) -> Result<WorkOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let inventory = super::inventory::PgInventoryRepository::new(self.pool.clone());
-        super::work_order_stock::transition(&mut tx, &inventory, id, WorkOrderStatus::OnHold)
-            .await?;
+        let result = self.hold_in_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Resume work order (async)
     pub async fn resume_async(&self, id: Uuid) -> Result<WorkOrder> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let inventory = super::inventory::PgInventoryRepository::new(self.pool.clone());
-        super::work_order_stock::transition(&mut tx, &inventory, id, WorkOrderStatus::InProgress)
-            .await?;
+        let result = self.resume_in_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Cancel work order (async)
@@ -571,64 +849,10 @@ impl PgWorkOrderRepository {
         work_order_id: Uuid,
         task: CreateWorkOrderTask,
     ) -> Result<WorkOrderTask> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let sequence = task.sequence.unwrap_or(1);
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            r#"
-            INSERT INTO manufacturing_work_order_tasks (id, work_order_id, sequence, task_name, status, estimated_hours, assigned_to, notes, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9)
-            "#,
-        )
-        .bind(id)
-        .bind(work_order_id)
-        .bind(sequence)
-        .bind(&task.task_name)
-        .bind(task.estimated_hours)
-        .bind(task.assigned_to)
-        .bind(&task.notes)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let wo_str = work_order_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "work_order_task.added",
-                aggregate_type: "work_order",
-                aggregate_id: &wo_str,
-                payload: serde_json::json!({
-                    "task_id": id.to_string(),
-                    "work_order_id": wo_str,
-                    "sequence": sequence,
-                    "status": "pending",
-                    "estimated_hours": task.estimated_hours.map(|h| h.to_string()),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::add_task_in_tx(&mut tx, work_order_id, task).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(WorkOrderTask {
-            id,
-            work_order_id,
-            sequence,
-            task_name: task.task_name,
-            status: TaskStatus::Pending,
-            estimated_hours: task.estimated_hours,
-            actual_hours: None,
-            assigned_to: task.assigned_to,
-            started_at: None,
-            completed_at: None,
-            notes: task.notes,
-            created_at: now,
-            updated_at: now,
-        })
+        Ok(result)
     }
 
     /// Update task (async)
@@ -638,141 +862,25 @@ impl PgWorkOrderRepository {
         task: UpdateWorkOrderTask,
     ) -> Result<WorkOrderTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let existing_row = sqlx::query_as::<_, WorkOrderTaskRow>(
-            "SELECT * FROM manufacturing_work_order_tasks WHERE id = $1 FOR UPDATE",
-        )
-        .bind(task_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let existing = Self::row_to_task(existing_row)?;
-        let now = Utc::now();
-
-        let new_sequence = task.sequence.unwrap_or(existing.sequence);
-        let new_task_name = task.task_name.unwrap_or(existing.task_name);
-        let new_status = task.status.unwrap_or(existing.status);
-        let new_estimated = task.estimated_hours.or(existing.estimated_hours);
-        let new_actual = task.actual_hours.or(existing.actual_hours);
-        let new_assigned = task.assigned_to.or(existing.assigned_to);
-        let new_started = task.started_at.or(existing.started_at);
-        let new_completed = task.completed_at.or(existing.completed_at);
-        let new_notes = task.notes.or(existing.notes);
-
-        sqlx::query(
-            "UPDATE manufacturing_work_order_tasks SET sequence = $1, task_name = $2, status = $3, estimated_hours = $4, actual_hours = $5, assigned_to = $6, started_at = $7, completed_at = $8, notes = $9, updated_at = $10 WHERE id = $11",
-        )
-        .bind(new_sequence)
-        .bind(&new_task_name)
-        .bind(new_status.to_string())
-        .bind(new_estimated)
-        .bind(new_actual)
-        .bind(new_assigned)
-        .bind(new_started)
-        .bind(new_completed)
-        .bind(&new_notes)
-        .bind(now)
-        .bind(task_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let wo_str = existing.work_order_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "work_order_task.updated",
-                aggregate_type: "work_order",
-                aggregate_id: &wo_str,
-                payload: serde_json::json!({
-                    "task_id": task_id.to_string(),
-                    "work_order_id": wo_str,
-                    "sequence": new_sequence,
-                    "status": new_status.to_string(),
-                    "estimated_hours": new_estimated.map(|h| h.to_string()),
-                    "actual_hours": new_actual.map(|h| h.to_string()),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::update_task_in_tx(&mut tx, task_id, task).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_task_by_id(task_id).await
+        Ok(result)
     }
 
     /// Remove task (async)
     pub async fn remove_task_async(&self, task_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let wo_id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT work_order_id FROM manufacturing_work_order_tasks WHERE id = $1",
-        )
-        .bind(task_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let res = sqlx::query("DELETE FROM manufacturing_work_order_tasks WHERE id = $1")
-            .bind(task_id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-        if res.rows_affected() > 0 {
-            let task_id_str = task_id.to_string();
-            let wo_str = wo_id.map(|v| v.to_string());
-            let agg_id = wo_str.as_deref().unwrap_or(&task_id_str);
-            super::kernel_outbox::record_outbox_fact(
-                tx.as_mut(),
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "work_order_task.removed",
-                    aggregate_type: "work_order",
-                    aggregate_id: agg_id,
-                    payload: serde_json::json!({
-                        "task_id": task_id_str,
-                        "work_order_id": wo_str,
-                    }),
-                },
-            )
-            .await?;
-        }
+        Self::remove_task_in_tx(&mut tx, task_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
         Ok(())
     }
 
     /// Start task (async)
     pub async fn start_task_async(&self, task_id: Uuid) -> Result<WorkOrderTask> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let row = sqlx::query_as::<_, WorkOrderTaskRow>(
-            "UPDATE manufacturing_work_order_tasks SET status = 'in_progress', started_at = $1, updated_at = $2 WHERE id = $3 RETURNING *",
-        )
-        .bind(now)
-        .bind(now)
-        .bind(task_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let updated = Self::row_to_task(row)?;
-
-        let wo_str = updated.work_order_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "work_order_task.started",
-                aggregate_type: "work_order",
-                aggregate_id: &wo_str,
-                payload: serde_json::json!({
-                    "task_id": task_id.to_string(),
-                    "work_order_id": wo_str,
-                    "status": "in_progress",
-                }),
-            },
-        )
-        .await?;
+        let result = Self::start_task_in_tx(&mut tx, task_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(updated)
+        Ok(result)
     }
 
     /// Complete task (async)
@@ -781,41 +889,10 @@ impl PgWorkOrderRepository {
         task_id: Uuid,
         actual_hours: Option<Decimal>,
     ) -> Result<WorkOrderTask> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let row = sqlx::query_as::<_, WorkOrderTaskRow>(
-            "UPDATE manufacturing_work_order_tasks SET status = 'completed', actual_hours = $1, completed_at = $2, updated_at = $3 WHERE id = $4 RETURNING *",
-        )
-        .bind(actual_hours)
-        .bind(now)
-        .bind(now)
-        .bind(task_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let updated = Self::row_to_task(row)?;
-
-        let wo_str = updated.work_order_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "work_order_task.completed",
-                aggregate_type: "work_order",
-                aggregate_id: &wo_str,
-                payload: serde_json::json!({
-                    "task_id": task_id.to_string(),
-                    "work_order_id": wo_str,
-                    "status": "completed",
-                    "actual_hours": actual_hours.map(|h| h.to_string()),
-                }),
-            },
-        )
-        .await?;
+        let result = Self::complete_task_in_tx(&mut tx, task_id, actual_hours).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(updated)
+        Ok(result)
     }
 
     /// Add material (async)
@@ -825,10 +902,9 @@ impl PgWorkOrderRepository {
         material: AddWorkOrderMaterial,
     ) -> Result<WorkOrderMaterial> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let material_id =
-            super::work_order_stock::add_material(&mut tx, work_order_id, &material).await?;
+        let result = Self::add_material_in_tx(&mut tx, work_order_id, material).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_material_by_id(material_id).await
+        Ok(result)
     }
 
     /// Consume material (async)
@@ -838,9 +914,9 @@ impl PgWorkOrderRepository {
         quantity: Decimal,
     ) -> Result<WorkOrderMaterial> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::work_order_stock::consume_material(&mut tx, material_id, quantity).await?;
+        let result = Self::consume_material_in_tx(&mut tx, material_id, quantity).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_material_by_id(material_id).await
+        Ok(result)
     }
 
     /// Count work orders (async)

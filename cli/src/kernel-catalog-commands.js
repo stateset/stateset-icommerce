@@ -438,6 +438,28 @@ export function buildCatalogCommands({ fields, exactValue }) {
       entity: 'bom',
       payload: (p) => fields(p, ['bomId']),
     },
+    update_bom: {
+      capability: 'manufacturing.bom.update',
+      entity: 'bom',
+      payload: (p) => fields(p, ['bomId', 'name', 'description', 'revision', 'status']),
+    },
+    update_bom_component: {
+      capability: 'manufacturing.bom.component.update',
+      entity: 'component',
+      payload: (p) => ({
+        component_id: p.componentId,
+        component: {
+          ...fields(p, ['name']),
+          component_sku: p.sku,
+          quantity: exactValue(p.quantity, 'quantity'),
+          unit_of_measure: p.unitOfMeasure ?? 'each',
+        },
+      }),
+    },
+    remove_bom_component: {
+      capability: 'manufacturing.bom.component.remove',
+      payload: (p) => fields(p, ['componentId']),
+    },
     create_work_order: {
       capability: 'manufacturing.work_order.create',
       entity: 'workOrder',
@@ -472,6 +494,69 @@ export function buildCatalogCommands({ fields, exactValue }) {
       capability: 'manufacturing.work_order.cancel',
       entity: 'workOrder',
       payload: (p) => ({ id: p.workOrderId }),
+    },
+    hold_work_order: {
+      capability: 'manufacturing.work_order.hold',
+      entity: 'workOrder',
+      payload: (p) => ({ id: p.workOrderId }),
+    },
+    resume_work_order: {
+      capability: 'manufacturing.work_order.resume',
+      entity: 'workOrder',
+      payload: (p) => ({ id: p.workOrderId }),
+    },
+    add_work_order_task: {
+      capability: 'manufacturing.work_order.task.add',
+      entity: 'task',
+      payload: (p) => ({
+        work_order_id: p.workOrderId,
+        task: fields(p, ['sequence', 'taskName', 'estimatedHours', 'assignedTo', 'notes']),
+      }),
+    },
+    update_work_order_task: {
+      capability: 'manufacturing.work_order.task.update',
+      entity: 'task',
+      payload: (p) => ({
+        task_id: p.taskId,
+        changes: fields(p, [
+          'sequence',
+          'taskName',
+          'status',
+          'estimatedHours',
+          'actualHours',
+          'assignedTo',
+          'startedAt',
+          'completedAt',
+          'notes',
+        ]),
+      }),
+    },
+    remove_work_order_task: {
+      capability: 'manufacturing.work_order.task.remove',
+      payload: (p) => fields(p, ['taskId']),
+    },
+    start_work_order_task: {
+      capability: 'manufacturing.work_order.task.start',
+      entity: 'task',
+      payload: (p) => fields(p, ['taskId']),
+    },
+    complete_work_order_task: {
+      capability: 'manufacturing.work_order.task.complete',
+      entity: 'task',
+      payload: (p) => fields(p, ['taskId', 'actualHours']),
+    },
+    add_work_order_material: {
+      capability: 'manufacturing.work_order.material.add',
+      entity: 'material',
+      payload: (p) => ({
+        work_order_id: p.workOrderId,
+        material: fields(p, ['componentId', 'componentSku', 'componentName', 'quantity']),
+      }),
+    },
+    consume_work_order_material: {
+      capability: 'manufacturing.work_order.material.consume',
+      entity: 'material',
+      payload: (p) => fields(p, ['materialId', 'quantity']),
     },
     create_promotion: {
       capability: 'promotions.create',

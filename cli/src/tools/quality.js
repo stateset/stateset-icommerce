@@ -422,6 +422,147 @@ export const qualityTools = withPolicyDomain('quality', [
       return { success: true, defectCode };
     },
   },
+  {
+    name: 'update_inspection',
+    description: 'Update status, inspector, schedule, or notes on a quality inspection.',
+    inputSchema: {
+      inspectionId: z.string().uuid().describe('Inspection ID'),
+      status: z
+        .enum([
+          'pending',
+          'scheduled',
+          'in_progress',
+          'passed',
+          'failed',
+          'partial_pass',
+          'on_hold',
+          'cancelled',
+        ])
+        .optional()
+        .describe('Updated inspection status'),
+      inspectorId: z.string().min(1).max(200).optional().describe('Assigned inspector ID'),
+      scheduledAt: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Scheduled inspection timestamp (RFC 3339)'),
+      notes: z.string().max(4000).optional().describe('Updated inspection notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update inspection', params);
+      }
+
+      const inspection = await commerce.quality.updateInspection(params.inspectionId, {
+        status: params.status,
+        inspectorId: params.inspectorId,
+        scheduledAt: params.scheduledAt,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Inspection updated', inspection };
+    },
+  },
+  {
+    name: 'record_inspection_result',
+    description:
+      'Record pass/fail quantities, defect codes, and measurements for an inspection item.',
+    inputSchema: {
+      itemId: z.string().uuid().describe('Inspection item ID'),
+      quantityPassed: decimalString.describe('Exact decimal quantity passed'),
+      quantityFailed: decimalString.describe('Exact decimal quantity failed'),
+      result: z
+        .enum(['pending', 'pass', 'fail', 'conditional_pass'])
+        .describe('Item inspection outcome'),
+      defectCodes: z.array(z.string().min(1)).optional().describe('Defect codes found'),
+      measurements: z
+        .string()
+        .max(8000)
+        .optional()
+        .describe('Optional JSON-encoded measurements object'),
+      notes: z.string().max(4000).optional().describe('Optional item inspection notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Record inspection result', params);
+      }
+
+      const item = await commerce.quality.recordInspectionResult({
+        itemId: params.itemId,
+        quantityPassed: params.quantityPassed,
+        quantityFailed: params.quantityFailed,
+        result: params.result,
+        defectCodes: params.defectCodes,
+        measurements: params.measurements,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Inspection result recorded', item };
+    },
+  },
+  {
+    name: 'cancel_ncr',
+    description: 'Cancel an open non-conformance report opened in error.',
+    inputSchema: {
+      ncrId: z.string().uuid().describe('NCR ID'),
+    },
+    permission: 'delete',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Cancel NCR', params);
+      }
+
+      const ncr = await commerce.quality.cancelNcr(params.ncrId);
+      return { success: true, message: 'NCR cancelled', ncr };
+    },
+  },
+  {
+    name: 'create_defect_code',
+    description: 'Create a reusable quality defect code definition.',
+    inputSchema: {
+      code: z.string().min(1).max(64).describe('Unique defect code (e.g. "COSM-001")'),
+      name: z.string().min(1).max(200).describe('Human-readable defect name'),
+      description: z.string().max(2000).optional().describe('Detailed defect description'),
+      category: z.string().min(1).max(100).describe('Defect category (e.g. cosmetic, dimensional)'),
+      severity: z.enum(['critical', 'major', 'minor', 'observation']).describe('Default severity'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Create defect code', params);
+      }
+
+      const defectCode = await commerce.quality.createDefectCode({
+        code: params.code,
+        name: params.name,
+        description: params.description,
+        category: params.category,
+        severity: params.severity,
+      });
+      return { success: true, message: 'Defect code created', defectCode };
+    },
+  },
+  {
+    name: 'deactivate_defect_code',
+    description: 'Deactivate an existing quality defect code.',
+    inputSchema: {
+      defectCodeId: z.string().uuid().describe('Defect code ID'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Deactivate defect code', params);
+      }
+
+      await commerce.quality.deactivateDefectCode(params.defectCodeId);
+      return {
+        success: true,
+        message: 'Defect code deactivated',
+        deactivated: true,
+        defectCodeId: params.defectCodeId,
+      };
+    },
+  },
 ]);
 
 export default qualityTools;

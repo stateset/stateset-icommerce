@@ -15,12 +15,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1115 |
+| Domain tools | 1132 |
 | Commerce getters | 70 |
 | Mapped getters | 70 |
 | Audited classes | 32 |
 | Audited methods | 809 |
-| Mapped audited methods | 712 |
+| Mapped audited methods | 729 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
@@ -34,7 +34,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `approvals` | `audit` | 16 |
 | `backorder` | `backorders` | 20 |
 | `backorders` | `backorders` | 20 |
-| `bom` | `manufacturing` | 14 |
+| `bom` | `manufacturing` | 26 |
 | `carts` | `carts` | 30 |
 | `channels` | `channels` | 8 |
 | `companies` | `companies` | 9 |
@@ -72,7 +72,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `promotions` | `promotions` | 17 |
 | `purchaseOrders` | `suppliers` | 12 |
 | `purgatory` | `purgatory` | 6 |
-| `quality` | `quality` | 17 |
+| `quality` | `quality` | 22 |
 | `receiving` | `receiving` | 17 |
 | `returns` | `returns` | 14 |
 | `revenueRecognition` | `revenue-recognition` | 6 |
@@ -95,7 +95,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `warehouse` | `warehouse` | 20 |
 | `warranties` | `warranties` | 10 |
 | `wishlists` | `wishlists` | 6 |
-| `workOrders` | `manufacturing` | 14 |
+| `workOrders` | `manufacturing` | 26 |
 | `x402` | `x402` | 14 |
 
 ## Audited Class Coverage
@@ -106,7 +106,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `AccountsReceivable` | 27 | 27 | 0 | 0 | 0 |
 | `Analytics` | 14 | 14 | 0 | 0 | 0 |
 | `Backorders` | 21 | 21 | 0 | 0 | 0 |
-| `Bom` | 12 | 9 | 3 | 0 | 0 |
+| `Bom` | 12 | 12 | 0 | 0 | 0 |
 | `Carts` | 33 | 33 | 0 | 0 | 0 |
 | `CostAccounting` | 25 | 25 | 0 | 0 | 0 |
 | `Credit` | 29 | 29 | 0 | 0 | 0 |
@@ -123,7 +123,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Products` | 17 | 17 | 0 | 0 | 0 |
 | `Promotions` | 20 | 20 | 0 | 0 | 0 |
 | `PurchaseOrders` | 25 | 17 | 8 | 0 | 0 |
-| `Quality` | 32 | 27 | 5 | 0 | 0 |
+| `Quality` | 32 | 32 | 0 | 0 | 0 |
 | `Receiving` | 21 | 21 | 0 | 0 | 0 |
 | `Returns` | 15 | 15 | 0 | 0 | 0 |
 | `Serials` | 30 | 15 | 15 | 0 | 0 |
@@ -132,7 +132,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Tax` | 22 | 22 | 0 | 0 | 0 |
 | `Warehouse` | 39 | 28 | 11 | 0 | 0 |
 | `Warranties` | 24 | 18 | 6 | 0 | 0 |
-| `WorkOrders` | 23 | 14 | 9 | 0 | 0 |
+| `WorkOrders` | 23 | 23 | 0 | 0 | 0 |
 | `X402` | 60 | 47 | 13 | 0 | 0 |
 
 ## Uncovered Commerce Getters
@@ -145,9 +145,6 @@ None.
 
 ## Uncovered Audited Methods
 
-- `Bom.removeComponent`
-- `Bom.update`
-- `Bom.updateComponent`
 - `Fulfillment.addCarton`
 - `Fulfillment.addCartonItem`
 - `Fulfillment.assignPack`
@@ -183,11 +180,6 @@ None.
 - `PurchaseOrders.update`
 - `PurchaseOrders.updateItem`
 - `PurchaseOrders.updateSupplier`
-- `Quality.cancelNcr`
-- `Quality.createDefectCode`
-- `Quality.deactivateDefectCode`
-- `Quality.recordInspectionResult`
-- `Quality.updateInspection`
 - `Serials.activate`
 - `Serials.changeStatus`
 - `Serials.confirmReservation`
@@ -220,15 +212,6 @@ None.
 - `Warranties.update`
 - `Warranties.updateClaim`
 - `Warranties.void`
-- `WorkOrders.addMaterial`
-- `WorkOrders.addTask`
-- `WorkOrders.completeTask`
-- `WorkOrders.consumeMaterial`
-- `WorkOrders.hold`
-- `WorkOrders.removeTask`
-- `WorkOrders.resume`
-- `WorkOrders.startTask`
-- `WorkOrders.updateTask`
 - `X402.cancelIntent`
 - `X402.chargeCreditTerms`
 - `X402.confirmDelivery`

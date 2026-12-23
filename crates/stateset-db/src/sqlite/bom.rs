@@ -407,6 +407,129 @@ impl SqliteBomRepository {
             updated_at: now,
         })
     }
+
+    pub(super) fn update_component_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        component_id: Uuid,
+        component: CreateBomComponent,
+    ) -> Result<BomComponent> {
+        let bom_id: String = tx
+            .query_row(
+                "SELECT bom_id FROM manufacturing_bom_components WHERE id = ?1",
+                [component_id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(super::map_db_error)?;
+        let bom_id = parse_uuid(&bom_id, "bom_component", "bom_id")?;
+        super::bom_integrity::editable(tx, bom_id, &Utc::now().to_rfc3339())
+            .map_err(super::map_db_error)?;
+        crate::bom_integrity::component(&component)?;
+        let now = Utc::now();
+        let uom = component.unit_of_measure.unwrap_or_else(|| "each".to_string());
+
+        tx.execute(
+            "UPDATE manufacturing_bom_components SET component_product_id = ?, component_sku = ?, name = ?, quantity = ?, unit_of_measure = ?, position = ?, notes = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![
+                component.component_product_id.map(|u| u.to_string()),
+                component.component_sku,
+                component.name,
+                component.quantity.to_string(),
+                uom,
+                component.position,
+                component.notes,
+                now.to_rfc3339(),
+                component_id.to_string(),
+            ],
+        )
+        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        let row = tx
+            .query_row(
+                "SELECT bom_id, created_at FROM manufacturing_bom_components WHERE id = ?",
+                [component_id.to_string()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        super::bom_integrity::validate_graph(tx, bom_id, &Utc::now().to_rfc3339())
+            .map_err(super::map_db_error)?;
+        let bom_id_str = bom_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "bom_component.updated",
+                aggregate_type: "bom",
+                aggregate_id: &bom_id_str,
+                payload: serde_json::json!({
+                    "bom_id": bom_id_str,
+                    "component_id": component_id.to_string(),
+                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
+                    "component_sku": component.component_sku,
+                    "quantity": component.quantity.to_string(),
+                    "unit_of_measure": uom,
+                    "position": component.position,
+                }),
+            },
+        )
+        .map_err(super::map_db_error)?;
+        Ok(BomComponent {
+            id: component_id,
+            bom_id: parse_uuid(&row.0, "bom_component", "bom_id")?,
+            component_product_id: component.component_product_id,
+            component_sku: component.component_sku,
+            name: component.name,
+            quantity: component.quantity,
+            unit_of_measure: uom,
+            position: component.position,
+            notes: component.notes,
+            created_at: parse_datetime(&row.1, "bom_component", "created_at")?,
+            updated_at: now,
+        })
+    }
+
+    pub(super) fn remove_component_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        component_id: Uuid,
+    ) -> Result<Uuid> {
+        let bom_id: String = tx
+            .query_row(
+                "SELECT bom_id FROM manufacturing_bom_components WHERE id = ?1",
+                [component_id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(super::map_db_error)?;
+        let bom_id = parse_uuid(&bom_id, "bom_component", "bom_id")?;
+        super::bom_integrity::editable(tx, bom_id, &Utc::now().to_rfc3339())
+            .map_err(super::map_db_error)?;
+        let rows = tx
+            .execute(
+                "DELETE FROM manufacturing_bom_components WHERE id = ?",
+                [component_id.to_string()],
+            )
+            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+
+        if rows > 0 {
+            let bom_id_str = bom_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "bom_component.removed",
+                    aggregate_type: "bom",
+                    aggregate_id: &bom_id_str,
+                    payload: serde_json::json!({
+                        "bom_id": bom_id_str,
+                        "component_id": component_id.to_string(),
+                    }),
+                },
+            )
+            .map_err(super::map_db_error)?;
+        }
+
+        Ok(bom_id)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -728,123 +851,15 @@ impl BomRepository for SqliteBomRepository {
     ) -> Result<BomComponent> {
         let mut connection = self.conn()?;
         let tx = super::begin_immediate(&mut connection).map_err(super::map_db_error)?;
-        let conn = &tx;
-
-        let bom_id: String = conn
-            .query_row(
-                "SELECT bom_id FROM manufacturing_bom_components WHERE id = ?1",
-                [component_id.to_string()],
-                |r| r.get(0),
-            )
-            .map_err(super::map_db_error)?;
-        let bom_id = parse_uuid(&bom_id, "bom_component", "bom_id")?;
-        super::bom_integrity::editable(&tx, bom_id, &Utc::now().to_rfc3339())
-            .map_err(super::map_db_error)?;
-        crate::bom_integrity::component(&component)?;
-        let now = Utc::now();
-        let uom = component.unit_of_measure.unwrap_or_else(|| "each".to_string());
-
-        conn.execute(
-            "UPDATE manufacturing_bom_components SET component_product_id = ?, component_sku = ?, name = ?, quantity = ?, unit_of_measure = ?, position = ?, notes = ?, updated_at = ? WHERE id = ?",
-            rusqlite::params![
-                component.component_product_id.map(|u| u.to_string()),
-                component.component_sku,
-                component.name,
-                component.quantity.to_string(),
-                uom,
-                component.position,
-                component.notes,
-                now.to_rfc3339(),
-                component_id.to_string(),
-            ],
-        )
-        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        // Fetch the updated component
-        let row = conn
-            .query_row(
-                "SELECT bom_id, created_at FROM manufacturing_bom_components WHERE id = ?",
-                [component_id.to_string()],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        super::bom_integrity::validate_graph(&tx, bom_id, &Utc::now().to_rfc3339())
-            .map_err(super::map_db_error)?;
-        let bom_id_str = bom_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "bom_component.updated",
-                aggregate_type: "bom",
-                aggregate_id: &bom_id_str,
-                payload: serde_json::json!({
-                    "bom_id": bom_id_str,
-                    "component_id": component_id.to_string(),
-                    "component_product_id": component.component_product_id.map(|u| u.to_string()),
-                    "component_sku": component.component_sku,
-                    "quantity": component.quantity.to_string(),
-                    "unit_of_measure": uom,
-                    "position": component.position,
-                }),
-            },
-        )
-        .map_err(super::map_db_error)?;
+        let result = self.update_component_in_tx(&tx, component_id, component)?;
         tx.commit().map_err(super::map_db_error)?;
-        Ok(BomComponent {
-            id: component_id,
-            bom_id: parse_uuid(&row.0, "bom_component", "bom_id")?,
-            component_product_id: component.component_product_id,
-            component_sku: component.component_sku,
-            name: component.name,
-            quantity: component.quantity,
-            unit_of_measure: uom,
-            position: component.position,
-            notes: component.notes,
-            created_at: parse_datetime(&row.1, "bom_component", "created_at")?,
-            updated_at: now,
-        })
+        Ok(result)
     }
 
     fn remove_component(&self, component_id: Uuid) -> Result<()> {
         let mut connection = self.conn()?;
         let tx = super::begin_immediate(&mut connection).map_err(super::map_db_error)?;
-        let conn = &tx;
-
-        let bom_id: String = conn
-            .query_row(
-                "SELECT bom_id FROM manufacturing_bom_components WHERE id = ?1",
-                [component_id.to_string()],
-                |r| r.get(0),
-            )
-            .map_err(super::map_db_error)?;
-        let bom_id = parse_uuid(&bom_id, "bom_component", "bom_id")?;
-        super::bom_integrity::editable(&tx, bom_id, &Utc::now().to_rfc3339())
-            .map_err(super::map_db_error)?;
-        let rows = conn
-            .execute(
-                "DELETE FROM manufacturing_bom_components WHERE id = ?",
-                [component_id.to_string()],
-            )
-            .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-
-        if rows > 0 {
-            let bom_id_str = bom_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                &tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "bom_component.removed",
-                    aggregate_type: "bom",
-                    aggregate_id: &bom_id_str,
-                    payload: serde_json::json!({
-                        "bom_id": bom_id_str,
-                        "component_id": component_id.to_string(),
-                    }),
-                },
-            )
-            .map_err(super::map_db_error)?;
-        }
-
+        self.remove_component_in_tx(&tx, component_id)?;
         tx.commit().map_err(super::map_db_error)?;
         Ok(())
     }

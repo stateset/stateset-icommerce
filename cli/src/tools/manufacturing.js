@@ -6,6 +6,8 @@
  */
 
 import { z } from 'zod';
+import { nonnegativeDecimalString, positiveDecimalString } from '../utils/decimal-schema.js';
+import { applyRequired } from '../utils/apply-guard.js';
 
 /**
  * Manufacturing tool definitions
@@ -468,6 +470,283 @@ export const manufacturingTools = [
         count: materials.length,
         materials,
       };
+    },
+  },
+  {
+    name: 'update_bom',
+    description: 'Update a Bill of Materials name, description, revision, or status.',
+    inputSchema: {
+      bomId: z.string().uuid().describe('BOM ID'),
+      name: z.string().min(1).max(300).optional().describe('Updated BOM name'),
+      description: z.string().max(4000).optional().describe('Updated BOM description'),
+      revision: z.string().min(1).max(50).optional().describe('Updated revision identifier'),
+      status: z.enum(['draft', 'active', 'obsolete']).optional().describe('Updated BOM status'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update BOM', params);
+      }
+
+      const bom = await commerce.bom.update(params.bomId, {
+        name: params.name,
+        description: params.description,
+        revision: params.revision,
+        status: params.status,
+      });
+      return { success: true, message: 'BOM updated', bom };
+    },
+  },
+  {
+    name: 'update_bom_component',
+    description: 'Update an existing component line on a draft Bill of Materials.',
+    inputSchema: {
+      componentId: z.string().uuid().describe('BOM component ID'),
+      name: z.string().min(1).describe('Component name'),
+      sku: z.string().min(1).optional().describe('Component SKU'),
+      quantity: positiveDecimalString.describe('Quantity needed per unit produced'),
+      unitOfMeasure: z.string().min(1).optional().describe('Unit of measure (defaults to each)'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update BOM component', params);
+      }
+
+      const input = {
+        name: params.name,
+        quantityExact: params.quantity,
+        unitOfMeasure: params.unitOfMeasure || 'each',
+      };
+      if (params.sku) input.componentSku = params.sku;
+      const component = await commerce.bom.updateComponent(params.componentId, input);
+      return { success: true, message: 'BOM component updated', component };
+    },
+  },
+  {
+    name: 'remove_bom_component',
+    description: 'Remove a component line from a draft Bill of Materials.',
+    inputSchema: {
+      componentId: z.string().uuid().describe('BOM component ID'),
+    },
+    permission: 'delete',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Remove BOM component', params);
+      }
+
+      await commerce.bom.removeComponent(params.componentId);
+      return {
+        success: true,
+        message: 'BOM component removed',
+        removed: true,
+        componentId: params.componentId,
+      };
+    },
+  },
+  {
+    name: 'hold_work_order',
+    description: 'Place an in-progress manufacturing work order on hold.',
+    inputSchema: {
+      workOrderId: z.string().uuid().describe('Work order ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Hold work order', params);
+      }
+
+      const workOrder = await commerce.workOrders.hold(params.workOrderId);
+      return { success: true, message: 'Work order placed on hold', workOrder };
+    },
+  },
+  {
+    name: 'resume_work_order',
+    description: 'Resume a held manufacturing work order back to in_progress.',
+    inputSchema: {
+      workOrderId: z.string().uuid().describe('Work order ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Resume work order', params);
+      }
+
+      const workOrder = await commerce.workOrders.resume(params.workOrderId);
+      return { success: true, message: 'Work order resumed', workOrder };
+    },
+  },
+  {
+    name: 'add_work_order_task',
+    description: 'Add a production routing task step to a manufacturing work order.',
+    inputSchema: {
+      workOrderId: z.string().uuid().describe('Work order ID'),
+      taskName: z.string().min(1).max(300).describe('Task name or step description'),
+      sequence: z.number().int().positive().optional().describe('Execution sequence number'),
+      estimatedHours: nonnegativeDecimalString.optional().describe('Estimated labor hours'),
+      assignedTo: z.string().uuid().optional().describe('Optional operator UUID'),
+      notes: z.string().max(2000).optional().describe('Optional task notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Add work order task', params);
+      }
+
+      const task = await commerce.workOrders.addTask(params.workOrderId, {
+        sequence: params.sequence,
+        taskName: params.taskName,
+        estimatedHours: params.estimatedHours,
+        assignedTo: params.assignedTo,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Work order task added', task };
+    },
+  },
+  {
+    name: 'update_work_order_task',
+    description:
+      'Update sequence, name, status, hours, assignee, timestamps, or notes on a work order task.',
+    inputSchema: {
+      taskId: z.string().uuid().describe('Work order task ID'),
+      sequence: z.number().int().positive().optional().describe('Updated sequence number'),
+      taskName: z.string().min(1).max(300).optional().describe('Updated task name'),
+      status: z
+        .enum(['pending', 'in_progress', 'completed', 'skipped', 'cancelled'])
+        .optional()
+        .describe('Updated task status'),
+      estimatedHours: nonnegativeDecimalString.optional().describe('Updated estimated hours'),
+      actualHours: nonnegativeDecimalString.optional().describe('Updated actual hours'),
+      assignedTo: z.string().uuid().optional().describe('Updated assignee UUID'),
+      startedAt: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Start timestamp (RFC 3339)'),
+      completedAt: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Completion timestamp (RFC 3339)'),
+      notes: z.string().max(2000).optional().describe('Updated task notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update work order task', params);
+      }
+
+      const task = await commerce.workOrders.updateTask(params.taskId, {
+        sequence: params.sequence,
+        taskName: params.taskName,
+        status: params.status,
+        estimatedHours: params.estimatedHours,
+        actualHours: params.actualHours,
+        assignedTo: params.assignedTo,
+        startedAt: params.startedAt,
+        completedAt: params.completedAt,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Work order task updated', task };
+    },
+  },
+  {
+    name: 'remove_work_order_task',
+    description: 'Remove a routing task from a manufacturing work order.',
+    inputSchema: {
+      taskId: z.string().uuid().describe('Work order task ID'),
+    },
+    permission: 'delete',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Remove work order task', params);
+      }
+
+      await commerce.workOrders.removeTask(params.taskId);
+      return {
+        success: true,
+        message: 'Work order task removed',
+        removed: true,
+        taskId: params.taskId,
+      };
+    },
+  },
+  {
+    name: 'start_work_order_task',
+    description: 'Start a pending work order task.',
+    inputSchema: {
+      taskId: z.string().uuid().describe('Work order task ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Start work order task', params);
+      }
+
+      const task = await commerce.workOrders.startTask(params.taskId);
+      return { success: true, message: 'Work order task started', task };
+    },
+  },
+  {
+    name: 'complete_work_order_task',
+    description: 'Complete a work order task with optional actual hours recorded.',
+    inputSchema: {
+      taskId: z.string().uuid().describe('Work order task ID'),
+      actualHours: nonnegativeDecimalString.optional().describe('Actual labor hours spent'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Complete work order task', params);
+      }
+
+      const task = await commerce.workOrders.completeTask(params.taskId, params.actualHours);
+      return { success: true, message: 'Work order task completed', task };
+    },
+  },
+  {
+    name: 'add_work_order_material',
+    description: 'Add a raw material requirement line to a manufacturing work order.',
+    inputSchema: {
+      workOrderId: z.string().uuid().describe('Work order ID'),
+      componentId: z.string().uuid().optional().describe('Optional BOM component UUID'),
+      componentSku: z.string().min(1).describe('Component SKU'),
+      componentName: z.string().min(1).describe('Component name'),
+      quantity: positiveDecimalString.describe('Required material quantity'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Add work order material', params);
+      }
+
+      const material = await commerce.workOrders.addMaterial(params.workOrderId, {
+        componentId: params.componentId,
+        componentSku: params.componentSku,
+        componentName: params.componentName,
+        quantity: params.quantity,
+      });
+      return { success: true, message: 'Work order material added', material };
+    },
+  },
+  {
+    name: 'consume_work_order_material',
+    description: 'Record exact material consumption against a reserved work order material line.',
+    inputSchema: {
+      materialId: z.string().uuid().describe('Work order material line ID'),
+      quantity: positiveDecimalString.describe('Exact decimal quantity consumed'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Consume work order material', params);
+      }
+
+      const material = await commerce.workOrders.consumeMaterial(
+        params.materialId,
+        params.quantity,
+      );
+      return { success: true, message: 'Work order material consumed', material };
     },
   },
 ];

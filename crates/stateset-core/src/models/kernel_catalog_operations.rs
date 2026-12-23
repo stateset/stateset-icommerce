@@ -252,6 +252,29 @@ pub struct AddBomLine {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateBomRevision {
+    pub bom_id: Uuid,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub revision: Option<String>,
+    pub status: Option<super::BomStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateBomLine {
+    pub component_id: Uuid,
+    pub component: super::CreateBomComponent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BomComponentTarget {
+    pub component_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ActivateBomRevision {
     pub bom_id: Uuid,
 }
@@ -274,6 +297,40 @@ pub struct ManufacturingOrderTarget {
 pub struct CompleteManufacturingOrder {
     pub id: Uuid,
     pub quantity: rust_decimal::Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddManufacturingTask {
+    pub work_order_id: Uuid,
+    pub task: super::CreateWorkOrderTask,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateManufacturingTask {
+    pub task_id: Uuid,
+    pub changes: super::UpdateWorkOrderTask,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManufacturingTaskTarget {
+    pub task_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteManufacturingTask {
+    pub task_id: Uuid,
+    pub actual_hours: Option<rust_decimal::Decimal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddManufacturingMaterial {
+    pub work_order_id: Uuid,
+    pub material: super::AddWorkOrderMaterial,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

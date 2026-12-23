@@ -3646,11 +3646,66 @@
       ]
     },
     {
+      "name": "manufacturing.bom.component.remove",
+      "risk": "high",
+      "capability": "manufacturing.bom.component.remove",
+      "sqliteExecutor": "execute_remove_bom_component",
+      "postgresExecutor": "execute_remove_bom_component_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "manufacturing.bom.component.update",
+      "risk": "high",
+      "capability": "manufacturing.bom.component.update",
+      "sqliteExecutor": "execute_update_bom_component",
+      "postgresExecutor": "execute_update_bom_component_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
       "name": "manufacturing.bom.create",
       "risk": "high",
       "capability": "manufacturing.bom.create",
       "sqliteExecutor": "execute_create_bom",
       "postgresExecutor": "execute_create_bom_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "manufacturing.bom.update",
+      "risk": "high",
+      "capability": "manufacturing.bom.update",
+      "sqliteExecutor": "execute_update_bom",
+      "postgresExecutor": "execute_update_bom_async",
       "guarantees": [
         "preview",
         "policy",
@@ -3720,6 +3775,80 @@
       ]
     },
     {
+      "name": "manufacturing.work_order.hold",
+      "risk": "high",
+      "capability": "manufacturing.work_order.hold",
+      "sqliteExecutor": "execute_hold_work_order",
+      "postgresExecutor": "execute_hold_work_order_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "manufacturing.work_order.material.add",
+      "risk": "high",
+      "capability": "manufacturing.work_order.material.add",
+      "sqliteExecutor": "execute_add_work_order_material",
+      "postgresExecutor": "execute_add_work_order_material_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "manufacturing.work_order.material.consume",
+      "risk": "high",
+      "capability": "manufacturing.work_order.material.consume",
+      "sqliteExecutor": "execute_consume_work_order_material",
+      "postgresExecutor": "execute_consume_work_order_material_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "manufacturing.work_order.resume",
+      "risk": "high",
+      "capability": "manufacturing.work_order.resume",
+      "sqliteExecutor": "execute_resume_work_order",
+      "postgresExecutor": "execute_resume_work_order_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "manufacturing.work_order.route",
       "risk": "high",
       "capability": "manufacturing.work_order.route",
@@ -3743,6 +3872,96 @@
       "capability": "manufacturing.work_order.start",
       "sqliteExecutor": "execute_start_work_order",
       "postgresExecutor": "execute_start_work_order_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "manufacturing.work_order.task.add",
+      "risk": "high",
+      "capability": "manufacturing.work_order.task.add",
+      "sqliteExecutor": "execute_add_work_order_task",
+      "postgresExecutor": "execute_add_work_order_task_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "manufacturing.work_order.task.complete",
+      "risk": "high",
+      "capability": "manufacturing.work_order.task.complete",
+      "sqliteExecutor": "execute_complete_work_order_task",
+      "postgresExecutor": "execute_complete_work_order_task_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "manufacturing.work_order.task.remove",
+      "risk": "high",
+      "capability": "manufacturing.work_order.task.remove",
+      "sqliteExecutor": "execute_remove_work_order_task",
+      "postgresExecutor": "execute_remove_work_order_task_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "manufacturing.work_order.task.start",
+      "risk": "high",
+      "capability": "manufacturing.work_order.task.start",
+      "sqliteExecutor": "execute_start_work_order_task",
+      "postgresExecutor": "execute_start_work_order_task_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "manufacturing.work_order.task.update",
+      "risk": "high",
+      "capability": "manufacturing.work_order.task.update",
+      "sqliteExecutor": "execute_update_work_order_task",
+      "postgresExecutor": "execute_update_work_order_task_async",
       "guarantees": [
         "preview",
         "policy",
@@ -5022,6 +5241,42 @@
       ]
     },
     {
+      "name": "quality.defect_code.create",
+      "risk": "high",
+      "capability": "quality.defect_code.create",
+      "sqliteExecutor": "execute_create_defect_code",
+      "postgresExecutor": "execute_create_defect_code_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "quality.defect_code.deactivate",
+      "risk": "high",
+      "capability": "quality.defect_code.deactivate",
+      "sqliteExecutor": "execute_deactivate_defect_code",
+      "postgresExecutor": "execute_deactivate_defect_code_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "quality.hold.create",
       "risk": "high",
       "capability": "quality.hold.create",
@@ -5098,6 +5353,25 @@
       ]
     },
     {
+      "name": "quality.inspection.result.record",
+      "risk": "high",
+      "capability": "quality.inspection.result.record",
+      "sqliteExecutor": "execute_record_inspection_result",
+      "postgresExecutor": "execute_record_inspection_result_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_quantity"
+      ]
+    },
+    {
       "name": "quality.inspection.start",
       "risk": "high",
       "capability": "quality.inspection.start",
@@ -5114,6 +5388,42 @@
         "audit_chain",
         "external_checkpoint",
         "exact_quantity"
+      ]
+    },
+    {
+      "name": "quality.inspection.update",
+      "risk": "high",
+      "capability": "quality.inspection.update",
+      "sqliteExecutor": "execute_update_inspection",
+      "postgresExecutor": "execute_update_inspection_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "quality.ncr.cancel",
+      "risk": "high",
+      "capability": "quality.ncr.cancel",
+      "sqliteExecutor": "execute_cancel_ncr",
+      "postgresExecutor": "execute_cancel_ncr_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
       ]
     },
     {

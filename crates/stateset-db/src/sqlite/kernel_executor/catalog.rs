@@ -1350,6 +1350,85 @@ impl SqliteKernelExecutor {
         )
     }
 
+    /// Apply `manufacturing.bom.update` with the caller's kernel policy and receipt transaction.
+    pub fn execute_update_bom(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateBomRevision>,
+    ) -> Result<ExecutionReceipt<stateset_core::BillOfMaterials>> {
+        self.repository_step(
+            command,
+            "manufacturing.bom.update",
+            "bom",
+            "manufacturing.bom.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteBomRepository::new(self.pool.clone())
+                    .update_batch_atomic_in_tx(
+                        tx,
+                        vec![(
+                            p.bom_id,
+                            stateset_core::UpdateBom {
+                                name: p.name.clone(),
+                                description: p.description.clone(),
+                                revision: p.revision.clone(),
+                                status: p.status,
+                                updated_by: None,
+                            },
+                        )],
+                    )?
+                    .into_iter()
+                    .next()
+                    .ok_or(CommerceError::NotFound)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.bom.component.update` with the caller's kernel policy and receipt transaction.
+    pub fn execute_update_bom_component(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateBomLine>,
+    ) -> Result<ExecutionReceipt<stateset_core::BomComponent>> {
+        self.repository_step(
+            command,
+            "manufacturing.bom.component.update",
+            "bom_component",
+            "manufacturing.bom.component.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteBomRepository::new(self.pool.clone())
+                    .update_component_in_tx(tx, p.component_id, p.component.clone())?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.bom.component.remove` with the caller's kernel policy and receipt transaction.
+    pub fn execute_remove_bom_component(
+        &self,
+        command: &CommandEnvelope<stateset_core::BomComponentTarget>,
+    ) -> Result<ExecutionReceipt<serde_json::Value>> {
+        self.repository_step(
+            command,
+            "manufacturing.bom.component.remove",
+            "bom_component",
+            "manufacturing.bom.component.remove.v1",
+            |tx| {
+                let p = &command.payload;
+                let bom_id = db::SqliteBomRepository::new(self.pool.clone())
+                    .remove_component_in_tx(tx, p.component_id)?;
+                Ok((
+                    p.component_id.to_string(),
+                    serde_json::json!({
+                        "removed": true,
+                        "componentId": p.component_id.to_string(),
+                        "bomId": bom_id.to_string(),
+                    }),
+                ))
+            },
+        )
+    }
+
     /// Apply `manufacturing.work_order.create` with the caller's kernel policy and receipt transaction.
     pub fn execute_create_work_order(
         &self,
@@ -1451,6 +1530,200 @@ impl SqliteKernelExecutor {
                 let p = &command.payload;
                 let result =
                     db::SqliteWorkOrderRepository::new(self.pool.clone()).cancel_in_tx(tx, p.id)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.hold` with the caller's kernel policy and receipt transaction.
+    pub fn execute_hold_work_order(
+        &self,
+        command: &CommandEnvelope<stateset_core::ManufacturingOrderTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::WorkOrder>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.hold",
+            "work_order",
+            "manufacturing.work_order.hold.v1",
+            |tx| {
+                let p = &command.payload;
+                let result =
+                    db::SqliteWorkOrderRepository::new(self.pool.clone()).hold_in_tx(tx, p.id)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.resume` with the caller's kernel policy and receipt transaction.
+    pub fn execute_resume_work_order(
+        &self,
+        command: &CommandEnvelope<stateset_core::ManufacturingOrderTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::WorkOrder>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.resume",
+            "work_order",
+            "manufacturing.work_order.resume.v1",
+            |tx| {
+                let p = &command.payload;
+                let result =
+                    db::SqliteWorkOrderRepository::new(self.pool.clone()).resume_in_tx(tx, p.id)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.task.add` with the caller's kernel policy and receipt transaction.
+    pub fn execute_add_work_order_task(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddManufacturingTask>,
+    ) -> Result<ExecutionReceipt<stateset_core::WorkOrderTask>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.task.add",
+            "work_order_task",
+            "manufacturing.work_order.task.add.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteWorkOrderRepository::new(self.pool.clone()).add_task_in_tx(
+                    tx,
+                    p.work_order_id,
+                    p.task.clone(),
+                )?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.task.update` with the caller's kernel policy and receipt transaction.
+    pub fn execute_update_work_order_task(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateManufacturingTask>,
+    ) -> Result<ExecutionReceipt<stateset_core::WorkOrderTask>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.task.update",
+            "work_order_task",
+            "manufacturing.work_order.task.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteWorkOrderRepository::new(self.pool.clone())
+                    .update_task_in_tx(tx, p.task_id, p.changes.clone())?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.task.remove` with the caller's kernel policy and receipt transaction.
+    pub fn execute_remove_work_order_task(
+        &self,
+        command: &CommandEnvelope<stateset_core::ManufacturingTaskTarget>,
+    ) -> Result<ExecutionReceipt<serde_json::Value>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.task.remove",
+            "work_order_task",
+            "manufacturing.work_order.task.remove.v1",
+            |tx| {
+                let p = &command.payload;
+                db::SqliteWorkOrderRepository::new(self.pool.clone())
+                    .remove_task_in_tx(tx, p.task_id)?;
+                Ok((
+                    p.task_id.to_string(),
+                    serde_json::json!({ "removed": true, "taskId": p.task_id.to_string() }),
+                ))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.task.start` with the caller's kernel policy and receipt transaction.
+    pub fn execute_start_work_order_task(
+        &self,
+        command: &CommandEnvelope<stateset_core::ManufacturingTaskTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::WorkOrderTask>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.task.start",
+            "work_order_task",
+            "manufacturing.work_order.task.start.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteWorkOrderRepository::new(self.pool.clone())
+                    .start_task_in_tx(tx, p.task_id)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.task.complete` with the caller's kernel policy and receipt transaction.
+    pub fn execute_complete_work_order_task(
+        &self,
+        command: &CommandEnvelope<stateset_core::CompleteManufacturingTask>,
+    ) -> Result<ExecutionReceipt<stateset_core::WorkOrderTask>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.task.complete",
+            "work_order_task",
+            "manufacturing.work_order.task.complete.v1",
+            |tx| {
+                let p = &command.payload;
+                if let Some(hours) = p.actual_hours
+                    && hours < Decimal::ZERO
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Actual hours must be non-negative".into(),
+                    ));
+                }
+                let result = db::SqliteWorkOrderRepository::new(self.pool.clone())
+                    .complete_task_in_tx(tx, p.task_id, p.actual_hours)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.material.add` with the caller's kernel policy and receipt transaction.
+    pub fn execute_add_work_order_material(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddManufacturingMaterial>,
+    ) -> Result<ExecutionReceipt<stateset_core::WorkOrderMaterial>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.material.add",
+            "work_order_material",
+            "manufacturing.work_order.material.add.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.material.quantity <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Work order material quantity must be positive".into(),
+                    ));
+                }
+                let result = db::SqliteWorkOrderRepository::new(self.pool.clone())
+                    .add_material_in_tx(tx, p.work_order_id, p.material.clone())?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `manufacturing.work_order.material.consume` with the caller's kernel policy and receipt transaction.
+    pub fn execute_consume_work_order_material(
+        &self,
+        command: &CommandEnvelope<stateset_core::ConsumeMaterial>,
+    ) -> Result<ExecutionReceipt<stateset_core::WorkOrderMaterial>> {
+        self.repository_step(
+            command,
+            "manufacturing.work_order.material.consume",
+            "work_order_material",
+            "manufacturing.work_order.material.consume.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.quantity <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Consumed material quantity must be positive".into(),
+                    ));
+                }
+                let result = db::SqliteWorkOrderRepository::new(self.pool.clone())
+                    .consume_material_in_tx(tx, p.material_id, p.quantity)?;
                 Ok((result.id.to_string(), result))
             },
         )

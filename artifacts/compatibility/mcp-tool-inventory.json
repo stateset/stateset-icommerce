@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1148,
+  "totalTools": 1165,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1130
+      "count": 1147
     },
     {
       "name": "stateset-scaffold",
@@ -207,7 +207,7 @@
     },
     {
       "name": "manufacturing",
-      "count": 14
+      "count": 26
     },
     {
       "name": "orders",
@@ -263,7 +263,7 @@
     },
     {
       "name": "quality",
-      "count": 17
+      "count": 22
     },
     {
       "name": "receiving",
@@ -389,11 +389,11 @@
   "permissions": [
     {
       "name": "admin",
-      "count": 126
+      "count": 128
     },
     {
       "name": "delete",
-      "count": 21
+      "count": 24
     },
     {
       "name": "read",
@@ -401,14 +401,14 @@
     },
     {
       "name": "write",
-      "count": 432
+      "count": 444
     }
   ],
   "permissionCounts": {
-    "admin": 126,
-    "delete": 21,
+    "admin": 128,
+    "delete": 24,
     "read": 569,
-    "write": 432
+    "write": 444
   },
   "tools": [
     {
@@ -1816,6 +1816,24 @@
       "permission": "write"
     },
     {
+      "name": "add_work_order_material",
+      "description": "Add a raw material requirement line to a manufacturing work order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_work_order_material",
+      "policyDomain": "manufacturing",
+      "permission": "write"
+    },
+    {
+      "name": "add_work_order_task",
+      "description": "Add a production routing task step to a manufacturing work order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_work_order_task",
+      "policyDomain": "manufacturing",
+      "permission": "write"
+    },
+    {
       "name": "adjust_credit_limit",
       "description": "Adjust a customer credit limit.",
       "serverName": "stateset-commerce",
@@ -2923,6 +2941,15 @@
       "permission": "write"
     },
     {
+      "name": "cancel_ncr",
+      "description": "Cancel an open non-conformance report opened in error.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__cancel_ncr",
+      "policyDomain": "quality",
+      "permission": "delete"
+    },
+    {
       "name": "cancel_order",
       "description": "Cancel an order. Only pending or confirmed orders can be cancelled.",
       "serverName": "stateset-commerce",
@@ -3490,6 +3517,15 @@
       "permission": "write"
     },
     {
+      "name": "complete_work_order_task",
+      "description": "Complete a work order task with optional actual hours recorded.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__complete_work_order_task",
+      "policyDomain": "manufacturing",
+      "permission": "write"
+    },
+    {
       "name": "compliance_summary",
       "description": "Generate a compliance dashboard summary with transaction volume, dispute rates, policy violations, and top agents for a given period.",
       "serverName": "stateset-commerce",
@@ -3559,6 +3595,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__confirm_reservation",
       "policyDomain": "inventory",
+      "permission": "write"
+    },
+    {
+      "name": "consume_work_order_material",
+      "description": "Record exact material consumption against a reserved work order material line.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__consume_work_order_material",
+      "policyDomain": "manufacturing",
       "permission": "write"
     },
     {
@@ -3812,6 +3857,15 @@
       "qualifiedName": "mcp__stateset-commerce__create_cycle_count",
       "policyDomain": "cycle_counts",
       "permission": "write"
+    },
+    {
+      "name": "create_defect_code",
+      "description": "Create a reusable quality defect code definition.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_defect_code",
+      "policyDomain": "quality",
+      "permission": "admin"
     },
     {
       "name": "create_edi_document",
@@ -4423,6 +4477,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__create_write_off",
       "policyDomain": "accounts_receivable",
+      "permission": "admin"
+    },
+    {
+      "name": "deactivate_defect_code",
+      "description": "Deactivate an existing quality defect code.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__deactivate_defect_code",
+      "policyDomain": "quality",
       "permission": "admin"
     },
     {
@@ -6775,6 +6838,15 @@
       "permission": "write"
     },
     {
+      "name": "hold_work_order",
+      "description": "Place an in-progress manufacturing work order on hold.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__hold_work_order",
+      "policyDomain": "manufacturing",
+      "permission": "write"
+    },
+    {
       "name": "import_csv",
       "description": "Import data from a CSV file. Auto-detects Shopify format or uses generic column mapping.",
       "serverName": "stateset-commerce",
@@ -8764,6 +8836,15 @@
       "permission": "write"
     },
     {
+      "name": "record_inspection_result",
+      "description": "Record pass/fail quantities, defect codes, and measurements for an inspection item.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__record_inspection_result",
+      "policyDomain": "quality",
+      "permission": "write"
+    },
+    {
       "name": "record_invoice_payment",
       "description": "Record payment on an invoice.",
       "serverName": "stateset-commerce",
@@ -8962,6 +9043,15 @@
       "permission": "write"
     },
     {
+      "name": "remove_bom_component",
+      "description": "Remove a component line from a draft Bill of Materials.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__remove_bom_component",
+      "policyDomain": "manufacturing",
+      "permission": "delete"
+    },
+    {
       "name": "remove_cart_discount",
       "description": "Remove the coupon or discount from a cart.",
       "serverName": "stateset-commerce",
@@ -9023,6 +9113,15 @@
       "qualifiedName": "mcp__stateset-commerce__remove_shipment_item",
       "policyDomain": "shipments",
       "permission": "write"
+    },
+    {
+      "name": "remove_work_order_task",
+      "description": "Remove a routing task from a manufacturing work order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__remove_work_order_task",
+      "policyDomain": "manufacturing",
+      "permission": "delete"
     },
     {
       "name": "reopen_gl_period",
@@ -9112,6 +9211,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__resume_subscription",
       "policyDomain": "subscriptions",
+      "permission": "write"
+    },
+    {
+      "name": "resume_work_order",
+      "description": "Resume a held manufacturing work order back to in_progress.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__resume_work_order",
+      "policyDomain": "manufacturing",
       "permission": "write"
     },
     {
@@ -9547,6 +9655,15 @@
       "permission": "write"
     },
     {
+      "name": "start_work_order_task",
+      "description": "Start a pending work order task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__start_work_order_task",
+      "policyDomain": "manufacturing",
+      "permission": "write"
+    },
+    {
       "name": "submit_credit_application",
       "description": "Submit a customer credit limit application.",
       "serverName": "stateset-commerce",
@@ -9844,6 +9961,24 @@
       "permission": "write"
     },
     {
+      "name": "update_bom",
+      "description": "Update a Bill of Materials name, description, revision, or status.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_bom",
+      "policyDomain": "manufacturing",
+      "permission": "write"
+    },
+    {
+      "name": "update_bom_component",
+      "description": "Update an existing component line on a draft Bill of Materials.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_bom_component",
+      "policyDomain": "manufacturing",
+      "permission": "write"
+    },
+    {
       "name": "update_cart",
       "description": "Update cart customer details, shipping method, coupon code, or notes.",
       "serverName": "stateset-commerce",
@@ -9958,6 +10093,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__update_gl_account",
       "policyDomain": "general_ledger",
+      "permission": "write"
+    },
+    {
+      "name": "update_inspection",
+      "description": "Update status, inspector, schedule, or notes on a quality inspection.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_inspection",
+      "policyDomain": "quality",
       "permission": "write"
     },
     {
@@ -10156,6 +10300,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__update_tax_settings",
       "policyDomain": "tax",
+      "permission": "write"
+    },
+    {
+      "name": "update_work_order_task",
+      "description": "Update sequence, name, status, hours, assignee, timestamps, or notes on a work order task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_work_order_task",
+      "policyDomain": "manufacturing",
       "permission": "write"
     },
     {
