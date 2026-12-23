@@ -15,6 +15,12 @@ use super::*;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct AnalyticsQueryInput {
     /// Reporting window. Defaults to the last 30 days.
+    ///
+    /// `last_7_days` and `last_30_days` end now. `today`, `this_month`,
+    /// `this_quarter` and `this_year` run from the start of the calendar
+    /// period to now. `yesterday`, `last_month`, `last_quarter` and
+    /// `last_year` are the whole calendar period before the current one.
+    /// Days are UTC days.
     #[napi(ts_type = "AnalyticsPeriod")]
     pub period: Option<String>,
     /// Bucket size for period breakdowns. Defaults to `day`.
@@ -38,6 +44,18 @@ pub struct SalesSummaryOutput {
     pub average_order_value_exact: String,
     pub items_sold: u32,
     pub unique_customers: u32,
+    /// Change in revenue from the period of the same length that ended where
+    /// this one starts, in percent. 100 when that period had no revenue and
+    /// this one has some.
+    pub revenue_change_percent: Option<f64>,
+    /// Change in the number of orders from the period of the same length that
+    /// ended where this one starts, in percent.
+    pub order_count_change_percent: Option<f64>,
+    /// The first instant the summary covers (RFC 3339, UTC).
+    pub period_start: Option<String>,
+    /// The last instant the summary covers (RFC 3339, UTC). A period that is
+    /// still running ends at the time of the call.
+    pub period_end: Option<String>,
 }
 
 #[napi(object)]
@@ -204,11 +222,26 @@ pub struct OrderStatusBreakdownOutput {
 #[napi(object)]
 #[derive(Serialize, Clone)]
 pub struct FulfillmentMetricsOutput {
+    /// Mean hours from an order being placed to its shipment being handed to
+    /// the carrier, over the shipments shipped in the period. Absent when
+    /// nothing shipped in the period.
     pub avg_time_to_ship_hours: Option<f64>,
+    /// Mean hours from a shipment being handed to the carrier to its
+    /// delivery, over the shipments delivered in the period. Absent when
+    /// nothing was delivered in the period.
     pub avg_time_to_deliver_hours: Option<f64>,
+    /// Always absent: nothing records the date an order was promised to ship
+    /// by.
     pub on_time_shipping_percent: Option<f64>,
+    /// Of the shipments delivered in the period that carried an estimated
+    /// delivery time, the percentage delivered at or before it. Absent when
+    /// there were none.
     pub on_time_delivery_percent: Option<f64>,
+    /// Orders now in `shipped` status that were last updated today (UTC),
+    /// whatever period was asked for.
     pub shipped_today: u32,
+    /// Orders now in `confirmed` or `processing` status, whatever period was
+    /// asked for.
     pub awaiting_shipment: u32,
 }
 
@@ -333,6 +366,16 @@ impl Analytics {
             average_order_value_exact,
             items_sold: summary.items_sold as u32,
             unique_customers: summary.unique_customers as u32,
+            revenue_change_percent: optional_to_f64_checked(
+                summary.revenue_change_percent,
+                "sales revenue change percent",
+            )?,
+            order_count_change_percent: optional_to_f64_checked(
+                summary.order_count_change_percent,
+                "sales order count change percent",
+            )?,
+            period_start: summary.period_start.map(|at| at.to_rfc3339()),
+            period_end: summary.period_end.map(|at| at.to_rfc3339()),
         })
     }
 
@@ -531,10 +574,13 @@ impl Analytics {
 
     /// Get low stock items
     #[napi]
-    pub async fn low_stock_items(&self, threshold: Option<f64>) -> Result<Vec<LowStockItemOutput>> {
+    pub async fn low_stock_items(
+        &self,
+        threshold: Option<Either<String, f64>>,
+    ) -> Result<Vec<LowStockItemOutput>> {
         let commerce = self.commerce.get()?;
 
-        let threshold_dec = optional_decimal_from_f64(threshold, "low stock threshold")?;
+        let threshold_dec = optional_decimal_from_either(threshold, "low stock threshold")?;
 
         let items = commerce
             .analytics()

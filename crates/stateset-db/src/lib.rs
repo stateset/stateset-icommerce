@@ -77,13 +77,15 @@ pub use capability_matrix::{
     check_postgres_migration_readiness, postgres_supported_domains, sqlite_only_domains,
 };
 pub use http_idempotency::{HttpIdempotencyRecord, HttpIdempotencyRepository, PendingHttpReceipt};
+pub use kernel::KernelApprovalRepository;
 pub use kernel_outbox::{
     AnchoredPqFinalityCheckpoint, CHECKPOINT_ALG_ED25519, CHECKPOINT_ALG_HYBRID_SHA384,
     CHECKPOINT_ALG_MLDSA87_SHA384, CheckpointKey, CheckpointKeyRecord, CheckpointKeyRegistry,
     CheckpointVerificationKey, KernelAuditBundle, KernelAuditBundleEntry, KernelAuditCheckpoint,
-    KernelAuditVerification, KernelOutboxEvent, KernelOutboxHealth, KernelReceiptRecord,
-    PqFinalityAnchorResult, PqcCheckpointKey, PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry,
-    SignedKernelAuditCheckpoint, checkpoint_signing_hash, checkpoint_signing_hash_sha384,
+    KernelAuditVerification, KernelOutboxEvent, KernelOutboxHealth, KernelOutboxRepository,
+    KernelReceiptRecord, OutboxRelayOutcome, PqFinalityAnchorResult, PqcCheckpointKey,
+    PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry, SignedKernelAuditCheckpoint,
+    checkpoint_signing_hash, checkpoint_signing_hash_sha384, exponential_backoff_seconds,
     parse_checkpoint_key_registry, parse_pqc_checkpoint_key_registry, sign_checkpoint,
     sign_checkpoint_hybrid_sha384, sign_checkpoint_mldsa87_sha384, verify_audit_bundle,
     verify_signed_checkpoint, verify_signed_checkpoint_pqc,
@@ -117,6 +119,12 @@ pub use postgres::PostgresDatabase;
 // Declared only to cap r2d2's thread pool below a release that breaks the MSRV.
 #[cfg(feature = "sqlite")]
 use scheduled_thread_pool as _;
+
+// Declared only to turn on the driver's `json`, `uuid`, `chrono` and
+// `rust_decimal` types; the code reaches them through `sqlx`. See the
+// workspace manifest for why they are not `sqlx` features.
+#[cfg(feature = "postgres")]
+use sqlx_postgres as _;
 
 use stateset_core::{
     A2ACommerceRepository, A2ACreditTermsRepository, A2AMessagingRepository,
@@ -520,6 +528,16 @@ pub trait Database: Send + Sync {
     /// Read-only access to the sealed kernel receipt audit chain, when the
     /// backend seals one. Backends without a kernel outbox return `None`.
     fn kernel_audit_chain(&self) -> Option<Box<dyn crate::kernel::KernelAuditChain>> {
+        None
+    }
+
+    /// Backend-neutral consumer and operator access to the durable kernel outbox.
+    fn kernel_outbox_repo(&self) -> Option<Box<dyn KernelOutboxRepository>> {
+        None
+    }
+
+    /// Backend-neutral access to the persistent multi-agent approval queue.
+    fn kernel_approvals_repo(&self) -> Option<Box<dyn KernelApprovalRepository>> {
         None
     }
 }
@@ -959,6 +977,14 @@ macro_rules! impl_database_accessors {
 
             fn kernel_audit_chain(&self) -> Option<Box<dyn crate::kernel::KernelAuditChain>> {
                 Some(Box::new(<$db_type>::kernel_outbox(self)))
+            }
+
+            fn kernel_outbox_repo(&self) -> Option<Box<dyn KernelOutboxRepository>> {
+                Some(Box::new(<$db_type>::kernel_outbox(self)))
+            }
+
+            fn kernel_approvals_repo(&self) -> Option<Box<dyn KernelApprovalRepository>> {
+                Some(Box::new(<$db_type>::kernel_approvals(self)))
             }
 
             fn orders(&self) -> Box<dyn OrderRepository + '_> {

@@ -5,6 +5,16 @@
  * No I/O — fully deterministic and trivially testable.
  */
 
+import { addDecimals } from '../../utils/exact-decimal.js';
+
+function normalizeExactMoneyString(value, fallback = '0') {
+  if (value === null || value === undefined || value === '') return fallback;
+  const str = String(value).trim();
+  if (/^-?\d+(?:\.\d+)?$/.test(str)) return str;
+  const parsed = Number(str);
+  return Number.isFinite(parsed) ? String(parsed) : fallback;
+}
+
 // ---------------------------------------------------------------------------
 // HTML stripping
 // ---------------------------------------------------------------------------
@@ -156,6 +166,12 @@ export function mapProductToStateSet(wooProduct) {
 
   const categories = (p.categories || []).map((cat) => cat.name || cat.slug || '');
 
+  const priceExact = normalizeExactMoneyString(p.price, '0');
+  const regularPriceExact = p.regular_price
+    ? normalizeExactMoneyString(p.regular_price, null)
+    : null;
+  const salePriceExact = p.sale_price ? normalizeExactMoneyString(p.sale_price, null) : null;
+
   return {
     entityType: 'products',
     externalId: String(p.id),
@@ -163,9 +179,12 @@ export function mapProductToStateSet(wooProduct) {
       name: p.name || '',
       description: stripHtml(p.description),
       sku: p.sku || '',
-      price: parseFloat(p.price) || 0,
-      regularPrice: p.regular_price ? parseFloat(p.regular_price) : null,
-      salePrice: p.sale_price ? parseFloat(p.sale_price) : null,
+      price: Number(priceExact),
+      priceExact,
+      regularPrice: regularPriceExact !== null ? Number(regularPriceExact) : null,
+      regularPriceExact,
+      salePrice: salePriceExact !== null ? Number(salePriceExact) : null,
+      salePriceExact,
       status: mapProductStatus(p.status),
       images,
       categories,
@@ -199,20 +218,38 @@ export function mapOrderToStateSet(wooOrder, context = {}) {
     customerId = mapping?.statesetId || null;
   }
 
-  const items = (o.line_items || []).map((li) => ({
-    sku: li.sku || '',
-    name: li.name || '',
-    quantity: li.quantity || 1,
-    unitPrice: typeof li.price === 'number' ? li.price : parseFloat(li.price) || 0,
-    totalPrice: parseFloat(li.total) || 0,
-    metadata: {
-      woocommerceLineItemId: String(li.id),
-      woocommerceProductId: li.product_id ? String(li.product_id) : null,
-      woocommerceVariationId: li.variation_id ? String(li.variation_id) : null,
-    },
-  }));
+  const items = (o.line_items || []).map((li) => {
+    const unitPriceExact = normalizeExactMoneyString(li.price, '0');
+    const totalPriceExact = normalizeExactMoneyString(li.total, '0');
+    return {
+      sku: li.sku || '',
+      name: li.name || '',
+      quantity: li.quantity || 1,
+      unitPrice: Number(unitPriceExact),
+      unitPriceExact,
+      totalPrice: Number(totalPriceExact),
+      totalPriceExact,
+      metadata: {
+        woocommerceLineItemId: String(li.id),
+        woocommerceProductId: li.product_id ? String(li.product_id) : null,
+        woocommerceVariationId: li.variation_id ? String(li.variation_id) : null,
+      },
+    };
+  });
 
-  const totalAmount = parseFloat(o.total) || items.reduce((s, i) => s + i.totalPrice, 0);
+  const computedTotalExact = items.reduce(
+    (sum, item) => addDecimals(sum, item.totalPriceExact),
+    '0',
+  );
+  const rawOrderTotalExact =
+    o.total !== undefined && o.total !== null && String(o.total).trim() !== ''
+      ? normalizeExactMoneyString(o.total, '0')
+      : null;
+  const totalAmountExact =
+    rawOrderTotalExact !== null && Number(rawOrderTotalExact) !== 0
+      ? rawOrderTotalExact
+      : computedTotalExact;
+  const totalAmount = Number(totalAmountExact);
 
   return {
     entityType: 'orders',
@@ -221,6 +258,7 @@ export function mapOrderToStateSet(wooOrder, context = {}) {
       customerId,
       currency: o.currency || 'USD',
       totalAmount,
+      totalAmountExact,
       orderStatus: mapOrderStatus(o.status),
       paymentStatus: derivePaymentStatus(o),
       items,

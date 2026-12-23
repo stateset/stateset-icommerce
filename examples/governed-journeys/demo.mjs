@@ -39,7 +39,10 @@ const { A2AStore } = await import(join(repoRoot, 'cli', 'src', 'a2a', 'store.js'
 const { inspectUnifiedOperationsAsync } = await import(
   join(repoRoot, 'cli', 'src', 'a2a', 'store', 'operator-recovery.js')
 );
-const Database = createRequire(join(repoRoot, 'cli', 'package.json'))('better-sqlite3');
+const { loadDatabaseCtor } = await import(
+  join(repoRoot, 'cli', 'src', 'a2a', 'store', 'sqlite.js')
+);
+const Database = loadDatabaseCtor();
 
 function operatorPolicy(commandTypes) {
   return {

@@ -68,7 +68,7 @@ pub fn verify_event_signature(
 /// out of the wrapper own the hygiene of that copy.
 #[must_use]
 pub fn generate_keypair() -> (zeroize::Zeroizing<[u8; 32]>, [u8; 32]) {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let signing_key = SigningKey::generate(&mut rng);
     let verifying_key = signing_key.verifying_key();
     (zeroize::Zeroizing::new(signing_key.to_bytes()), verifying_key.to_bytes())

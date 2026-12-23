@@ -12,10 +12,24 @@
       "commerce.events": "returns a borrowed &EventSystem; bindings expose subscribe_events / webhooks instead",
       "commerce.metrics": "returns a borrowed &Metrics handle; metrics_snapshot is the portable form",
       "commerce.kernel_executor": "returns the typed SqliteKernelExecutor; bindings use execute_kernel_command",
+      "commerce.transactions": "returns a Rust-typed CanonicalTransactionApi builder; bindings use execute_kernel_command",
+      "commerce.export_signed_state_proof_ed25519": "Rust &[u8; 32] seed overload; bindings expose export_signed_state_proof_ed25519_hex",
       "agent.command": "generic over a Rust payload type (T: Serialize); bindings use execute_kernel_command",
       "agent.executor": "returns a borrowed &SqliteKernelExecutor",
       "agent.identity": "returns a borrowed &EconomicAgent",
-      "agent.transactions": "returns a borrowed &CanonicalTransactionApi"
+      "agent.transactions": "returns a borrowed &CanonicalTransactionApi",
+      "kernel_audit.anchor_pq_finality_checkpoint_record": "Rust typed AnchoredPqFinalityCheckpoint overload; bindings expose anchor_pq_finality_checkpoint_json",
+      "kernel_audit.list_pq_finality_checkpoints": "Rust typed Vec<AnchoredPqFinalityCheckpoint> overload; bindings expose list_pq_finality_checkpoints_json",
+      "kernel_audit.signed_checkpoint_mldsa87_sha384": "Rust &[u8; 32] seed overload; bindings expose signed_checkpoint_mldsa87_sha384_hex",
+      "kernel_audit.signed_checkpoint_hybrid_sha384": "Rust &[u8; 32] seed overload; bindings expose signed_checkpoint_hybrid_sha384_hex",
+      "outbox.deliver_batch_with_backoff": "generic over a Rust closure (F: FnMut(&KernelOutboxEvent) -> Result<(), String>); bindings use claim_pending + mark_published_by / record_failure_by",
+      "payments.authorize_routed": "takes &[ProcessorRoute<'_>] carrying borrowed &dyn PaymentProvider trait objects; no language boundary can carry it",
+      "payments.authorize_with_provider": "takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it",
+      "payments.capture_with_provider": "takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it",
+      "payments.refund_with_provider": "takes a borrowed &dyn PaymentProvider trait object; no language boundary can carry it",
+      "shipments.buy_label_with_provider": "takes a borrowed &dyn ShipmentProvider trait object; no language boundary can carry it",
+      "tax.calculate_with_provider": "takes a borrowed &dyn TaxProvider trait object; no language boundary can carry it",
+      "tax.commit_with_provider": "takes a borrowed &dyn TaxProvider trait object; no language boundary can carry it"
     }
   },
   "aliases": {
@@ -157,6 +171,16 @@
         "top_customers",
         "top_products"
       ],
+      "approvals": [
+        "approve",
+        "create",
+        "deny",
+        "evidence_for",
+        "expire_stale",
+        "get",
+        "get_by_idempotency_key",
+        "list"
+      ],
       "backorder": [
         "allocate_backorder",
         "auto_allocate_inventory",
@@ -244,6 +268,7 @@
       "commerce": [
         "apply_cart_promotions",
         "backend",
+        "begin_kernel_host_effect",
         "calculate_cart_tax",
         "economic_budget_status",
         "emit_event",
@@ -253,12 +278,14 @@
         "export_signed_state_proof_mldsa87_hex",
         "export_signed_state_proof_mldsa87_sha384_hex",
         "export_verifiable_state_proof",
+        "finish_kernel_host_effect",
         "health_check",
         "list_economic_budget_commitments",
         "list_economic_budgets",
         "list_webhooks",
         "metrics_snapshot",
         "provision_economic_budget",
+        "reconcile_kernel_host_effect",
         "register_webhook",
         "register_webhook_strict",
         "subscribe_events",
@@ -638,6 +665,7 @@
         "export_bundle",
         "list_pq_finality_checkpoints_json",
         "signed_checkpoint",
+        "signed_checkpoint_ed25519_hex",
         "signed_checkpoint_hybrid_sha384_hex",
         "signed_checkpoint_mldsa87_sha384_hex",
         "verify_chain",
@@ -728,6 +756,17 @@
         "ship_lines",
         "update",
         "update_status"
+      ],
+      "outbox": [
+        "claim_pending",
+        "dead_letters",
+        "delivery_health",
+        "mark_published",
+        "mark_published_by",
+        "pending",
+        "record_failure",
+        "record_failure_by",
+        "redrive_dead_letter"
       ],
       "payment_obligations": [
         "create",
@@ -1551,6 +1590,16 @@
         "top_customers",
         "top_products"
       ],
+      "approvals": [
+        "approve",
+        "create",
+        "deny",
+        "evidence_for",
+        "expire_stale",
+        "get",
+        "get_by_idempotency_key",
+        "list"
+      ],
       "backorder": [
         "allocate_backorder",
         "auto_allocate_inventory",
@@ -2035,6 +2084,7 @@
         "export_bundle",
         "list_pq_finality_checkpoints_json",
         "signed_checkpoint",
+        "signed_checkpoint_ed25519_hex",
         "signed_checkpoint_hybrid_sha384_hex",
         "signed_checkpoint_mldsa87_sha384_hex",
         "verify_chain",
@@ -2125,6 +2175,17 @@
         "ship_lines",
         "update",
         "update_status"
+      ],
+      "outbox": [
+        "claim_pending",
+        "dead_letters",
+        "delivery_health",
+        "mark_published",
+        "mark_published_by",
+        "pending",
+        "record_failure",
+        "record_failure_by",
+        "redrive_dead_letter"
       ],
       "payment_obligations": [
         "create",
@@ -2948,6 +3009,16 @@
         "top_customers",
         "top_products"
       ],
+      "approvals": [
+        "approve",
+        "create",
+        "deny",
+        "evidence_for",
+        "expire_stale",
+        "get",
+        "get_by_idempotency_key",
+        "list"
+      ],
       "backorder": [
         "allocate_backorder",
         "auto_allocate_inventory",
@@ -3432,6 +3503,7 @@
         "export_bundle",
         "list_pq_finality_checkpoints_json",
         "signed_checkpoint",
+        "signed_checkpoint_ed25519_hex",
         "signed_checkpoint_hybrid_sha384_hex",
         "signed_checkpoint_mldsa87_sha384_hex",
         "verify_chain",
@@ -3522,6 +3594,17 @@
         "ship_lines",
         "update",
         "update_status"
+      ],
+      "outbox": [
+        "claim_pending",
+        "dead_letters",
+        "delivery_health",
+        "mark_published",
+        "mark_published_by",
+        "pending",
+        "record_failure",
+        "record_failure_by",
+        "redrive_dead_letter"
       ],
       "payment_obligations": [
         "create",

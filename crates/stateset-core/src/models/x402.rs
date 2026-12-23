@@ -329,6 +329,23 @@ impl X402SignatureBundle {
             &self.ml_dsa_65_signature
         }
     }
+
+    /// Return the post-quantum signature bytes strictly matching `scheme`.
+    ///
+    /// Prevents a bundle carrying extraneous signature fields from overriding
+    /// the signature committed for the negotiated `payer_signature_scheme`.
+    #[must_use]
+    pub fn pq_signature_bytes_for_scheme(&self, scheme: Option<X402SignatureScheme>) -> &[u8] {
+        match scheme {
+            Some(X402SignatureScheme::MlDsa87 | X402SignatureScheme::Ed25519MlDsa87) => {
+                &self.ml_dsa_87_signature
+            }
+            Some(X402SignatureScheme::Ed25519MlDsa65 | X402SignatureScheme::MlDsa65) => {
+                &self.ml_dsa_65_signature
+            }
+            Some(X402SignatureScheme::Ed25519) | None => &[],
+        }
+    }
 }
 
 /// Additional PQC public-key material for hybrid and strict x402 signatures.
@@ -574,7 +591,7 @@ impl X402PaymentIntent {
             ml_dsa_65_signature: self
                 .payer_signature_bundle
                 .as_ref()
-                .map(X402SignatureBundle::pq_signature_bytes),
+                .map(|bundle| bundle.pq_signature_bytes_for_scheme(self.payer_signature_scheme)),
         })
     }
 
@@ -1298,7 +1315,7 @@ impl X402PaymentReceipt {
             ml_dsa_65_signature: self
                 .payer_signature_bundle
                 .as_ref()
-                .map(X402SignatureBundle::pq_signature_bytes),
+                .map(|bundle| bundle.pq_signature_bytes_for_scheme(self.payer_signature_scheme)),
         }
     }
 
@@ -1613,7 +1630,33 @@ pub fn generate_x402_intent_id() -> Uuid {
     Uuid::new_v4()
 }
 
-/// Calculate amount in smallest unit from decimal
+/// Calculate amount in smallest unit from decimal, returning an error if negative or out of `u64` range.
+pub fn try_to_smallest_unit(amount: Decimal, asset: X402Asset) -> Result<u64, X402CryptoError> {
+    if amount < Decimal::ZERO {
+        return Err(X402CryptoError::Serialization(format!(
+            "x402 amount cannot be negative: {amount}"
+        )));
+    }
+    if amount.is_zero() {
+        return Ok(0);
+    }
+
+    let decimals = asset.decimals();
+    let multiplier = Decimal::from(10u64.pow(u32::from(decimals)));
+    let scaled = amount.checked_mul(multiplier).ok_or_else(|| {
+        X402CryptoError::Serialization(format!(
+            "x402 amount {amount} overflows smallest-unit scaling for {asset}"
+        ))
+    })?;
+    let rounded = if scaled.fract() != Decimal::ZERO { scaled.ceil() } else { scaled };
+    rounded.to_u64().ok_or_else(|| {
+        X402CryptoError::Serialization(format!(
+            "x402 amount {amount} exceeds u64 smallest-unit capacity for {asset}"
+        ))
+    })
+}
+
+/// Calculate amount in smallest unit from decimal (saturating at `u64::MAX` on overflow).
 #[must_use]
 pub fn to_smallest_unit(amount: Decimal, asset: X402Asset) -> u64 {
     if amount <= Decimal::ZERO {
@@ -1622,12 +1665,14 @@ pub fn to_smallest_unit(amount: Decimal, asset: X402Asset) -> u64 {
 
     let decimals = asset.decimals();
     let multiplier = Decimal::from(10u64.pow(u32::from(decimals)));
-    let scaled = amount * multiplier;
+    let Some(scaled) = amount.checked_mul(multiplier) else {
+        return u64::MAX;
+    };
     if scaled.fract() != Decimal::ZERO {
         // Prevent positive sub-unit values from silently turning into zero.
         return scaled.ceil().to_u64().unwrap_or(u64::MAX);
     }
-    scaled.to_u64().unwrap_or(0)
+    scaled.to_u64().unwrap_or(u64::MAX)
 }
 
 /// Calculate decimal amount from smallest unit

@@ -256,3 +256,88 @@ export interface Cnsa2PayloadVerificationOutput {
   aadHex: string | null;
   errors: string[];
 }
+
+export type GovernanceApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled';
+
+export interface GovernanceApprovalRequest {
+  id: string;
+  commandType: string;
+  idempotencyKey: string;
+  requestedBy: string;
+  tenantId: string | null;
+  storeId: string | null;
+  scope: string;
+  reason: string | null;
+  amount: { amount: string; currency: string } | null;
+  payloadSummary: Record<string, unknown>;
+  status: GovernanceApprovalStatus;
+  decidedBy: string | null;
+  decisionNote: string | null;
+  decidedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GovernanceApprovalEvidence {
+  approvalId: string;
+  approvedBy: string;
+  scope: string;
+  tenantId: string | null;
+  storeId: string | null;
+  idempotencyKey: string | null;
+  approvedAt: string;
+  expiresAt: string | null;
+}
+
+export interface DecideGovernanceApprovalInput {
+  id: string;
+  decision: 'approve' | 'deny';
+  note?: string;
+  /** Preview-by-default: must be explicitly `true` to record the decision. */
+  apply?: boolean;
+}
+
+export interface DecideGovernanceApprovalResult {
+  mode: 'preview' | 'applied';
+  actor: string;
+  decision: 'approve' | 'deny';
+  approval: GovernanceApprovalRequest | null;
+  approvalEvidence: GovernanceApprovalEvidence | null;
+}
+
+export interface GovernanceOutboxHealth {
+  ready: number;
+  leased: number;
+  delayed: number;
+  deadLettered: number;
+  published: number;
+  pendingTotal: number;
+}
+
+export interface GovernanceOutboxEvent {
+  id: string;
+  eventType: string;
+  aggregateType: string;
+  aggregateId: string;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+  deadLetteredAt: string | null;
+  tier: string;
+}
+
+export interface RedriveOutboxDeadLetterInput {
+  id: string;
+  resetAttempts?: boolean;
+  /** Preview-by-default: must be explicitly `true` to mutate the outbox. */
+  apply?: boolean;
+}
+
+export interface RedriveOutboxDeadLetterResult {
+  mode: 'preview' | 'applied';
+  actor: string;
+  id: string;
+  redriven: boolean;
+  resetAttempts: boolean;
+}

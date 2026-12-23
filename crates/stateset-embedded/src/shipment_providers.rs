@@ -205,18 +205,40 @@ struct EasyPostErrorBody {
 /// `EasyPost` provider: rates, labels, and tracking across carriers.
 ///
 /// Test vs live is purely the key (`EK_TEST_…` vs `EK_LIVE_…`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EasyPostProvider {
     api_key: String,
     base_url: String,
     client: reqwest::blocking::Client,
 }
 
+impl std::fmt::Debug for EasyPostProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EasyPostProvider")
+            .field("api_key", &"[REDACTED]")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+fn validate_easypost_path_id(id: &str, label: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(CommerceError::ValidationError(format!(
+            "invalid easypost {label}: must contain only ASCII alphanumerics, '_' or '-'"
+        )));
+    }
+    Ok(())
+}
+
 impl EasyPostProvider {
     /// Production endpoint with the given key.
     pub fn new(api_key: impl Into<String>) -> Result<Self> {
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| CommerceError::ExternalServiceError(format!("easypost client: {e}")))?;
         Ok(Self { api_key: api_key.into(), base_url: "https://api.easypost.com/v2".into(), client })
@@ -367,6 +389,7 @@ impl ShipmentProvider for EasyPostProvider {
         // EasyPost rate ids are scoped to the shipment they were quoted on.
         // Buying on a freshly created shipment would be rejected (and orphan
         // a shipment per attempt), so resolve the rate's own shipment.
+        validate_easypost_path_id(rate_id, "rate_id")?;
         let rate: EasyPostRate =
             serde_json::from_str(&self.get(&format!("/rates/{rate_id}"), &[])?).map_err(|e| {
                 CommerceError::ExternalServiceError(format!("easypost decode: {e}"))
@@ -374,6 +397,7 @@ impl ShipmentProvider for EasyPostProvider {
         let shipment_id = rate.shipment_id.ok_or_else(|| {
             CommerceError::ExternalServiceError(format!("easypost rate {rate_id} has no shipment"))
         })?;
+        validate_easypost_path_id(&shipment_id, "shipment_id")?;
         let text = self.post(
             &format!("/shipments/{shipment_id}/buy"),
             &[("rate[id]".to_string(), rate_id.to_string())],

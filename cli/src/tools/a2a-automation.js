@@ -8,6 +8,7 @@
 
 import { z } from 'zod';
 import { A2A_SERVICE_REQUIREMENTS } from '../a2a/service-requirements.js';
+import { applyRequired } from '../utils/apply-guard.js';
 
 export const a2aAutomationTools = [
   // ==========================================================================
@@ -19,7 +20,8 @@ export const a2aAutomationTools = [
       'Run one billing cycle: process due subscriptions, execute payments, handle past-due, activate trials.',
     inputSchema: {},
     permission: 'write',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Run A2A billing cycle');
       if (!commerce._billingExecutor) {
         return { success: false, error: A2A_SERVICE_REQUIREMENTS.billingExecutor };
       }
@@ -31,7 +33,8 @@ export const a2aAutomationTools = [
     description: 'Start the automated billing executor loop.',
     inputSchema: {},
     permission: 'admin',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Start A2A billing executor');
       if (!commerce._billingExecutor) {
         return { success: false, error: A2A_SERVICE_REQUIREMENTS.billingExecutor };
       }
@@ -44,7 +47,8 @@ export const a2aAutomationTools = [
     description: 'Stop the automated billing executor loop.',
     inputSchema: {},
     permission: 'admin',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Stop A2A billing executor');
       if (!commerce._billingExecutor) {
         return { success: false, error: A2A_SERVICE_REQUIREMENTS.billingExecutor };
       }
@@ -74,7 +78,8 @@ export const a2aAutomationTools = [
       'Run one dispute resolution cycle: auto-transition deadlines, apply rule-based arbitration.',
     inputSchema: {},
     permission: 'write',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Run A2A dispute resolution cycle');
       if (!commerce._disputeResolver) {
         return { success: false, error: 'Dispute resolver not initialized' };
       }
@@ -86,7 +91,8 @@ export const a2aAutomationTools = [
     description: 'Start the automated dispute resolver loop.',
     inputSchema: {},
     permission: 'admin',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Start A2A dispute resolver');
       if (!commerce._disputeResolver) {
         return { success: false, error: 'Dispute resolver not initialized' };
       }
@@ -118,7 +124,8 @@ export const a2aAutomationTools = [
       serviceId: z.string().min(1).describe('Service ID to enforce SLAs for'),
     },
     permission: 'write',
-    handler: async ({ commerce, params }) => {
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) return applyRequired('Enforce A2A SLA penalties', params);
       if (!commerce._slaService) {
         return { success: false, error: 'SLA service not initialized' };
       }
@@ -130,7 +137,8 @@ export const a2aAutomationTools = [
     description: 'Run a full SLA enforcement cycle across all services.',
     inputSchema: {},
     permission: 'write',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Enforce all A2A SLA penalties');
       if (!commerce._slaService) {
         return { success: false, error: 'SLA service not initialized' };
       }
@@ -147,7 +155,8 @@ export const a2aAutomationTools = [
       'Auto-award expired RFQs to the highest-scored response. Expires RFQs with no responses.',
     inputSchema: {},
     permission: 'write',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Auto-award expired A2A RFQs');
       if (!commerce._marketplace) {
         return { success: false, error: 'Marketplace service not initialized' };
       }
@@ -159,7 +168,8 @@ export const a2aAutomationTools = [
     description: 'Run a full marketplace maintenance tick: auto-award + expiry + cleanup.',
     inputSchema: {},
     permission: 'write',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Run A2A marketplace maintenance');
       if (!commerce._marketplace) {
         return { success: false, error: 'Marketplace service not initialized' };
       }
@@ -194,7 +204,8 @@ export const a2aAutomationTools = [
       notificationId: z.string().min(1).describe('Notification log ID to retry'),
     },
     permission: 'write',
-    handler: async ({ commerce, params }) => {
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) return applyRequired('Replay A2A notification', params);
       const notification = await commerce._store.getNotificationLog(params.notificationId);
       if (!notification) {
         return { success: false, error: 'Notification not found' };
@@ -223,7 +234,8 @@ export const a2aAutomationTools = [
     description: 'Trigger retry of all pending webhook notifications.',
     inputSchema: {},
     permission: 'write',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Retry pending A2A notifications');
       if (!commerce._notificationService) {
         return { success: false, error: 'Notification service not initialized' };
       }
@@ -331,7 +343,8 @@ export const a2aAutomationTools = [
       sagaId: z.string().optional().describe('Optional saga ID for idempotency'),
     },
     permission: 'write',
-    handler: async ({ params }) => {
+    handler: async ({ params, allowApply }) => {
+      if (!allowApply) return applyRequired('Execute A2A saga', params);
       // The orchestrator's execute() takes a saga *definition*, not a type
       // name, and every built-in definition calls services this server does
       // not provide — refuse explicitly rather than fail mid-saga.
@@ -381,7 +394,8 @@ export const a2aAutomationTools = [
       sagaId: z.string().min(1).describe('Saga ID to cancel'),
     },
     permission: 'write',
-    handler: async ({ commerce, params }) => {
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) return applyRequired('Cancel A2A saga', params);
       if (!commerce._sagaOrchestrator) {
         return { success: false, error: 'Saga orchestrator not initialized' };
       }
@@ -599,7 +613,8 @@ export const a2aAutomationTools = [
       'Process all escrows: auto-release time-locked escrows where conditions are met, expire past-deadline escrows.',
     inputSchema: {},
     permission: 'write',
-    handler: async ({ commerce }) => {
+    handler: async ({ commerce, allowApply }) => {
+      if (!allowApply) return applyRequired('Process A2A escrows');
       if (!commerce._escrowService) {
         return { success: false, error: 'Escrow service not initialized' };
       }

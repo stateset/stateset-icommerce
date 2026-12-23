@@ -20,7 +20,12 @@ function extractCustomerSessionToken(req) {
     if (idx === -1) continue;
     const name = part.slice(0, idx).trim();
     if (name === CUSTOMER_COOKIE_NAME) {
-      return decodeURIComponent(part.slice(idx + 1).trim());
+      const raw = part.slice(idx + 1).trim();
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -194,10 +199,12 @@ export async function handleCustomerAccountRoutes(req, res, pathname, method, ct
 
     if (customer?.id) {
       const [allOrders, allShipments, programs, allSubs] = await Promise.all([
-        safeCommerceList(() => commerce?.orders?.list?.()),
-        safeCommerceList(() => commerce?.shipments?.list?.()),
+        safeCommerceList(() => commerce?.orders?.list?.({ customerId: customer.id, limit: 200 })),
+        safeCommerceList(() => commerce?.shipments?.list?.({ limit: 500 })),
         safeCommerceList(() => commerce?.loyalty?.listPrograms?.()),
-        safeCommerceList(() => commerce?.subscriptions?.list?.()),
+        safeCommerceList(() =>
+          commerce?.subscriptions?.list?.({ customerId: customer.id, limit: 200 }),
+        ),
       ]);
 
       for (const ord of allOrders) {

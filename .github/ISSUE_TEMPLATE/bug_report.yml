@@ -98,7 +98,7 @@ body:
       placeholder: |
         - OS: Ubuntu 22.04 (x86_64)
         - stateset-icommerce: 1.6.0
-        - rustc: 1.85.0
+        - rustc: 1.90.0
         - Node.js: 20.20.0
         - @stateset/cli: 1.6.0
         - PostgreSQL: 15.0 (if applicable)

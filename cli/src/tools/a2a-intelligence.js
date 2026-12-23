@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { applyRequired } from '../utils/apply-guard.js';
 
 export const a2aIntelligenceTools = [
   // ==========================================================================
@@ -38,7 +39,8 @@ export const a2aIntelligenceTools = [
       description: z.string().optional().describe('Human-readable description'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, agentConfig }) => {
+    handler: async ({ commerce, params, agentConfig, allowApply }) => {
+      if (!allowApply) return applyRequired('Schedule A2A action', params);
       if (!commerce._schedulerService) {
         return { success: false, error: 'Scheduler service not initialized' };
       }
@@ -55,7 +57,8 @@ export const a2aIntelligenceTools = [
       actionId: z.string().min(1).describe('Scheduled action ID'),
     },
     permission: 'write',
-    handler: async ({ commerce, params }) => {
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) return applyRequired('Cancel scheduled A2A action', params);
       if (!commerce._schedulerService) {
         return { success: false, error: 'Scheduler service not initialized' };
       }
@@ -125,7 +128,8 @@ export const a2aIntelligenceTools = [
       metadata: z.record(z.string(), z.any()).optional().describe('Additional context'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, agentConfig }) => {
+    handler: async ({ commerce, params, agentConfig, allowApply }) => {
+      if (!allowApply) return applyRequired('Record A2A interaction', params);
       if (!commerce._agentMemory) {
         return { success: false, error: 'Agent memory not initialized' };
       }
@@ -237,7 +241,8 @@ export const a2aIntelligenceTools = [
       tags: z.array(z.string()).optional().describe('Tags for filtering'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, agentConfig }) => {
+    handler: async ({ commerce, params, agentConfig, allowApply }) => {
+      if (!allowApply) return applyRequired('Add A2A guardrail rule', params);
       if (!commerce._rulesEngine) {
         return { success: false, error: 'Rules engine not initialized' };
       }
@@ -317,7 +322,8 @@ export const a2aIntelligenceTools = [
         .describe('When to aggregate results'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, agentConfig }) => {
+    handler: async ({ commerce, params, agentConfig, allowApply }) => {
+      if (!allowApply) return applyRequired('Scatter A2A fan-out task', params);
       if (!commerce._fanOutCoordinator) {
         return { success: false, error: 'Fan-out coordinator not initialized' };
       }
@@ -349,7 +355,8 @@ export const a2aIntelligenceTools = [
       response: z.record(z.string(), z.any()).describe('Your response payload'),
     },
     permission: 'write',
-    handler: async ({ commerce, params, agentConfig }) => {
+    handler: async ({ commerce, params, agentConfig, allowApply }) => {
+      if (!allowApply) return applyRequired('Submit A2A coordination response', params);
       if (!commerce._fanOutCoordinator) {
         return { success: false, error: 'Fan-out coordinator not initialized' };
       }

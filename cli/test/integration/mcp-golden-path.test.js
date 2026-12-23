@@ -45,7 +45,7 @@ const WELCOME = {
   name: 'Welcome 10%',
   type: 'percentage_off',
   trigger: 'coupon_code',
-  percentageOff: 0.1,
+  percentageOff: '0.1',
   conditions: [{ conditionType: 'first_order', operator: 'equals', value: 'true' }],
 };
 
@@ -89,7 +89,7 @@ function journeyFor(strict) {
       trigger: WELCOME.trigger,
       target: 'order',
       stacking: 'stackable',
-      percentageOff: WELCOME.percentageOff,
+      percentageOffExact: WELCOME.percentageOff,
       conditions: WELCOME.conditions,
       priority: 1,
     });

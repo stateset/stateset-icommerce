@@ -111,6 +111,69 @@ struct DefectRow {
     created_at: chrono::DateTime<Utc>,
 }
 
+/// Append the predicates of an [`InspectionFilter`]. `list_inspections_async`
+/// and `count_inspections_async` both build their query from this, so a
+/// filtered count always describes the filtered list. Paging and the keyset
+/// cursor are the list's own.
+fn push_inspection_filters(
+    query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    filter: &InspectionFilter,
+) {
+    if let Some(inspection_type) = &filter.inspection_type {
+        query.push(" AND inspection_type = ").push_bind(inspection_type.to_string());
+    }
+    if let Some(status) = &filter.status {
+        query.push(" AND status = ").push_bind(status.to_string());
+    }
+    if let Some(reference_type) = &filter.reference_type {
+        query.push(" AND reference_type = ").push_bind(reference_type.clone());
+    }
+    if let Some(reference_id) = filter.reference_id {
+        query.push(" AND reference_id = ").push_bind(reference_id);
+    }
+    if let Some(inspector_id) = &filter.inspector_id {
+        query.push(" AND inspector_id = ").push_bind(inspector_id.clone());
+    }
+    if let Some(from_date) = filter.from_date {
+        query.push(" AND created_at >= ").push_bind(from_date);
+    }
+    if let Some(to_date) = filter.to_date {
+        query.push(" AND created_at <= ").push_bind(to_date);
+    }
+}
+
+/// Append the predicates of a [`NonConformanceFilter`], shared by
+/// `list_ncrs_async` and `count_ncrs_async`.
+fn push_ncr_filters(
+    query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    filter: &NonConformanceFilter,
+) {
+    if let Some(source) = &filter.source {
+        query.push(" AND source = ").push_bind(source.to_string());
+    }
+    if let Some(severity) = &filter.severity {
+        query.push(" AND severity = ").push_bind(severity.to_string());
+    }
+    if let Some(status) = &filter.status {
+        query.push(" AND status = ").push_bind(status.to_string());
+    }
+    if let Some(sku) = &filter.sku {
+        query.push(" AND sku = ").push_bind(sku.clone());
+    }
+    if let Some(lot_number) = &filter.lot_number {
+        query.push(" AND lot_number = ").push_bind(lot_number.clone());
+    }
+    if let Some(assigned_to) = &filter.assigned_to {
+        query.push(" AND assigned_to = ").push_bind(assigned_to.clone());
+    }
+    if let Some(from_date) = filter.from_date {
+        query.push(" AND created_at >= ").push_bind(from_date);
+    }
+    if let Some(to_date) = filter.to_date {
+        query.push(" AND created_at <= ").push_bind(to_date);
+    }
+}
+
 impl PgQualityRepository {
     async fn read_hold_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<QualityHold>> {
         let row = sqlx::query_as::<_, HoldRow>(
@@ -1136,85 +1199,39 @@ impl PgQualityRepository {
         &self,
         filter: InspectionFilter,
     ) -> Result<Vec<Inspection>> {
-        let mut sql = "SELECT id, inspection_number, inspection_type, reference_type, reference_id, status, inspector_id,
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT id, inspection_number, inspection_type, reference_type, reference_id, status, inspector_id,
                 scheduled_at, started_at, completed_at, notes, created_at, updated_at
-            FROM inspections WHERE 1=1".to_string();
-        let mut param_idx = 1;
-
-        if filter.inspection_type.is_some() {
-            sql.push_str(&format!(" AND inspection_type = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.status.is_some() {
-            sql.push_str(&format!(" AND status = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.reference_type.is_some() {
-            sql.push_str(&format!(" AND reference_type = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.reference_id.is_some() {
-            sql.push_str(&format!(" AND reference_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.inspector_id.is_some() {
-            sql.push_str(&format!(" AND inspector_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.from_date.is_some() {
-            sql.push_str(&format!(" AND created_at >= ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.to_date.is_some() {
-            sql.push_str(&format!(" AND created_at <= ${}", param_idx));
-            param_idx += 1;
-        }
+            FROM inspections WHERE 1=1",
+        );
+        push_inspection_filters(&mut query, &filter);
         let after_cursor = super::parse_after_cursor(filter.after_cursor.as_ref())?;
-        if after_cursor.is_some() {
-            // Keyset cursor: (created_at, id) for stable DESC ordering
-            sql.push_str(&format!(
-                " AND (created_at < ${param_idx} OR (created_at = ${param_idx} AND id < ${}))",
-                param_idx + 1
-            ));
-        }
-
-        sql.push_str(" ORDER BY created_at DESC, id DESC");
-
-        sql.push_str(&format!(" LIMIT {}", super::effective_limit(filter.limit)));
-        // Offset pagination applies only in non-cursor mode.
-        let offset = if after_cursor.is_none() { filter.offset } else { Some(0) };
-        if let Some(offset) = offset {
-            sql.push_str(&format!(" OFFSET {}", offset));
-        }
-
-        let mut q = sqlx::query_as::<_, InspectionRow>(&sql);
-
-        if let Some(inspection_type) = filter.inspection_type {
-            q = q.bind(inspection_type.to_string());
-        }
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-        if let Some(reference_type) = filter.reference_type {
-            q = q.bind(reference_type);
-        }
-        if let Some(reference_id) = filter.reference_id {
-            q = q.bind(reference_id);
-        }
-        if let Some(inspector_id) = filter.inspector_id {
-            q = q.bind(inspector_id);
-        }
-        if let Some(from_date) = filter.from_date {
-            q = q.bind(from_date);
-        }
-        if let Some(to_date) = filter.to_date {
-            q = q.bind(to_date);
-        }
         if let Some((cursor_created, cursor_id)) = after_cursor {
-            q = q.bind(cursor_created).bind(cursor_id);
+            // Keyset cursor: (created_at, id) for stable DESC ordering
+            query
+                .push(" AND (created_at < ")
+                .push_bind(cursor_created)
+                .push(" OR (created_at = ")
+                .push_bind(cursor_created)
+                .push(" AND id < ")
+                .push_bind(cursor_id)
+                .push("))");
+        }
+        query
+            .push(" ORDER BY created_at DESC, id DESC LIMIT ")
+            .push_bind(super::effective_limit(filter.limit));
+        // Offset pagination applies only in non-cursor mode.
+        if after_cursor.is_none()
+            && let Some(offset) = filter.offset
+        {
+            query.push(" OFFSET ").push_bind(i64::from(offset));
         }
 
-        let rows = q.fetch_all(&self.pool).await.map_err(map_db_error)?;
+        let rows = query
+            .build_query_as::<InspectionRow>()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_db_error)?;
         let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
         let mut items_by_id = self.load_inspection_items_batch_async(&ids).await?;
         let mut inspections = Vec::new();
@@ -1363,26 +1380,11 @@ impl PgQualityRepository {
     }
 
     pub async fn count_inspections_async(&self, filter: InspectionFilter) -> Result<u64> {
-        let mut sql = "SELECT COUNT(*) FROM inspections WHERE 1=1".to_string();
-        let mut param_idx = 1;
-
-        if filter.status.is_some() {
-            sql.push_str(&format!(" AND status = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.inspector_id.is_some() {
-            sql.push_str(&format!(" AND inspector_id = ${}", param_idx));
-        }
-
-        let mut q = sqlx::query_scalar::<_, i64>(&sql);
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-        if let Some(inspector_id) = filter.inspector_id {
-            q = q.bind(inspector_id);
-        }
-
-        let count = q.fetch_one(&self.pool).await.map_err(map_db_error)?;
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM inspections WHERE 1=1");
+        push_inspection_filters(&mut query, &filter);
+        let count: i64 =
+            query.build_query_scalar().fetch_one(&self.pool).await.map_err(map_db_error)?;
         Ok(count as u64)
     }
 
@@ -1494,93 +1496,37 @@ impl PgQualityRepository {
         &self,
         filter: NonConformanceFilter,
     ) -> Result<Vec<NonConformance>> {
-        let mut sql = "SELECT id, ncr_number, inspection_id, source, severity, status, sku, lot_number, serial_number,
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT id, ncr_number, inspection_id, source, severity, status, sku, lot_number, serial_number,
                 quantity_affected, description, root_cause, corrective_action, preventive_action, disposition,
                 disposition_quantity, assigned_to, created_at, updated_at, closed_at
-            FROM non_conformances WHERE 1=1".to_string();
-        let mut param_idx = 1;
-
-        if filter.source.is_some() {
-            sql.push_str(&format!(" AND source = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.severity.is_some() {
-            sql.push_str(&format!(" AND severity = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.status.is_some() {
-            sql.push_str(&format!(" AND status = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.sku.is_some() {
-            sql.push_str(&format!(" AND sku = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.lot_number.is_some() {
-            sql.push_str(&format!(" AND lot_number = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.assigned_to.is_some() {
-            sql.push_str(&format!(" AND assigned_to = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.from_date.is_some() {
-            sql.push_str(&format!(" AND created_at >= ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.to_date.is_some() {
-            sql.push_str(&format!(" AND created_at <= ${}", param_idx));
-            param_idx += 1;
-        }
+            FROM non_conformances WHERE 1=1",
+        );
+        push_ncr_filters(&mut query, &filter);
         let after_cursor = super::parse_after_cursor(filter.after_cursor.as_ref())?;
-        if after_cursor.is_some() {
-            // Keyset cursor: (created_at, id) for stable DESC ordering
-            sql.push_str(&format!(
-                " AND (created_at < ${param_idx} OR (created_at = ${param_idx} AND id < ${}))",
-                param_idx + 1
-            ));
-        }
-
-        sql.push_str(" ORDER BY created_at DESC, id DESC");
-
-        sql.push_str(&format!(" LIMIT {}", super::effective_limit(filter.limit)));
-        // Offset pagination applies only in non-cursor mode.
-        let offset = if after_cursor.is_none() { filter.offset } else { Some(0) };
-        if let Some(offset) = offset {
-            sql.push_str(&format!(" OFFSET {}", offset));
-        }
-
-        let mut q = sqlx::query_as::<_, NcrRow>(&sql);
-
-        if let Some(source) = filter.source {
-            q = q.bind(source.to_string());
-        }
-        if let Some(severity) = filter.severity {
-            q = q.bind(severity.to_string());
-        }
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-        if let Some(sku) = filter.sku {
-            q = q.bind(sku);
-        }
-        if let Some(lot_number) = filter.lot_number {
-            q = q.bind(lot_number);
-        }
-        if let Some(assigned_to) = filter.assigned_to {
-            q = q.bind(assigned_to);
-        }
-        if let Some(from_date) = filter.from_date {
-            q = q.bind(from_date);
-        }
-        if let Some(to_date) = filter.to_date {
-            q = q.bind(to_date);
-        }
         if let Some((cursor_created, cursor_id)) = after_cursor {
-            q = q.bind(cursor_created).bind(cursor_id);
+            // Keyset cursor: (created_at, id) for stable DESC ordering
+            query
+                .push(" AND (created_at < ")
+                .push_bind(cursor_created)
+                .push(" OR (created_at = ")
+                .push_bind(cursor_created)
+                .push(" AND id < ")
+                .push_bind(cursor_id)
+                .push("))");
+        }
+        query
+            .push(" ORDER BY created_at DESC, id DESC LIMIT ")
+            .push_bind(super::effective_limit(filter.limit));
+        // Offset pagination applies only in non-cursor mode.
+        if after_cursor.is_none()
+            && let Some(offset) = filter.offset
+        {
+            query.push(" OFFSET ").push_bind(i64::from(offset));
         }
 
-        let rows = q.fetch_all(&self.pool).await.map_err(map_db_error)?;
+        let rows =
+            query.build_query_as::<NcrRow>().fetch_all(&self.pool).await.map_err(map_db_error)?;
         rows.into_iter().map(Self::row_to_ncr).collect::<Result<Vec<_>>>()
     }
 
@@ -1598,26 +1544,12 @@ impl PgQualityRepository {
     }
 
     pub async fn count_ncrs_async(&self, filter: NonConformanceFilter) -> Result<u64> {
-        let mut sql = "SELECT COUNT(*) FROM non_conformances WHERE 1=1".to_string();
-        let mut param_idx = 1;
-
-        if filter.status.is_some() {
-            sql.push_str(&format!(" AND status = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.severity.is_some() {
-            sql.push_str(&format!(" AND severity = ${}", param_idx));
-        }
-
-        let mut q = sqlx::query_scalar::<_, i64>(&sql);
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-        if let Some(severity) = filter.severity {
-            q = q.bind(severity.to_string());
-        }
-
-        let count = q.fetch_one(&self.pool).await.map_err(map_db_error)?;
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT COUNT(*) FROM non_conformances WHERE 1=1",
+        );
+        push_ncr_filters(&mut query, &filter);
+        let count: i64 =
+            query.build_query_scalar().fetch_one(&self.pool).await.map_err(map_db_error)?;
         Ok(count as u64)
     }
 
@@ -1653,6 +1585,10 @@ impl PgQualityRepository {
         }
         if filter.hold_type.is_some() {
             sql.push_str(&format!(" AND hold_type = ${}", param_idx));
+            param_idx += 1;
+        }
+        if filter.location_id.is_some() {
+            sql.push_str(&format!(" AND location_id = ${}", param_idx));
         }
         if filter.active_only.unwrap_or(false) {
             sql.push_str(" AND released_at IS NULL");
@@ -1675,6 +1611,9 @@ impl PgQualityRepository {
         }
         if let Some(hold_type) = filter.hold_type {
             q = q.bind(hold_type.to_string());
+        }
+        if let Some(location_id) = filter.location_id {
+            q = q.bind(location_id);
         }
 
         let rows = q.fetch_all(&self.pool).await.map_err(map_db_error)?;

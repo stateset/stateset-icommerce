@@ -206,6 +206,8 @@ const nativeBinding = wrapNativeExports(loadNativeBinding(() => require('./nativ
 
 module.exports.Commerce = nativeBinding.Commerce;
 module.exports.KernelAudit = nativeBinding.KernelAudit;
+module.exports.Approvals = nativeBinding.Approvals;
+module.exports.Outbox = nativeBinding.Outbox;
 module.exports.EconomicAgentRuntime = nativeBinding.EconomicAgentRuntime;
 module.exports.Events = nativeBinding.Events;
 module.exports.CommerceEventSubscription = nativeBinding.CommerceEventSubscription;

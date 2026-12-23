@@ -153,6 +153,9 @@
 use futures as _;
 #[cfg(feature = "postgres")]
 use sqlx as _;
+// Declared only to turn on the driver's value types; see the workspace manifest.
+#[cfg(feature = "postgres")]
+use sqlx_postgres as _;
 
 mod accounts_payable;
 mod accounts_receivable;
@@ -185,6 +188,8 @@ mod lots;
 mod loyalty;
 pub mod maintenance;
 mod orders;
+#[cfg(feature = "events")]
+mod outbound_tls;
 mod payment_obligations;
 #[cfg(feature = "events")]
 mod payment_providers;
@@ -265,7 +270,7 @@ pub use carts::Carts;
 pub use channels::Channels;
 #[cfg(feature = "sqlite")]
 pub use commerce::kernel::{EconomicAgentRuntime, KernelAudit};
-pub use commerce::{Commerce, CommerceBackend, CommerceBuilder, CommerceHealth};
+pub use commerce::{Approvals, Commerce, CommerceBackend, CommerceBuilder, CommerceHealth, Outbox};
 pub use companies::Companies;
 pub use cost_accounting::CostAccounting;
 pub use credit::Credit;
@@ -372,8 +377,9 @@ pub use stateset_db::Database;
 pub use stateset_db::kernel::{QuorumSignerSeed, QuorumTrustedKey, StateProofSecurityPolicy};
 pub use stateset_db::{
     AnchoredPqFinalityCheckpoint, CHECKPOINT_ALG_ED25519, CHECKPOINT_ALG_HYBRID_SHA384,
-    CHECKPOINT_ALG_MLDSA87_SHA384, CheckpointVerificationKey, PqFinalityAnchorResult,
-    PqcCheckpointKey, PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry,
+    CHECKPOINT_ALG_MLDSA87_SHA384, CheckpointVerificationKey, KernelOutboxEvent,
+    KernelOutboxHealth, OutboxRelayOutcome, PqFinalityAnchorResult, PqcCheckpointKey,
+    PqcCheckpointKeyRecord, PqcCheckpointKeyRegistry, exponential_backoff_seconds,
     parse_pqc_checkpoint_key_registry,
 };
 // Re-export the durable HTTP idempotency store types for the HTTP layer
@@ -447,6 +453,12 @@ pub use stateset_core::{
     ApplyPaymentToInvoices,
     ApplyPromotionsRequest,
     ApplyPromotionsResult,
+    // Kernel approval queue types
+    ApprovalDecisionInput,
+    ApprovalEvidence,
+    ApprovalFilter,
+    ApprovalRequest,
+    ApprovalRequestStatus,
     ArAgingFilter,
     ArAgingSummary,
     ArPaymentApplication,
@@ -551,6 +563,7 @@ pub use stateset_core::{
     CreateAgentIdentity,
     CreateAgentValidationRequest,
     CreateAgentValidationResponse,
+    CreateApprovalRequest,
     CreateAutoPostingConfig,
     CreateBackorder,
     CreateBill,

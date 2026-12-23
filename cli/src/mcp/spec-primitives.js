@@ -13,10 +13,7 @@
  */
 
 import { CLI_VERSION } from '../config.js';
-import {
-  computeStateProofLeafSha384,
-  computeStateProofMerkleRootSha384,
-} from '../../bin/stateset-verify.js';
+import { buildLiveStateProof as buildStoreStateProof } from '../tools/state-proof-builder.js';
 
 const READ_NAME_PATTERN =
   /^(?:list|get|search|count|inspect|explain|simulate|verify|check|discover|preview|quote|calculate|estimate|summarize|show|read|query|export|audit_query|audit_summary|audit_export|audit_verify|commerce_quote|commerce_discover)/i;
@@ -142,65 +139,7 @@ async function safeList(fn) {
  * live Commerce instance.
  */
 async function buildLiveStateProof(commerce, storeId) {
-  const [orders, skus] = await Promise.all([
-    safeList(() => commerce?.orders?.list?.()),
-    safeList(() => commerce?.inventory?.list?.()),
-  ]);
-
-  const totalsByCurrency = {};
-  for (const order of orders) {
-    const ccy = String(order.currency || 'USD').toUpperCase();
-    const prev = Number(totalsByCurrency[ccy] || 0);
-    const amt = Number(order.totalAmountExact ?? order.totalAmount ?? order.total_amount ?? 0);
-    totalsByCurrency[ccy] = (prev + (Number.isFinite(amt) ? amt : 0)).toFixed(2);
-  }
-  const onHandBySku = {};
-  for (const item of skus) {
-    if (!item.sku) continue;
-    const prev = Number(onHandBySku[item.sku] || 0);
-    const qty = Number(item.onHand ?? item.quantityOnHand ?? item.total_on_hand ?? 0);
-    onHandBySku[item.sku] = String(prev + (Number.isFinite(qty) ? qty : 0));
-  }
-
-  const leaves = [
-    {
-      domain: 'gl_trial_balance',
-      record_count: 0,
-      summary: { total_debits: '0', total_credits: '0' },
-    },
-    {
-      domain: 'inventory_on_hand',
-      record_count: skus.length,
-      summary: { on_hand_by_sku: onHandBySku },
-    },
-    {
-      domain: 'kernel_audit_chain',
-      record_count: 0,
-      summary: { valid: true, head_hash: null, entries: 0 },
-    },
-    {
-      domain: 'orders_ledger',
-      record_count: orders.length,
-      summary: { totals_by_currency: totalsByCurrency },
-    },
-  ]
-    .sort((a, b) => a.domain.localeCompare(b.domain))
-    .map((leaf) => ({
-      ...leaf,
-      checksum_sha384: computeStateProofLeafSha384(leaf.domain, leaf.record_count, leaf.summary),
-    }));
-
-  return {
-    schema_version: 'stateset.state_proof.v1',
-    hash_algorithm: 'sha384-jcs-v1',
-    store_id: storeId || 'store:default',
-    generated_at: new Date().toISOString(),
-    audit_chain_head: null,
-    audit_chain_entries: 0,
-    audit_chain_valid: true,
-    leaves,
-    merkle_root_sha384: computeStateProofMerkleRootSha384(leaves),
-  };
+  return buildStoreStateProof({ commerce, storeId, safeList });
 }
 
 /**

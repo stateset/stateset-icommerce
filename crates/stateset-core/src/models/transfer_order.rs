@@ -135,10 +135,11 @@ impl TransferOrder {
         }
         let received =
             self.total_received() + self.items.iter().map(|i| i.quantity_variance).sum::<Decimal>();
-        let total = self.total_quantity();
         if received <= Decimal::ZERO {
             self.status
-        } else if received >= total {
+        } else if !self.items.is_empty()
+            && self.items.iter().all(|i| i.quantity_received + i.quantity_variance >= i.quantity)
+        {
             TransferOrderStatus::Received
         } else {
             TransferOrderStatus::PartiallyReceived

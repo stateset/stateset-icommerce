@@ -9,6 +9,7 @@ import {
   DocumentArrowDownIcon,
 } from '@heroicons/react/24/outline';
 import { useEmbeddedData } from '@/hooks/use-embedded-data';
+import { ApprovalOutboxPanel } from '@/components/governance/approval-outbox-panel';
 import { PqcStateProofPanel } from '@/components/governance/pqc-state-proof-panel';
 import {
   exportGovernanceAuditBundle,
@@ -38,9 +39,12 @@ function defaultWindow(): { validFrom: string; expiresAt: string } {
 }
 
 export default function GovernanceClient() {
-  const { data: overview, isLoading, error, refetch } = useEmbeddedData(() =>
-    getGovernanceOverview(),
-  );
+  const {
+    data: overview,
+    isLoading,
+    error,
+    refetch,
+  } = useEmbeddedData(() => getGovernanceOverview());
 
   // Offline audit bundle export & verification state
   const [bundleInput, setBundleInput] = useState('');
@@ -433,7 +437,9 @@ export default function GovernanceClient() {
                       <td className="py-2 pr-4 text-right font-mono font-semibold">
                         {budget.availableAmount} {budget.currency}
                       </td>
-                      <td className="py-2 pr-4 font-mono text-xs">{budget.expiresAt.slice(0, 10)}</td>
+                      <td className="py-2 pr-4 font-mono text-xs">
+                        {budget.expiresAt.slice(0, 10)}
+                      </td>
                       <td className="py-2">
                         <Button
                           variant="secondary"
@@ -654,6 +660,8 @@ export default function GovernanceClient() {
           )}
         </CardContent>
       </Card>
+      {/* Multi-Agent Approval Queue & Durable Outbox Control Plane */}
+      <ApprovalOutboxPanel />
     </div>
   );
 }

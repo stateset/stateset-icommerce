@@ -112,15 +112,15 @@ where
         return check_ip(ip, &parsed.host);
     }
 
-    // Handle ambiguous single-integer IPv4 literals (e.g., 2130706433).
-    if let Some(ip) = parse_decimal_ipv4_literal(&parsed.host) {
-        return check_ip(IpAddr::V4(ip), &parsed.host);
-    }
     if is_ambiguous_ipv4_encoding_host(&parsed.host) {
         return Err(A2AError::SsrfBlocked(format!(
             "ambiguous IPv4 host encoding is not allowed: {}",
             parsed.host
         )));
+    }
+    // Handle single-integer decimal IPv4 literals (e.g., 2130706433).
+    if let Some(ip) = parse_decimal_ipv4_literal(&parsed.host) {
+        return check_ip(IpAddr::V4(ip), &parsed.host);
     }
 
     validate_hostname_syntax(&parsed.host)?;
@@ -375,9 +375,9 @@ fn is_ambiguous_ipv4_encoding_host(host: &str) -> bool {
         }
     }
 
-    // Single-integer decimal literals are already handled by parse_decimal_ipv4_literal.
+    // Reject hex or leading-zero single-integer literals (octal ambiguity such as 017700000001).
     if labels.len() == 1 {
-        return saw_hex;
+        return saw_hex || (labels[0].len() > 1 && labels[0].starts_with('0'));
     }
 
     saw_hex
@@ -472,7 +472,36 @@ fn blocked_ipv6_reason(ip: Ipv6Addr) -> Option<&'static str> {
         return Some("unspecified IP");
     }
 
-    let [s0, s1, _, _, _, _, _, _] = ip.segments();
+    let [s0, s1, s2, s3, s4, s5, _, _] = ip.segments();
+
+    // ::/96 (deprecated IPv4-compatible IPv6)
+    if s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 {
+        return Some("IPv4-compatible IPv6 address");
+    }
+    // ::ffff:0:0:0/96 (SIIT IPv4-translated, RFC 2765)
+    if s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0xffff && s5 == 0 {
+        return Some("IPv4-translated IPv6 address");
+    }
+    // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
+    if s0 == 0x0064 && s1 == 0xff9b && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 {
+        return Some("NAT64 IPv6 address");
+    }
+    // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
+    if s0 == 0x0064 && s1 == 0xff9b && s2 == 0x0001 {
+        return Some("NAT64 local-use IPv6 address");
+    }
+    // 100::/64 (discard-only prefix, RFC 6666)
+    if s0 == 0x0100 && s1 == 0 && s2 == 0 && s3 == 0 {
+        return Some("reserved/discard IPv6 address");
+    }
+    // 2002::/16 (6to4 tunneling, RFC 3056)
+    if s0 == 0x2002 {
+        return Some("6to4 IPv6 address");
+    }
+    // 2001::/32 (Teredo tunneling, RFC 4380)
+    if s0 == 0x2001 && s1 == 0x0000 {
+        return Some("Teredo IPv6 address");
+    }
 
     // fc00::/7 (unique-local)
     if (s0 & 0xfe00) == 0xfc00 {
@@ -937,5 +966,31 @@ mod tests {
         let err = validate_url_with_resolver("https://api.example.com/hook", |_host, _port| vec![])
             .unwrap_err();
         assert!(matches!(err, A2AError::SsrfBlocked(_)));
+    }
+
+    #[test]
+    fn rejects_single_label_octal_ipv4_literal() {
+        // 017700000001 in octal == 127.0.0.1; leading-zero single-label must be blocked.
+        let err = validate_url("http://017700000001/hook").unwrap_err();
+        assert!(matches!(err, A2AError::SsrfBlocked(_)));
+        // 010 in octal == 8 (decimal 10) — leading-zero single-label must also be blocked.
+        let err2 = validate_url("http://010/hook").unwrap_err();
+        assert!(matches!(err2, A2AError::SsrfBlocked(_)));
+    }
+
+    #[test]
+    fn rejects_ipv6_encapsulation_and_transition_ranges() {
+        for url in [
+            "http://[::127.0.0.1]/hook",
+            "http://[64:ff9b::127.0.0.1]/hook",
+            "http://[64:ff9b:1::10.0.0.1]/hook",
+            "http://[::ffff:0:127.0.0.1]/hook",
+            "http://[2002:7f00:0001::1]/hook",
+            "http://[2001::1]/hook",
+            "http://[100::1]/hook",
+        ] {
+            let err = validate_url(url).unwrap_err();
+            assert!(matches!(err, A2AError::SsrfBlocked(_)), "expected SsrfBlocked for {url}");
+        }
     }
 }

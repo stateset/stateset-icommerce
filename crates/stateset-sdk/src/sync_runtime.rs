@@ -17,11 +17,20 @@ use uuid::Uuid;
 
 const DEFAULT_SYNC_RUNTIME_ENV_PREFIX: &str = "STATESET_SYNC_";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum SyncRuntimeAuth {
     ApiKey(String),
     BearerToken(String),
+}
+
+impl std::fmt::Debug for SyncRuntimeAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ApiKey(_) => f.debug_tuple("ApiKey").field(&"[REDACTED]").finish(),
+            Self::BearerToken(_) => f.debug_tuple("BearerToken").field(&"[REDACTED]").finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -400,7 +409,7 @@ impl SyncRuntime {
 
     /// Return the number of retained push confirmations available for inspection.
     #[must_use]
-    pub fn confirmation_count(&self) -> usize {
+    pub const fn confirmation_count(&self) -> usize {
         self.engine.confirmation_count()
     }
 
@@ -524,7 +533,7 @@ impl SyncRuntime {
 
     /// Return the number of dead-lettered events retained by the runtime.
     #[must_use]
-    pub fn dead_letter_count(&self) -> usize {
+    pub const fn dead_letter_count(&self) -> usize {
         self.engine.dead_letter_count()
     }
 

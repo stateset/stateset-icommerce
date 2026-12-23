@@ -302,6 +302,17 @@ impl NegotiationEngine {
             });
         }
 
+        if amount <= Decimal::ZERO {
+            return Err(A2AError::validation("counter-offer amount must be greater than zero"));
+        }
+
+        let from_agent_id = from_agent.into();
+        if from_agent_id != negotiation.buyer_agent_id
+            && from_agent_id != negotiation.seller_agent_id
+        {
+            return Err(A2AError::validation("counter-offer sender must be the buyer or seller"));
+        }
+
         let now = Utc::now();
 
         // Check expiry.
@@ -311,8 +322,12 @@ impl NegotiationEngine {
             return Err(A2AError::Validation("negotiation has expired".into()));
         }
 
-        // Increment round.
-        negotiation.rounds += 1;
+        // Increment round with checked arithmetic.
+        let next_round = negotiation
+            .rounds
+            .checked_add(1)
+            .ok_or(A2AError::NegotiationLimitExceeded { max_rounds: negotiation.max_rounds })?;
+        negotiation.rounds = next_round;
 
         // Reject if max rounds exceeded.
         if negotiation.rounds > negotiation.max_rounds {
@@ -320,8 +335,6 @@ impl NegotiationEngine {
             negotiation.updated_at = now;
             return Err(A2AError::NegotiationLimitExceeded { max_rounds: negotiation.max_rounds });
         }
-
-        let from_agent_id = from_agent.into();
 
         // Record the offer.
         let offer = Offer {
@@ -384,8 +397,13 @@ impl NegotiationEngine {
             ));
         }
 
+        let now = Utc::now();
+        if now >= negotiation.expires_at {
+            return Err(A2AError::Validation("negotiation has expired".into()));
+        }
+
         negotiation.status = NegotiationStatus::Accepted;
-        negotiation.updated_at = Utc::now();
+        negotiation.updated_at = now;
         Ok(negotiation)
     }
 
@@ -440,21 +458,19 @@ impl NegotiationEngine {
         let is_from_seller = from_agent_id == negotiation.seller_agent_id;
 
         // Buyer's offer triggers seller's auto-accept rule.
-        if is_from_buyer {
-            if let Some(threshold) = negotiation.auto_accept_below {
-                if offer_amount >= threshold {
-                    return AutoDecision::Accept;
-                }
-            }
+        if is_from_buyer
+            && let Some(threshold) = negotiation.auto_accept_below
+            && offer_amount >= threshold
+        {
+            return AutoDecision::Accept;
         }
 
         // Seller's counter-offer triggers buyer's auto-reject rule.
-        if is_from_seller {
-            if let Some(threshold) = negotiation.auto_reject_above {
-                if offer_amount >= threshold {
-                    return AutoDecision::Reject;
-                }
-            }
+        if is_from_seller
+            && let Some(threshold) = negotiation.auto_reject_above
+            && offer_amount >= threshold
+        {
+            return AutoDecision::Reject;
         }
 
         AutoDecision::Continue
@@ -723,5 +739,38 @@ mod tests {
         assert_eq!(deserialized.currency, neg.currency);
         assert_eq!(deserialized.rounds, neg.rounds);
         assert_eq!(deserialized.offers.len(), neg.offers.len());
+    }
+
+    #[test]
+    fn rejects_non_participant_and_non_positive_counter_offer() {
+        let neg = sample_negotiation();
+        let err = NegotiationEngine::counter_offer(neg.clone(), "outsider_agent", dec!(110), None)
+            .unwrap_err();
+        assert!(matches!(err, A2AError::Validation(_)));
+
+        let err_zero =
+            NegotiationEngine::counter_offer(neg.clone(), "seller_agent_1", dec!(0), None)
+                .unwrap_err();
+        assert!(matches!(err_zero, A2AError::Validation(_)));
+
+        let err_neg =
+            NegotiationEngine::counter_offer(neg, "seller_agent_1", dec!(-5), None).unwrap_err();
+        assert!(matches!(err_neg, A2AError::Validation(_)));
+    }
+
+    #[test]
+    fn cannot_accept_expired_negotiation() {
+        let neg = NegotiationEngine::create(
+            "buyer",
+            "seller",
+            dec!(100),
+            "USD",
+            5,
+            Utc::now() - Duration::seconds(1),
+            None,
+            None,
+        );
+        let err = NegotiationEngine::accept(neg).unwrap_err();
+        assert!(matches!(err, A2AError::Validation(_)));
     }
 }

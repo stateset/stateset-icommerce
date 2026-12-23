@@ -46,7 +46,7 @@ impl From<stateset_core::TaxJurisdiction> for TaxJurisdiction {
             parent_id: j.parent_id.map(|u| u.to_string()),
             name: j.name,
             code: j.code,
-            level: format!("{:?}", j.level).to_lowercase(),
+            level: j.level.to_string(),
             country_code: j.country_code,
             state_code: j.state_code,
             county: j.county,
@@ -159,7 +159,7 @@ impl From<stateset_core::TaxExemption> for TaxExemption {
         Self {
             id: e.id.to_string(),
             customer_id: e.customer_id.to_string(),
-            exemption_type: format!("{:?}", e.exemption_type).to_lowercase(),
+            exemption_type: e.exemption_type.to_string(),
             certificate_number: e.certificate_number,
             issuing_authority: e.issuing_authority,
             jurisdiction_ids: e.jurisdiction_ids.iter().map(|u| u.to_string()).collect(),
@@ -214,8 +214,8 @@ impl From<stateset_core::TaxSettings> for TaxSettings {
         Self {
             id: s.id.to_string(),
             enabled: s.enabled,
-            calculation_method: format!("{:?}", s.calculation_method).to_lowercase(),
-            compound_method: format!("{:?}", s.compound_method).to_lowercase(),
+            calculation_method: s.calculation_method.to_string(),
+            compound_method: s.compound_method.to_string(),
             tax_shipping: s.tax_shipping,
             tax_handling: s.tax_handling,
             tax_gift_wrap: s.tax_gift_wrap,
@@ -718,7 +718,7 @@ impl TaxApi {
     fn create_rate(
         &self,
         jurisdiction_id: String,
-        rate: f64,
+        rate: &Bound<'_, PyAny>,
         name: String,
         effective_from: String,
         tax_type: Option<String>,
@@ -748,7 +748,7 @@ impl TaxApi {
                 .map(parse_product_tax_category)
                 .transpose()?
                 .unwrap_or_default(),
-            rate: decimal_from_f64(rate, "rate")?,
+            rate: parse_decimal_any(rate, "rate")?,
             name,
             description,
             is_compound: is_compound.unwrap_or(false),
@@ -1085,7 +1085,7 @@ impl TaxApi {
         line1: Option<String>,
         line2: Option<String>,
         customer_id: Option<String>,
-        shipping_amount: Option<f64>,
+        shipping_amount: Option<&Bound<'_, PyAny>>,
         currency: Option<String>,
         transaction_date: Option<String>,
         prices_include_tax: Option<bool>,
@@ -1130,7 +1130,7 @@ impl TaxApi {
             },
             billing_address: None,
             customer_id: parse_optional_uuid(customer_id.as_deref(), "customer_id")?,
-            shipping_amount: optional_decimal_from_f64(shipping_amount, "shipping_amount")?,
+            shipping_amount: parse_optional_decimal_any(shipping_amount, "shipping_amount")?,
             currency: parse_optional_currency(currency.as_deref(), "currency")?
                 .unwrap_or(CurrencyCode::USD),
             transaction_date: parse_optional_date(transaction_date.as_deref(), "transaction_date")?,
@@ -1150,8 +1150,8 @@ impl TaxApi {
     #[allow(clippy::too_many_arguments)]
     fn calculate_for_item(
         &self,
-        unit_price: f64,
-        quantity: f64,
+        unit_price: &Bound<'_, PyAny>,
+        quantity: &Bound<'_, PyAny>,
         country: String,
         category: Option<String>,
         state: Option<String>,
@@ -1177,8 +1177,8 @@ impl TaxApi {
         let tax = commerce
             .tax()
             .calculate_for_item(
-                decimal_from_f64(unit_price, "unit_price")?,
-                decimal_from_f64(quantity, "quantity")?,
+                parse_decimal_any(unit_price, "unit_price")?,
+                parse_decimal_any(quantity, "quantity")?,
                 tax_cat,
                 &address,
             )

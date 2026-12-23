@@ -533,6 +533,13 @@ export const TOOL_PERMISSIONS = {
   audit_verify_pq_finality: 'read',
   audit_list_pq_finality_checkpoints: 'read',
   audit_anchor_pq_finality: 'admin',
+  kernel_list_approvals: 'read',
+  kernel_get_approval: 'read',
+  kernel_create_approval: 'write',
+  kernel_decide_approval: 'admin',
+  outbox_delivery_health: 'read',
+  outbox_list_dead_letters: 'read',
+  outbox_redrive_dead_letter: 'admin',
 
   // Policy Engine
   evaluate_policy: 'read',
@@ -1072,7 +1079,7 @@ export const TOOL_PERMISSIONS = {
   // maintenance.js
   backup_database: 'write',
   restore_database: 'write',
-  export_full_data: 'read',
+  export_full_data: 'write',
   import_full_data: 'write',
   list_portable_domains: 'read',
   // payment-obligations.js
@@ -1228,6 +1235,93 @@ export const TOOL_PERMISSIONS = {
   submit_vendor_return: 'write',
   process_vendor_return: 'write',
   cancel_vendor_return: 'write',
+  // Tools that their modules registered after this map was last completed.
+  // The gate refuses a tool that has no entry here, so each one was denied.
+  // accounts-payable.js
+  list_bill_payments: 'read',
+  get_payments_for_bill: 'read',
+  get_ap_supplier_summary: 'read',
+  get_bill_payment_allocations: 'read',
+  get_payment_run_bills: 'read',
+  // accounts-receivable.js
+  get_customer_ar_summary: 'read',
+  get_invoices_due_for_dunning: 'read',
+  list_collection_activities: 'read',
+  generate_ar_statement: 'read',
+  // cost-accounting.js
+  list_cost_layers: 'read',
+  list_cost_transactions: 'read',
+  list_cost_variances: 'read',
+  get_cost_variance_summary: 'read',
+  list_cost_adjustments: 'read',
+  get_cost_layer: 'read',
+  get_cost_adjustment: 'read',
+  get_cost_rollup: 'read',
+  check_cost_accounting_books_close: 'read',
+  // credit.js
+  get_credit_aging_report: 'read',
+  list_credit_holds: 'read',
+  get_active_credit_holds: 'read',
+  list_credit_applications: 'read',
+  list_credit_transactions: 'read',
+  get_credit_hold: 'read',
+  get_credit_application: 'read',
+  // fulfillment.js
+  list_pack_tasks: 'read',
+  get_pack_task: 'read',
+  list_pack_cartons: 'read',
+  list_carton_items: 'read',
+  list_ship_tasks: 'read',
+  get_ship_task: 'read',
+  // general-ledger.js
+  get_gl_account_hierarchy: 'read',
+  get_gl_account_transactions: 'read',
+  // import.js
+  configure_checkout_com_webhooks: 'write',
+  configure_adyen_webhooks: 'write',
+  // inventory.js
+  list_inventory_items: 'read',
+  get_inventory_reorder_needed: 'read',
+  get_inventory_transactions: 'read',
+  get_inventory_reservation: 'read',
+  list_inventory_reservations_by_reference: 'read',
+  // lots.js
+  trace_lot: 'read',
+  get_lot_certificates: 'read',
+  get_lot_locations: 'read',
+  get_lot_parents: 'read',
+  get_lot_children: 'read',
+  get_lot_transactions: 'read',
+  // manufacturing.js
+  get_work_order_tasks: 'read',
+  get_work_order_materials: 'read',
+  // payments.js
+  list_customer_payment_methods: 'read',
+  // quality.js
+  list_defect_codes: 'read',
+  get_defect_code: 'read',
+  // serials.js
+  get_serial_history: 'read',
+  get_serial_reservation: 'read',
+  // shipments.js
+  get_shipment_items: 'read',
+  get_shipment_events: 'read',
+  // warehouse.js
+  list_warehouse_zones: 'read',
+  list_warehouse_bins: 'read',
+  get_bin_levels: 'read',
+  get_bin_levels_for_sku: 'read',
+  get_warehouse_sku_inventory: 'read',
+  get_warehouse_sku_on_hand: 'read',
+  list_warehouse_movements: 'read',
+  get_warehouse_zone: 'read',
+  get_warehouse_bin: 'read',
+  get_location_inventory: 'read',
+  list_location_inventory: 'read',
+  // warranties.js
+  list_warranty_claims: 'read',
+  get_warranty_claim: 'read',
+  get_claims_for_warranty: 'read',
 };
 
 // ============================================================================

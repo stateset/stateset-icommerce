@@ -45,6 +45,7 @@ mod integration_field_mappings;
 mod integration_mappings;
 mod inventory;
 mod invoices;
+mod kernel_approvals;
 mod kernel_executor;
 mod kernel_outbox;
 mod ledger_close;
@@ -144,6 +145,7 @@ pub use integration_field_mappings::*;
 pub use integration_mappings::*;
 pub use inventory::*;
 pub use invoices::*;
+pub use kernel_approvals::*;
 pub use kernel_executor::*;
 pub use kernel_outbox::*;
 pub use lots::*;
@@ -686,6 +688,18 @@ impl PostgresDatabase {
             "135_kernel_pq_finality_checkpoints",
             include_str!("migrations/135_kernel_pq_finality_checkpoints.sql"),
         ));
+        migrations.push((
+            "136_payment_exact_money",
+            include_str!("migrations/136_payment_exact_money.sql"),
+        ));
+        migrations.push((
+            "137_document_exact_money",
+            include_str!("migrations/137_document_exact_money.sql"),
+        ));
+        migrations
+            .push(("138_money_precision", include_str!("migrations/138_money_precision.sql")));
+        migrations
+            .push(("139_kernel_approvals", include_str!("migrations/139_kernel_approvals.sql")));
         migrations
     }
 
@@ -854,6 +868,11 @@ impl PostgresDatabase {
     /// Get the durable kernel outbox consumer API.
     pub fn kernel_outbox(&self) -> PgKernelOutboxRepository {
         PgKernelOutboxRepository::new(self.pool.clone())
+    }
+
+    /// Get the durable kernel approval queue repository.
+    pub fn kernel_approvals(&self) -> PgKernelApprovalRepository {
+        PgKernelApprovalRepository::new(self.pool.clone())
     }
 
     /// Create an envelope-aware executor governed by the supplied policy revision.
@@ -1610,6 +1629,24 @@ fn shared_runtime() -> stateset_core::Result<&'static tokio::runtime::Runtime> {
     let rt = tokio::runtime::Runtime::new()
         .map_err(|e| CommerceError::Internal(format!("Failed to create runtime: {e}")))?;
     Ok(SHARED_RUNTIME.get_or_init(|| rt))
+}
+
+/// Drive an async Postgres future on the shared runtime via a blocking channel,
+/// safe from both `tokio::task::spawn_blocking` threads and non-Tokio threads.
+///
+/// Must not be invoked directly on an async worker thread (callers on async
+/// runtimes use `AppState::run_blocking` or the `*_async` methods directly).
+pub(crate) fn drive_blocking<T: Send + 'static>(
+    future: impl Future<Output = stateset_core::Result<T>> + Send + 'static,
+) -> stateset_core::Result<T> {
+    let runtime = shared_runtime()?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    runtime.spawn(async move {
+        let _ = sender.send(future.await);
+    });
+    receiver.recv().map_err(|error| {
+        CommerceError::DatabaseError(format!("postgres background task failed: {error}"))
+    })?
 }
 
 /// Drive an async Postgres future to completion on a dedicated blocking runtime.

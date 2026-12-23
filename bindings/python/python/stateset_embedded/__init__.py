@@ -19,6 +19,11 @@ Example:
 from stateset_embedded.stateset_embedded import (
     Commerce,
     KernelAudit,
+    Approvals,
+    ApprovalRequest,
+    Outbox,
+    KernelOutboxEvent,
+    KernelOutboxHealth,
     EconomicAgentRuntime,
     RedSnapshot,
     MetricsSnapshot,
@@ -418,11 +423,16 @@ from stateset_embedded.openai import (
     execute_openai_tool_calls,
 )
 
-__version__ = "2.7.0"
+__version__ = "2.8.0"
 
 __all__ = [
     "KernelAudit",
     "EconomicAgentRuntime",
+    "Approvals",
+    "ApprovalRequest",
+    "Outbox",
+    "KernelOutboxEvent",
+    "KernelOutboxHealth",
     "RedSnapshot",
     "MetricsSnapshot",
     "CommerceHealth",

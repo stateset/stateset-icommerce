@@ -6,7 +6,10 @@
  * - Exposes live delivery stats for `/api/server/push`, `/api/server/doctor`, and Prometheus `/metrics`.
  */
 
-import { validateOutboundWebhookUrl } from './outbound-webhooks.js';
+import {
+  assertOutboundUrlSafeAtDispatch,
+  validateOutboundWebhookUrl,
+} from './outbound-webhooks.js';
 
 function maskRelayUrl(rawUrl) {
   if (!rawUrl) return null;
@@ -75,8 +78,12 @@ export class PushNotificationDispatcher {
   }
 
   async _postOnce(payload) {
-    const res = await fetch(this.relayUrl, {
+    const safeUrl = await assertOutboundUrlSafeAtDispatch(this.relayUrl, {
+      allowHttpLoopback: true,
+    });
+    const res = await fetch(safeUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(this.timeoutMs),

@@ -38,12 +38,12 @@ uuid = { workspace = true }
 # because serde_jcs 0.1.0 sorts object keys by escaped form — see that module).
 ryu-js = "0.2"
 aes-gcm = "0.10"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 hkdf = "0.12"
 ml-kem = { version = "0.3.2", features = ["zeroize"], optional = true }
 ml-dsa = { version = "0.1.1", features = ["zeroize"], optional = true }
 slh-dsa = { version = "0.2.0-rc.5", features = ["zeroize"], optional = true }
-rand = "0.8"
+rand = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 subtle = "2"
 thiserror = { workspace = true }

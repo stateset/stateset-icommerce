@@ -177,7 +177,11 @@ export const taxTools = [
           postalCode: z.string().optional().describe('Postal/ZIP code'),
         })
         .describe('Shipping address for tax jurisdiction determination'),
-      shippingAmount: z.number().optional().describe('Shipping amount (may be taxable)'),
+      shippingAmount: z
+        .number()
+        .nonnegative()
+        .optional()
+        .describe('Shipping amount (may be taxable)'),
       customerId: z.string().optional().describe('Customer ID for exemption lookup'),
     },
     permission: 'read',
@@ -605,8 +609,9 @@ export const taxTools = [
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
       const { cartId } = params;
-      // The Node binding has no cart-tax entry point, so this composes the
-      // engine's `Commerce::calculate_cart_tax` from binding pieces: the same
+      // The binding's `calculateCartTax` always writes the cart, and a preview
+      // must not. So this composes the engine's `Commerce::calculate_cart_tax`
+      // from binding pieces, and writes only with --apply: the same
       // address mapping, the same line mapping (standard tax category), the
       // cart's shipping amount, then `set_tax` with the engine's exact total.
       const cart = await commerce.carts.get(cartId);

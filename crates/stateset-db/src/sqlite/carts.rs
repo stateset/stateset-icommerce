@@ -21,9 +21,9 @@ use stateset_core::{
     CartStatus, CartX402Payment, CheckoutResult, CommerceError, CreateCart, CreateOrder,
     CreateOrderItem, CurrencyCode, CustomerId, OrderId, OrderStatus, PaymentStatus, ProductId,
     Result, SetCartPayment, SetCartShipping, SetCartX402Payment, ShippingRate, UpdateCart,
-    UpdateCartItem, X402AwaitingSettlementData, X402CheckoutResult, X402IntentCreatedData,
-    X402IntentStatus, X402PaymentRequiredData, validate_batch_size, validate_currency_code,
-    validate_email, validate_price,
+    UpdateCartItem, X402Asset, X402AwaitingSettlementData, X402CheckoutResult,
+    X402IntentCreatedData, X402IntentStatus, X402Network, X402PaymentRequiredData,
+    validate_batch_size, validate_currency_code, validate_email, validate_price,
 };
 use uuid::Uuid;
 
@@ -41,12 +41,12 @@ impl SqliteCartRepository {
         input: UpdateCart,
     ) -> Result<Cart> {
         let now = Utc::now();
-        if let Some(discount) = input.discount_amount {
-            if discount < Decimal::ZERO {
-                return Err(CommerceError::ValidationError(format!(
-                    "Cart discount must not be negative, got {discount}"
-                )));
-            }
+        if let Some(discount) = input.discount_amount
+            && discount < Decimal::ZERO
+        {
+            return Err(CommerceError::ValidationError(format!(
+                "Cart discount must not be negative, got {discount}"
+            )));
         }
 
         let mut updates = vec!["updated_at = ?"];
@@ -1255,9 +1255,108 @@ impl SqliteCartRepository {
         }
     }
 
-    /// Finalize x402 checkout after payment settlement
-    fn finalize_x402_checkout(&self, cart_id: CartId) -> Result<X402CheckoutResult> {
+    /// Finalize x402 checkout after verifying the settled payment intent against
+    /// the locked cart inside the same transaction.
+    fn finalize_x402_checkout(
+        &self,
+        cart_id: CartId,
+        intent_id: Uuid,
+        payee_address: &str,
+    ) -> Result<X402CheckoutResult> {
+        let wrap = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
         let result = with_immediate_transaction(&self.pool, |tx| {
+            let cart = Self::load_cart_with_conn(tx, cart_id)
+                .map_err(wrap)?
+                .ok_or_else(|| wrap(CommerceError::NotFound))?;
+            if cart.status == CartStatus::Completed
+                && let (Some(order_id), Some(order_number)) =
+                    (cart.order_id, cart.order_number.clone())
+            {
+                return Ok(CheckoutResult {
+                    cart_id,
+                    order_id,
+                    order_number,
+                    payment_id: None,
+                    total_charged: cart.grand_total,
+                    currency: cart.currency,
+                });
+            }
+            if !cart.is_checkoutable_status() {
+                return Err(wrap(CommerceError::Conflict(format!(
+                    "Cart cannot be checked out in status: {}",
+                    cart.status
+                ))));
+            }
+            let x402_payment = cart.x402_payment.as_ref().ok_or_else(|| {
+                wrap(CommerceError::ValidationError(
+                    "x402 payment not configured. Call set_x402_payment first".to_string(),
+                ))
+            })?;
+            let expected_amount =
+                crate::rules::x402::cart_expected_amount(cart.grand_total, x402_payment.asset)
+                    .map_err(wrap)?;
+
+            type VerifyIntentRow = (String, i64, String, String, String, Option<String>);
+            let intent_row: VerifyIntentRow = tx
+                .query_row(
+                    "SELECT status, amount, asset, network, payee_address, cart_id FROM x402_payment_intents WHERE id = ?",
+                    [intent_id.to_string()],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .ok_or_else(|| wrap(CommerceError::NotFound))?;
+
+            let (status_str, amount_i64, asset_str, network_str, intent_payee, intent_cart_id) =
+                intent_row;
+            let status: X402IntentStatus = status_str.parse().map_err(|_| {
+                wrap(CommerceError::DatabaseError(format!(
+                    "Invalid x402_payment_intents.status '{status_str}'"
+                )))
+            })?;
+            if status != X402IntentStatus::Settled {
+                return Err(wrap(CommerceError::Conflict(format!(
+                    "x402 payment intent {intent_id} is {status}, not settled"
+                ))));
+            }
+            let intent_asset: X402Asset = asset_str.parse().map_err(|_| {
+                wrap(CommerceError::DatabaseError(format!(
+                    "Invalid x402_payment_intents.asset '{asset_str}'"
+                )))
+            })?;
+            let intent_network: X402Network = network_str.parse().map_err(|_| {
+                wrap(CommerceError::DatabaseError(format!(
+                    "Invalid x402_payment_intents.network '{network_str}'"
+                )))
+            })?;
+            let intent_amount = u64::try_from(amount_i64).map_err(|_| {
+                wrap(CommerceError::DatabaseError(format!(
+                    "Invalid negative x402_payment_intents.amount {amount_i64}"
+                )))
+            })?;
+            if intent_cart_id.as_deref() != Some(cart_id.to_string().as_str()) {
+                return Err(wrap(CommerceError::Conflict(format!(
+                    "x402 payment intent {intent_id} is not bound to cart {cart_id}"
+                ))));
+            }
+            if intent_amount != expected_amount
+                || intent_asset != x402_payment.asset
+                || intent_network != x402_payment.network
+                || !intent_payee.trim().eq_ignore_ascii_case(payee_address.trim())
+            {
+                return Err(wrap(CommerceError::Conflict(format!(
+                    "Settled x402 payment intent {intent_id} does not match locked cart total/asset/network/payee"
+                ))));
+            }
+
             self.complete_checkout_in_tx(tx, cart_id, true, true)
         })?;
         Ok(X402CheckoutResult::Completed(result))
@@ -1367,6 +1466,46 @@ impl SqliteCartRepository {
     }
 }
 
+/// Append the predicates of a [`CartFilter`]. `list` and `count` both build
+/// their query from this, so a filtered count always describes the filtered
+/// list.
+fn push_cart_filters(
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    filter: &CartFilter,
+) {
+    if let Some(customer_id) = &filter.customer_id {
+        sql.push_str(" AND customer_id = ?");
+        params.push(Box::new(customer_id.to_string()));
+    }
+    if let Some(email) = &filter.customer_email {
+        sql.push_str(" AND customer_email = ?");
+        params.push(Box::new(email.clone()));
+    }
+    if let Some(status) = &filter.status {
+        sql.push_str(" AND status = ?");
+        params.push(Box::new(status.to_string()));
+    }
+    if let Some(has_items) = filter.has_items {
+        if has_items {
+            sql.push_str(" AND id IN (SELECT DISTINCT cart_id FROM cart_items)");
+        } else {
+            sql.push_str(" AND id NOT IN (SELECT DISTINCT cart_id FROM cart_items)");
+        }
+    }
+    if filter.is_abandoned == Some(true) {
+        sql.push_str(" AND status = 'abandoned'");
+    }
+    if let Some(from) = &filter.created_after {
+        sql.push_str(" AND created_at >= ?");
+        params.push(Box::new(from.to_rfc3339()));
+    }
+    if let Some(to) = &filter.created_before {
+        sql.push_str(" AND created_at <= ?");
+        params.push(Box::new(to.to_rfc3339()));
+    }
+}
+
 impl CartRepository for SqliteCartRepository {
     fn create(&self, input: CreateCart) -> Result<Cart> {
         let mut conn = self.conn()?;
@@ -1430,37 +1569,7 @@ impl CartRepository for SqliteCartRepository {
         let conn = self.conn()?;
         let mut sql = "SELECT * FROM carts WHERE 1=1".to_string();
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
-
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(email) = &filter.customer_email {
-            sql.push_str(" AND customer_email = ?");
-            params.push(Box::new(email.clone()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params.push(Box::new(status.to_string()));
-        }
-        if let Some(has_items) = &filter.has_items {
-            if *has_items {
-                sql.push_str(" AND id IN (SELECT DISTINCT cart_id FROM cart_items)");
-            } else {
-                sql.push_str(" AND id NOT IN (SELECT DISTINCT cart_id FROM cart_items)");
-            }
-        }
-        if let Some(true) = &filter.is_abandoned {
-            sql.push_str(" AND status = 'abandoned'");
-        }
-        if let Some(from) = &filter.created_after {
-            sql.push_str(" AND created_at >= ?");
-            params.push(Box::new(from.to_rfc3339()));
-        }
-        if let Some(to) = &filter.created_before {
-            sql.push_str(" AND created_at <= ?");
-            params.push(Box::new(to.to_rfc3339()));
-        }
+        push_cart_filters(&mut sql, &mut params, &filter);
 
         sql.push_str(" ORDER BY created_at DESC");
 
@@ -1723,22 +1832,19 @@ impl CartRepository for SqliteCartRepository {
     }
 
     fn complete_with_x402(&self, id: CartId, payee_address: &str) -> Result<X402CheckoutResult> {
-        use rust_decimal::prelude::ToPrimitive;
-
         let cart = self.get(id)?.ok_or(CommerceError::NotFound)?;
 
-        if cart.status == CartStatus::Completed {
-            if let (Some(order_id), Some(order_number)) = (cart.order_id, cart.order_number.clone())
-            {
-                return Ok(X402CheckoutResult::Completed(CheckoutResult {
-                    cart_id: id,
-                    order_id,
-                    order_number,
-                    payment_id: None,
-                    total_charged: cart.grand_total,
-                    currency: cart.currency,
-                }));
-            }
+        if cart.status == CartStatus::Completed
+            && let (Some(order_id), Some(order_number)) = (cart.order_id, cart.order_number.clone())
+        {
+            return Ok(X402CheckoutResult::Completed(CheckoutResult {
+                cart_id: id,
+                order_id,
+                order_number,
+                payment_id: None,
+                total_charged: cart.grand_total,
+                currency: cart.currency,
+            }));
         }
 
         // A cancelled/abandoned/expired cart must never be minted into an order.
@@ -1763,35 +1869,95 @@ impl CartRepository for SqliteCartRepository {
             )
         })?;
 
-        // Calculate amount in smallest unit
-        let decimals = x402_payment.asset.decimals();
-        let multiplier = rust_decimal::Decimal::from(10u64.pow(u32::from(decimals)));
-        let amount_scaled = cart.grand_total * multiplier;
-        let amount = amount_scaled.to_u64().unwrap_or(0);
+        // Calculate exact amount in smallest unit (never silently truncate to 0 on overflow)
+        let amount =
+            crate::rules::x402::cart_expected_amount(cart.grand_total, x402_payment.asset)?;
         let amount_display = format!("{:.6} {}", cart.grand_total, x402_payment.asset);
 
-        // Check if there's an existing intent
-        if let Some(intent_id) = x402_payment.intent_id {
-            // Get the intent status from x402_payment_intents table
-            let conn = self.conn()?;
+        let conn = self.conn()?;
+        // Resolve linked intent either via carts.x402_intent_id or active cart_claim_key
+        let linked_intent_id = match x402_payment.intent_id {
+            Some(intent_id) => Some(intent_id),
+            None => {
+                let claimed: Option<String> = conn
+                    .query_row(
+                        "SELECT id FROM x402_payment_intents WHERE cart_claim_key = ? LIMIT 1",
+                        [id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(map_db_error)?;
+                claimed
+                    .map(|raw| {
+                        Uuid::parse_str(&raw).map_err(|e| {
+                            CommerceError::DatabaseError(format!(
+                                "Invalid x402_payment_intents.id '{raw}': {e}"
+                            ))
+                        })
+                    })
+                    .transpose()?
+            }
+        };
 
-            type IntentStatusRow = (String, Option<String>, Option<i64>, Option<String>);
+        // Check if there's an existing intent
+        if let Some(intent_id) = linked_intent_id {
+            type IntentStatusRow = (
+                String,
+                Option<String>,
+                Option<i64>,
+                Option<String>,
+                i64,
+                i64,
+                i64,
+                String,
+                String,
+                String,
+            );
 
             let status_result: Option<IntentStatusRow> = conn
                 .query_row(
-                    "SELECT status, signing_hash, sequence_number, batch_id FROM x402_payment_intents WHERE id = ?",
+                    "SELECT status, signing_hash, sequence_number, batch_id, valid_until, nonce, amount, asset, network, payee_address FROM x402_payment_intents WHERE id = ?",
                     [intent_id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                            row.get(9)?,
+                        ))
+                    },
                 )
                 .optional()
                 .map_err(map_db_error)?;
 
-            if let Some((status_str, signing_hash, seq_num, batch_id_str)) = status_result {
-                let status: X402IntentStatus = status_str.parse().unwrap_or_default();
+            if let Some((
+                status_str,
+                signing_hash,
+                seq_num,
+                batch_id_str,
+                valid_until,
+                nonce,
+                intent_amount_i64,
+                intent_asset_str,
+                intent_network_str,
+                intent_payee,
+            )) = status_result
+            {
+                let status: X402IntentStatus = status_str.parse().map_err(|_| {
+                    CommerceError::DatabaseError(format!(
+                        "Invalid x402_payment_intents.status '{status_str}'"
+                    ))
+                })?;
                 match status {
                     X402IntentStatus::Settled => {
-                        // Payment is settled - complete the checkout
-                        return self.finalize_x402_checkout(id);
+                        // Verify settled intent against locked cart inside checkout tx
+                        return self.finalize_x402_checkout(id, intent_id, payee_address);
                     }
                     X402IntentStatus::Signed
                     | X402IntentStatus::Sequenced
@@ -1808,18 +1974,29 @@ impl CartRepository for SqliteCartRepository {
                         ));
                     }
                     X402IntentStatus::Created => {
+                        let intent_asset: X402Asset = intent_asset_str.parse().map_err(|_| {
+                            CommerceError::DatabaseError(format!(
+                                "Invalid x402_payment_intents.asset '{intent_asset_str}'"
+                            ))
+                        })?;
+                        let intent_network: X402Network =
+                            intent_network_str.parse().map_err(|_| {
+                                CommerceError::DatabaseError(format!(
+                                    "Invalid x402_payment_intents.network '{intent_network_str}'"
+                                ))
+                            })?;
                         // Intent exists but not signed yet
                         return Ok(X402CheckoutResult::IntentCreated(X402IntentCreatedData {
                             cart_id: id,
                             intent_id,
                             signing_hash: signing_hash.unwrap_or_default(),
-                            amount,
+                            amount: u64::try_from(intent_amount_i64).unwrap_or(amount),
                             amount_display,
-                            asset: x402_payment.asset,
-                            network: x402_payment.network,
-                            payee_address: payee_address.to_string(),
-                            valid_until: 0, // Would need to fetch from intent
-                            nonce: 0,
+                            asset: intent_asset,
+                            network: intent_network,
+                            payee_address: intent_payee,
+                            valid_until: u64::try_from(valid_until).unwrap_or(0),
+                            nonce: u64::try_from(nonce).unwrap_or(0),
                         }));
                     }
                     X402IntentStatus::Expired
@@ -2003,15 +2180,7 @@ impl CartRepository for SqliteCartRepository {
         let conn = self.conn()?;
         let mut sql = "SELECT COUNT(*) FROM carts WHERE 1=1".to_string();
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
-
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params.push(Box::new(status.to_string()));
-        }
+        push_cart_filters(&mut sql, &mut params, &filter);
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params.iter().map(std::convert::AsRef::as_ref).collect();
@@ -2927,18 +3096,17 @@ impl SqliteCartRepository {
         cart.items = Self::load_cart_items_with_conn(tx, cart_id)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
 
-        if cart.status == CartStatus::Completed {
-            if let (Some(order_id), Some(order_number)) = (cart.order_id, cart.order_number.clone())
-            {
-                return Ok(CheckoutResult {
-                    cart_id,
-                    order_id,
-                    order_number,
-                    payment_id: None,
-                    total_charged: cart.grand_total,
-                    currency: cart.currency,
-                });
-            }
+        if cart.status == CartStatus::Completed
+            && let (Some(order_id), Some(order_number)) = (cart.order_id, cart.order_number.clone())
+        {
+            return Ok(CheckoutResult {
+                cart_id,
+                order_id,
+                order_number,
+                payment_id: None,
+                total_charged: cart.grand_total,
+                currency: cart.currency,
+            });
         }
 
         // A cancelled/abandoned/expired cart must never be minted into an order.
@@ -3321,12 +3489,12 @@ pub(crate) fn ensure_cart_coupon_consumable_with_conn(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(map_db_error)?;
-    if let (Some(limit), used) = coupon {
-        if used >= limit {
-            return Err(CommerceError::ValidationError(
-                "Coupon not found or usage limit reached".to_string(),
-            ));
-        }
+    if let (Some(limit), used) = coupon
+        && used >= limit
+    {
+        return Err(CommerceError::ValidationError(
+            "Coupon not found or usage limit reached".to_string(),
+        ));
     }
     Ok(())
 }
@@ -3388,13 +3556,13 @@ pub(crate) fn guard_cart_line_with_conn(
     unit_price: Decimal,
 ) -> Result<()> {
     super::products::variant_is_purchasable_with_conn(conn, sku)?.ensure_sellable(sku)?;
-    if let Some(catalog) = catalog_unit_price_with_conn(conn, variant_id, sku)? {
-        if catalog != unit_price {
-            return Err(CommerceError::ValidationError(format!(
-                "unit_price {unit_price} for SKU '{sku}' does not match the catalog price \
+    if let Some(catalog) = catalog_unit_price_with_conn(conn, variant_id, sku)?
+        && catalog != unit_price
+    {
+        return Err(CommerceError::ValidationError(format!(
+            "unit_price {unit_price} for SKU '{sku}' does not match the catalog price \
                  {catalog}; catalog lines are priced from the catalog"
-            )));
-        }
+        )));
     }
     Ok(())
 }

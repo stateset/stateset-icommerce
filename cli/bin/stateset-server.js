@@ -998,7 +998,8 @@ async function cmdStart(values) {
   fs.closeSync(logFd);
 
   // Wait for runtime.json & /health to become ready, fast-failing if the daemon exits early.
-  const deadline = Date.now() + 8000;
+  const startupTimeoutMs = 20_000;
+  const deadline = Date.now() + startupTimeoutMs;
   let readyRuntime = null;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 150));
@@ -1033,7 +1034,7 @@ async function cmdStart(values) {
     }
     const prefix = childExited
       ? `Server exited during startup (code ${childExitCode ?? 'unknown'}).`
-      : 'Server failed to start within 8s.';
+      : `Server failed to start within ${Math.round(startupTimeoutMs / 1000)}s.`;
     const detail = recentLog ? `\n${recentLog}\n` : ' ';
     throw new Error(`${prefix}${detail}Check logs: ${paths.logFile}`);
   }

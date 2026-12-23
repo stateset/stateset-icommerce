@@ -3,14 +3,15 @@
 //! Read-only analytics queries against existing commerce tables.
 
 use super::map_db_error;
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Utc};
+use crate::rules::analytics as analytics_rules;
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::postgres::PgPool;
 use stateset_core::{
     AnalyticsQuery, AnalyticsRepository, CustomerMetrics, DemandForecast, FulfillmentMetrics,
     InventoryHealth, InventoryMovement, LowStockItem, OrderStatusBreakdown, ProductId,
     ProductPerformance, Result, ReturnMetrics, ReturnReasonCount, RevenueByPeriod, RevenueForecast,
-    SalesSummary, TimeGranularity, TimePeriod, TopCustomer, TopProduct, TopReturnedProduct, Trend,
+    SalesSummary, TimeGranularity, TopCustomer, TopProduct, TopReturnedProduct, Trend,
     validate_batch_size,
 };
 use uuid::Uuid;
@@ -30,72 +31,10 @@ impl PgAnalyticsRepository {
         DateTime::from_naive_utc_and_offset(date.and_time(NaiveTime::MIN), Utc)
     }
 
-    fn end_of_day(date: NaiveDate) -> DateTime<Utc> {
-        Self::start_of_day(date) + Duration::days(1) - Duration::seconds(1)
-    }
-
-    fn first_day_of_month(date: NaiveDate) -> NaiveDate {
-        date.with_day(1).unwrap_or(date)
-    }
-
-    fn first_day_of_year(date: NaiveDate) -> NaiveDate {
-        date.with_month(1)
-            .and_then(|d| d.with_day(1))
-            .unwrap_or_else(|| Self::first_day_of_month(date))
-    }
-
-    fn all_time_start() -> DateTime<Utc> {
-        if let Some(date) = NaiveDate::from_ymd_opt(2000, 1, 1) {
-            return Self::start_of_day(date);
-        }
-        if let Some(epoch) = DateTime::<Utc>::from_timestamp(0, 0) {
-            return epoch;
-        }
-        Utc::now()
-    }
-
-    /// Get date range from query parameters
+    /// The instants `query` covers, both ends included. See
+    /// [`analytics_rules::period_range`].
     fn get_date_range(&self, query: &AnalyticsQuery) -> (DateTime<Utc>, DateTime<Utc>) {
-        let now = Utc::now();
-        let period = query.period.unwrap_or(TimePeriod::Last30Days);
-
-        match period {
-            TimePeriod::Today => (Self::start_of_day(now.date_naive()), now),
-            TimePeriod::Yesterday => {
-                let yesterday = now - Duration::days(1);
-                (
-                    Self::start_of_day(yesterday.date_naive()),
-                    Self::end_of_day(yesterday.date_naive()),
-                )
-            }
-            TimePeriod::Last7Days => (now - Duration::days(7), now),
-            TimePeriod::Last30Days => (now - Duration::days(30), now),
-            TimePeriod::ThisMonth => {
-                let start = Self::start_of_day(Self::first_day_of_month(now.date_naive()));
-                (start, now)
-            }
-            TimePeriod::LastMonth => {
-                let this_month_start = Self::first_day_of_month(now.date_naive());
-                let last_month_end = this_month_start - Duration::days(1);
-                let last_month_start = Self::first_day_of_month(last_month_end);
-                (Self::start_of_day(last_month_start), Self::end_of_day(last_month_end))
-            }
-            TimePeriod::ThisQuarter | TimePeriod::LastQuarter => (now - Duration::days(90), now),
-            TimePeriod::ThisYear => {
-                let start = Self::start_of_day(Self::first_day_of_year(now.date_naive()));
-                (start, now)
-            }
-            TimePeriod::LastYear => (now - Duration::days(365), now),
-            TimePeriod::AllTime => (Self::all_time_start(), now),
-            TimePeriod::Custom => {
-                if let Some(ref range) = query.date_range {
-                    (range.start.unwrap_or(now - Duration::days(30)), range.end.unwrap_or(now))
-                } else {
-                    (now - Duration::days(30), now)
-                }
-            }
-            _ => (now - Duration::days(30), now),
-        }
+        analytics_rules::period_range(query, Utc::now())
     }
 
     // Async implementations
@@ -137,48 +76,37 @@ impl PgAnalyticsRepository {
         .await
         .unwrap_or(0);
 
-        // Calculate previous period for comparison
-        let period_duration = end - start;
-        let prev_end = start;
-        let prev_start = prev_end - period_duration;
-
-        // Get previous period metrics
-        let prev_row: (Decimal, i64) = sqlx::query_as(
-            r#"
-            SELECT
-                COALESCE(SUM(total_amount), 0) as revenue,
-                COUNT(*) as order_count
-            FROM orders
-            WHERE created_at >= $1 AND created_at < $2
-              AND status NOT IN ('cancelled', 'refunded')
-            "#,
-        )
-        .bind(prev_start)
-        .bind(prev_end)
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or((Decimal::ZERO, 0));
-
-        let (prev_revenue, prev_order_count) = prev_row;
-
-        // Calculate percentage changes
-        let revenue_change_percent = if prev_revenue != Decimal::ZERO {
-            Some(((revenue - prev_revenue) / prev_revenue) * Decimal::from(100))
-        } else if revenue != Decimal::ZERO {
-            Some(Decimal::from(100)) // 100% increase from zero
-        } else {
-            Some(Decimal::ZERO)
-        };
-
-        let order_count_change_percent = if prev_order_count > 0 {
-            let change =
-                ((order_count - prev_order_count) as f64 / prev_order_count as f64) * 100.0;
-            Decimal::from_f64_retain(change)
-        } else if order_count > 0 {
-            Some(Decimal::from(100))
-        } else {
-            Some(Decimal::ZERO)
-        };
+        // The same length of time, ending where this period starts. Skipped
+        // only when the caller says not to compare.
+        let (revenue_change_percent, order_count_change_percent) =
+            if query.compare_previous == Some(false) {
+                (None, None)
+            } else {
+                let prev_end = start;
+                let prev_start = prev_end - (end - start);
+                let (prev_revenue, prev_order_count): (Decimal, i64) = sqlx::query_as(
+                    r#"
+                    SELECT
+                        COALESCE(SUM(total_amount), 0) as revenue,
+                        COUNT(*) as order_count
+                    FROM orders
+                    WHERE created_at >= $1 AND created_at < $2
+                      AND status NOT IN ('cancelled', 'refunded')
+                    "#,
+                )
+                .bind(prev_start)
+                .bind(prev_end)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(map_db_error)?;
+                (
+                    analytics_rules::change_percent(revenue, prev_revenue),
+                    analytics_rules::change_percent(
+                        Decimal::from(order_count),
+                        Decimal::from(prev_order_count),
+                    ),
+                )
+            };
 
         Ok(SalesSummary {
             total_revenue: revenue,
@@ -264,7 +192,7 @@ impl PgAnalyticsRepository {
             WHERE o.created_at >= $1 AND o.created_at <= $2
               AND o.status NOT IN ('cancelled', 'refunded')
             GROUP BY oi.sku
-            ORDER BY revenue DESC
+            ORDER BY revenue DESC, oi.sku ASC
             LIMIT $3
             "#,
         )
@@ -295,19 +223,63 @@ impl PgAnalyticsRepository {
         &self,
         query: AnalyticsQuery,
     ) -> Result<Vec<ProductPerformance>> {
+        let (start, end) = self.get_date_range(&query);
+        let prev_end = start;
+        let prev_start = prev_end - (end - start);
+
         let top_products = self.get_top_products_async(query).await?;
+        if top_products.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let prev_rows: Vec<(String, i64, Decimal)> = sqlx::query_as(
+            r#"
+            SELECT
+                oi.sku,
+                SUM(oi.quantity)::bigint as units_sold,
+                SUM(oi.total) as revenue
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            WHERE o.created_at >= $1 AND o.created_at < $2
+              AND o.status NOT IN ('cancelled', 'refunded')
+            GROUP BY oi.sku
+            "#,
+        )
+        .bind(prev_start)
+        .bind(prev_end)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        let prev_by_sku: std::collections::HashMap<String, (u64, Decimal)> = prev_rows
+            .into_iter()
+            .map(|(sku, units, rev)| (sku, (units.max(0) as u64, rev)))
+            .collect();
+
         Ok(top_products
             .into_iter()
-            .map(|p| ProductPerformance {
-                product_id: p.product_id.unwrap_or_default(),
-                sku: p.sku,
-                name: p.name,
-                units_sold: p.units_sold,
-                revenue: p.revenue,
-                previous_units_sold: 0,
-                previous_revenue: Decimal::ZERO,
-                units_growth_percent: Decimal::ZERO,
-                revenue_growth_percent: Decimal::ZERO,
+            .map(|p| {
+                let (previous_units_sold, previous_revenue) =
+                    prev_by_sku.get(&p.sku).copied().unwrap_or((0, Decimal::ZERO));
+                let units_growth_percent = analytics_rules::change_percent(
+                    Decimal::from(p.units_sold),
+                    Decimal::from(previous_units_sold),
+                )
+                .unwrap_or(Decimal::ZERO);
+                let revenue_growth_percent =
+                    analytics_rules::change_percent(p.revenue, previous_revenue)
+                        .unwrap_or(Decimal::ZERO);
+                ProductPerformance {
+                    product_id: p.product_id.unwrap_or_default(),
+                    sku: p.sku,
+                    name: p.name,
+                    units_sold: p.units_sold,
+                    revenue: p.revenue,
+                    previous_units_sold,
+                    previous_revenue,
+                    units_growth_percent,
+                    revenue_growth_percent,
+                }
             })
             .collect())
     }
@@ -321,7 +293,7 @@ impl PgAnalyticsRepository {
         let total_customers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM customers")
             .fetch_one(&self.pool)
             .await
-            .unwrap_or(0);
+            .map_err(map_db_error)?;
 
         let new_customers: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM customers WHERE created_at >= $1 AND created_at <= $2",
@@ -330,12 +302,13 @@ impl PgAnalyticsRepository {
         .bind(end)
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(0);
+        .map_err(map_db_error)?;
 
         let returning_customers: i64 = sqlx::query_scalar(
             r#"
             SELECT COUNT(*) FROM (
                 SELECT customer_id FROM orders
+                WHERE status NOT IN ('cancelled', 'refunded')
                 GROUP BY customer_id
                 HAVING COUNT(*) > 1
             ) t
@@ -343,7 +316,7 @@ impl PgAnalyticsRepository {
         )
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(0);
+        .map_err(map_db_error)?;
 
         let avg_ltv: Decimal = sqlx::query_scalar(
             r#"
@@ -357,20 +330,21 @@ impl PgAnalyticsRepository {
         )
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(Decimal::ZERO);
+        .map_err(map_db_error)?;
 
         let avg_orders: Decimal = sqlx::query_scalar(
             r#"
             SELECT COALESCE(AVG(cnt), 0) FROM (
                 SELECT customer_id, COUNT(*)::numeric as cnt
                 FROM orders
+                WHERE status NOT IN ('cancelled', 'refunded')
                 GROUP BY customer_id
             ) t
             "#,
         )
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(Decimal::ZERO);
+        .map_err(map_db_error)?;
 
         Ok(CustomerMetrics {
             total_customers: total_customers as u64,
@@ -412,7 +386,7 @@ impl PgAnalyticsRepository {
                 AND o.status NOT IN ('cancelled', 'refunded')
                 AND o.created_at >= $1 AND o.created_at <= $2
             GROUP BY c.id, c.email, c.first_name, c.last_name
-            ORDER BY total_spent DESC
+            ORDER BY total_spent DESC, c.id ASC
             LIMIT $3
             "#,
         )
@@ -622,30 +596,90 @@ impl PgAnalyticsRepository {
 
     pub async fn get_fulfillment_metrics_async(
         &self,
-        _query: AnalyticsQuery,
+        query: AnalyticsQuery,
     ) -> Result<FulfillmentMetrics> {
-        let today_start = Self::start_of_day(Utc::now().date_naive());
+        let (start, end) = self.get_date_range(&query);
 
+        // Shipments handed to a carrier in the period: how long after the
+        // order was placed. Whole seconds, as the SQLite backend counts them.
+        let (shipped, seconds_to_ship): (i64, i64) = sqlx::query_as(
+            r#"
+            SELECT COUNT(*),
+                   COALESCE(SUM(FLOOR(EXTRACT(EPOCH FROM s.shipped_at))::bigint
+                              - FLOOR(EXTRACT(EPOCH FROM o.created_at))::bigint), 0)::bigint
+            FROM shipments s
+            JOIN orders o ON o.id = s.order_id
+            WHERE s.shipped_at >= $1 AND s.shipped_at <= $2
+            "#,
+        )
+        .bind(start)
+        .bind(end)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        // Shipments delivered in the period: how long after they shipped.
+        let (delivered, seconds_to_deliver): (i64, i64) = sqlx::query_as(
+            r#"
+            SELECT COUNT(*),
+                   COALESCE(SUM(FLOOR(EXTRACT(EPOCH FROM delivered_at))::bigint
+                              - FLOOR(EXTRACT(EPOCH FROM shipped_at))::bigint), 0)::bigint
+            FROM shipments
+            WHERE delivered_at >= $1 AND delivered_at <= $2
+              AND shipped_at IS NOT NULL
+            "#,
+        )
+        .bind(start)
+        .bind(end)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        // Of those that carried a delivery estimate, how many met it.
+        let (estimated, on_time): (i64, i64) = sqlx::query_as(
+            r#"
+            SELECT COUNT(*),
+                   COUNT(*) FILTER (
+                       WHERE FLOOR(EXTRACT(EPOCH FROM delivered_at))
+                          <= FLOOR(EXTRACT(EPOCH FROM estimated_delivery)))
+            FROM shipments
+            WHERE delivered_at >= $1 AND delivered_at <= $2
+              AND estimated_delivery IS NOT NULL
+            "#,
+        )
+        .bind(start)
+        .bind(end)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        // The two counts below describe the store as it stands, whatever
+        // period was asked for.
+        let today_start = Self::start_of_day(Utc::now().date_naive());
         let shipped_today: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM orders WHERE status = 'shipped' AND updated_at >= $1",
         )
         .bind(today_start)
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(0);
+        .map_err(map_db_error)?;
 
         let awaiting_shipment: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM orders WHERE status IN ('confirmed', 'processing')",
         )
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(0);
+        .map_err(map_db_error)?;
 
         Ok(FulfillmentMetrics {
-            avg_time_to_ship_hours: None,
-            avg_time_to_deliver_hours: None,
+            avg_time_to_ship_hours: analytics_rules::average_hours(seconds_to_ship, shipped),
+            avg_time_to_deliver_hours: analytics_rules::average_hours(
+                seconds_to_deliver,
+                delivered,
+            ),
+            // Nothing records when an order was promised to ship.
             on_time_shipping_percent: None,
-            on_time_delivery_percent: None,
+            on_time_delivery_percent: analytics_rules::share_percent(on_time, estimated),
             shipped_today: shipped_today as u64,
             awaiting_shipment: awaiting_shipment as u64,
         })
@@ -661,7 +695,7 @@ impl PgAnalyticsRepository {
         .bind(end)
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(0);
+        .map_err(map_db_error)?;
 
         let total_orders: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM orders WHERE created_at >= $1 AND created_at <= $2",
@@ -670,7 +704,7 @@ impl PgAnalyticsRepository {
         .bind(end)
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(1);
+        .map_err(map_db_error)?;
 
         let return_rate = if total_orders > 0 {
             Decimal::from(total_returns * 100) / Decimal::from(total_orders)
@@ -679,13 +713,18 @@ impl PgAnalyticsRepository {
         };
 
         let total_refunded: Decimal = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(refund_amount), 0) FROM returns WHERE created_at >= $1 AND created_at <= $2",
+            r#"
+            SELECT COALESCE(SUM(refund_amount), 0)
+            FROM returns
+            WHERE created_at >= $1 AND created_at <= $2
+              AND status NOT IN ('rejected', 'cancelled')
+            "#,
         )
         .bind(start)
         .bind(end)
         .fetch_one(&self.pool)
         .await
-        .unwrap_or(Decimal::ZERO);
+        .map_err(map_db_error)?;
 
         let reason_rows: Vec<(String, i64)> = sqlx::query_as(
             r#"
@@ -714,7 +753,7 @@ impl PgAnalyticsRepository {
             })
             .collect();
 
-        // Get top returned products
+        // Get top returned products (units_sold scoped to the same period and non-cancelled orders)
         let product_rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
             r#"
             SELECT
@@ -722,14 +761,21 @@ impl PgAnalyticsRepository {
                 MAX(ri.name) as name,
                 SUM(ri.quantity)::bigint as units_returned,
                 COALESCE(
-                    (SELECT SUM(oi.quantity)::bigint FROM order_items oi WHERE oi.sku = ri.sku),
+                    (
+                        SELECT SUM(oi.quantity)::bigint
+                        FROM order_items oi
+                        JOIN orders o ON oi.order_id = o.id
+                        WHERE oi.sku = ri.sku
+                          AND o.created_at >= $1 AND o.created_at <= $2
+                          AND o.status NOT IN ('cancelled', 'refunded')
+                    ),
                     0
                 ) as units_sold
             FROM return_items ri
             JOIN returns r ON ri.return_id = r.id
             WHERE r.created_at >= $1 AND r.created_at <= $2
             GROUP BY ri.sku
-            ORDER BY units_returned DESC
+            ORDER BY units_returned DESC, ri.sku ASC
             LIMIT 10
             "#,
         )
@@ -737,7 +783,7 @@ impl PgAnalyticsRepository {
         .bind(end)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
+        .map_err(map_db_error)?;
 
         let top_returned_products: Vec<TopReturnedProduct> = product_rows
             .into_iter()
@@ -771,6 +817,8 @@ impl PgAnalyticsRepository {
         skus: Option<Vec<String>>,
         days_ahead: u32,
     ) -> Result<Vec<DemandForecast>> {
+        use rust_decimal::prelude::ToPrimitive;
+
         let days_back = 30i64;
         let start = Utc::now() - Duration::days(days_back);
 
@@ -787,52 +835,72 @@ impl PgAnalyticsRepository {
             _ => String::new(),
         };
 
+        // Aggregate balances and sales in separate subqueries so multi-location
+        // SKUs never emit duplicate rows or multiply demand via a Cartesian join,
+        // and keep exact NUMERIC quantities without coercing through f64.
         let sql = format!(
             r#"
             SELECT
                 ii.sku,
                 ii.name,
-                COALESCE(SUM(CASE WHEN it.transaction_type = 'sale' THEN ABS(it.quantity) ELSE 0 END), 0)::float / {} as avg_daily,
-                (COALESCE(ib.quantity_on_hand, 0) - COALESCE(ib.quantity_allocated, 0))::float as current_stock
+                COALESCE(s.total_sold, 0) as total_sold,
+                COALESCE(b.available_stock, 0) as current_stock
             FROM inventory_items ii
-            LEFT JOIN inventory_balances ib ON ii.id = ib.item_id
-            LEFT JOIN inventory_transactions it ON ii.id = it.item_id AND it.created_at >= $1
+            LEFT JOIN (
+                SELECT
+                    item_id,
+                    COALESCE(SUM(quantity_on_hand), 0) - COALESCE(SUM(quantity_allocated), 0) as available_stock
+                FROM inventory_balances
+                GROUP BY item_id
+            ) b ON ii.id = b.item_id
+            LEFT JOIN (
+                SELECT
+                    item_id,
+                    COALESCE(SUM(ABS(quantity)), 0) as total_sold
+                FROM inventory_transactions
+                WHERE transaction_type = 'sale' AND created_at >= $1
+                GROUP BY item_id
+            ) s ON ii.id = s.item_id
             {}
-            GROUP BY ii.id, ii.sku, ii.name, ib.quantity_on_hand, ib.quantity_allocated
-            HAVING COALESCE(SUM(CASE WHEN it.transaction_type = 'sale' THEN ABS(it.quantity) ELSE 0 END), 0) / {} > 0
-               OR (COALESCE(ib.quantity_on_hand, 0) - COALESCE(ib.quantity_allocated, 0)) < 50
-            ORDER BY avg_daily DESC
-            LIMIT 50
             "#,
-            days_back, where_clause, days_back
+            where_clause
         );
 
-        let mut query = sqlx::query_as::<_, (String, String, f64, f64)>(&sql).bind(start);
+        let mut query = sqlx::query_as::<_, (String, String, Decimal, Decimal)>(&sql).bind(start);
         for sku in sku_params {
             query = query.bind(sku);
         }
         let rows = query.fetch_all(&self.pool).await.map_err(map_db_error)?;
 
-        Ok(rows
+        let days_back_dec = Decimal::from(days_back);
+        let low_stock_cutoff = Decimal::from(50);
+        let rising_threshold = Decimal::ONE;
+        let falling_threshold = Decimal::new(5, 1);
+
+        let mut results: Vec<DemandForecast> = rows
             .into_iter()
-            .map(|(sku, name, avg_daily, current_stock)| {
-                let avg_daily_dec = Decimal::from_f64_retain(avg_daily).unwrap_or(Decimal::ZERO);
-                let current_stock_dec =
-                    Decimal::from_f64_retain(current_stock).unwrap_or(Decimal::ZERO);
+            .filter_map(|(sku, name, total_sold, current_stock_dec)| {
+                let avg_daily_dec = total_sold / days_back_dec;
+                if !(avg_daily_dec > Decimal::ZERO || current_stock_dec < low_stock_cutoff) {
+                    return None;
+                }
                 let forecasted = avg_daily_dec * Decimal::from(days_ahead);
 
-                let days_until_stockout =
-                    if avg_daily > 0.0 { Some((current_stock / avg_daily) as i32) } else { None };
+                let days_until_stockout = if avg_daily_dec > Decimal::ZERO {
+                    (current_stock_dec / avg_daily_dec).trunc().to_i32()
+                } else {
+                    None
+                };
 
-                let trend = if avg_daily > 1.0 {
+                let trend = if avg_daily_dec > rising_threshold {
                     Trend::Rising
-                } else if avg_daily < 0.5 {
+                } else if avg_daily_dec < falling_threshold {
                     Trend::Falling
                 } else {
                     Trend::Stable
                 };
 
-                DemandForecast {
+                Some(DemandForecast {
                     sku,
                     name,
                     average_daily_demand: avg_daily_dec,
@@ -840,17 +908,23 @@ impl PgAnalyticsRepository {
                     confidence: Decimal::new(7, 1),
                     current_stock: current_stock_dec,
                     days_until_stockout,
-                    recommended_reorder_qty: if days_until_stockout.map(|d| d < 14).unwrap_or(false)
-                    {
+                    recommended_reorder_qty: if days_until_stockout.is_some_and(|d| d < 14) {
                         Some(avg_daily_dec * Decimal::from(30))
                     } else {
                         None
                     },
                     recommended_reorder_date: None,
                     trend,
-                }
+                })
             })
-            .collect())
+            .collect();
+
+        results.sort_by(|a, b| {
+            b.average_daily_demand.cmp(&a.average_daily_demand).then_with(|| a.sku.cmp(&b.sku))
+        });
+        results.truncate(50);
+
+        Ok(results)
     }
 
     pub async fn get_revenue_forecast_async(
@@ -886,8 +960,11 @@ impl PgAnalyticsRepository {
             date_format
         );
 
-        let avg_revenue: Option<Decimal> =
-            sqlx::query_scalar(&sql).bind(start).fetch_one(&self.pool).await.ok();
+        let avg_revenue: Option<Decimal> = sqlx::query_scalar(&sql)
+            .bind(start)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_db_error)?;
 
         let avg_revenue_dec = avg_revenue.unwrap_or(Decimal::ZERO);
         let variance = Decimal::new(15, 2);

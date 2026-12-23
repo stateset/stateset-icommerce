@@ -200,17 +200,16 @@ impl SqliteKernelExecutor {
                 p.dry_run,
             )?
         };
-        if p.fail_on_warnings {
-            if let Some(first) = depreciation
+        if p.fail_on_warnings
+            && let Some(first) = depreciation
                 .warnings
                 .first()
                 .or(revenue_recognition.warnings.first())
                 .or(fx_revaluation.warnings.first())
-            {
-                return Err(CommerceError::ValidationError(format!(
-                    "Month-end close refused: {first}"
-                )));
-            }
+        {
+            return Err(CommerceError::ValidationError(format!(
+                "Month-end close refused: {first}"
+            )));
         }
         let mut closing_entry = None;
         let period_close = if p.skip_period_close {

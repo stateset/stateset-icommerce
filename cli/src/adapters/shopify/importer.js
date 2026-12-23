@@ -105,6 +105,25 @@ export class ShopifyImporter extends DataImporter {
   }
 
   /**
+   * Resolve per-entity CSV/JSON file paths discovered by importFromCsvExport/importFromJsonDump.
+   * @override
+   * @private
+   */
+  async *_getBatches(source, entityType, options) {
+    if (source === 'csv') {
+      const filePath = this._csvFilePaths?.[entityType] ?? options.filePath;
+      yield* super._getBatches(source, entityType, { ...options, filePath });
+      return;
+    }
+    if (source === 'json') {
+      const filePath = this._jsonFilePaths?.[entityType] ?? options.filePath;
+      yield* super._getBatches(source, entityType, { ...options, filePath });
+      return;
+    }
+    yield* super._getBatches(source, entityType, options);
+  }
+
+  /**
    * Find a file in a directory by trying multiple names.
    * @private
    */

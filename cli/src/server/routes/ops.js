@@ -18,12 +18,19 @@ import { recoverAbandonedCarts } from '../email-mailer.js';
 import { handleFederationRoutes } from '../b2b-federation.js';
 import { createAutonomousSwarm, SWARM_PLAYBOOKS } from '../autonomous-swarm.js';
 import {
-  computeStateProofLeafSha384,
-  computeStateProofMerkleRootSha384,
   signStateProofEd25519,
   verifyQuorumStateProofOffline,
   verifyStateProofOffline,
 } from '../../../bin/stateset-verify.js';
+import { buildLiveStateProof } from '../../tools/state-proof-builder.js';
+
+function safeDecodeParam(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
 
 export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
   const {
@@ -47,6 +54,7 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
     backupIntervalMs,
     backupRetainCount,
     requireAuth,
+    checkCommerceWriteGuards,
     readJsonBody,
     sendJson,
     parseIntParam,
@@ -139,7 +147,12 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
   if (method === 'PUT' && storefrontMediaMatch) {
     const auth = requireAuth(req, res, 'operator');
     if (!auth) return true;
-    const sku = decodeURIComponent(storefrontMediaMatch[1]).trim();
+    const decodedSku = safeDecodeParam(storefrontMediaMatch[1]);
+    if (decodedSku === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in SKU parameter.' });
+      return true;
+    }
+    const sku = decodedSku.trim();
     const body = await readJsonBody(req);
     try {
       const media = store.setProductMedia(sku, {
@@ -161,7 +174,12 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
   if (method === 'DELETE' && storefrontMediaMatch) {
     const auth = requireAuth(req, res, 'operator');
     if (!auth) return true;
-    const sku = decodeURIComponent(storefrontMediaMatch[1]).trim();
+    const decodedSku = safeDecodeParam(storefrontMediaMatch[1]);
+    if (decodedSku === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in SKU parameter.' });
+      return true;
+    }
+    const sku = decodedSku.trim();
     store.setProductMedia(sku, { imageUrl: null });
     sendJson(res, 200, { success: true, sku, deleted: true });
     return true;
@@ -223,7 +241,12 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
   if (method === 'POST' && playbookActionMatch) {
     const auth = requireAuth(req, res, 'operator');
     if (!auth) return true;
-    const playbookId = decodeURIComponent(playbookActionMatch[1]).toLowerCase();
+    const decodedPlaybook = safeDecodeParam(playbookActionMatch[1]);
+    if (decodedPlaybook === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in playbook ID.' });
+      return true;
+    }
+    const playbookId = decodedPlaybook.toLowerCase();
     const action = playbookActionMatch[2];
     const pb = getPlaybookById(playbookId);
     if (!pb) {
@@ -699,7 +722,11 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
   if (method === 'POST' && rotateClientMatch) {
     const auth = requireAuth(req, res, 'admin');
     if (!auth) return true;
-    const targetId = decodeURIComponent(rotateClientMatch[1]);
+    const targetId = safeDecodeParam(rotateClientMatch[1]);
+    if (targetId === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in client ID.' });
+      return true;
+    }
     const rotated = store.rotatePrincipalToken(targetId);
     if (!rotated) {
       sendJson(res, 404, { error: 'Client principal not found or already revoked.' });
@@ -722,7 +749,11 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
   if (method === 'DELETE' && revokeMatch) {
     const auth = requireAuth(req, res, 'admin');
     if (!auth) return true;
-    const targetId = decodeURIComponent(revokeMatch[1]);
+    const targetId = safeDecodeParam(revokeMatch[1]);
+    if (targetId === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in client ID.' });
+      return true;
+    }
     const revoked = store.revokePrincipal(targetId);
     if (!revoked) {
       sendJson(res, 404, { error: 'Client principal not found or already revoked.' });
@@ -929,6 +960,7 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       federation,
       readJsonBody,
       sendJson,
+      checkCommerceWriteGuards,
     });
   }
 
@@ -970,74 +1002,12 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       return true;
     }
     try {
-      const [orders, skus] = await Promise.all([
-        safeCommerceList(() => commerce.orders?.list?.()),
-        safeCommerceList(() => commerce.inventory?.list?.()),
-      ]);
-      const totalsByCurrency = {};
-      for (const order of orders) {
-        const ccy = String(order.currency || 'USD').toUpperCase();
-        const prev = Number(totalsByCurrency[ccy] || 0);
-        const amt = Number(order.totalAmount ?? order.total_amount ?? 0);
-        totalsByCurrency[ccy] = (prev + (Number.isFinite(amt) ? amt : 0)).toFixed(2);
-      }
-      const onHandBySku = {};
-      for (const item of skus) {
-        if (!item.sku) continue;
-        const prev = Number(onHandBySku[item.sku] || 0);
-        const qty = Number(item.onHand ?? item.quantityOnHand ?? item.total_on_hand ?? 0);
-        onHandBySku[item.sku] = String(prev + (Number.isFinite(qty) ? qty : 0));
-      }
-      const chainCheck = vesSync
-        ? vesSync.verifyOutboxChain()
-        : { valid: true, entries: 0, headHash: null };
-      const leaves = [
-        {
-          domain: 'gl_trial_balance',
-          record_count: 0,
-          summary: { total_debits: '0', total_credits: '0' },
-        },
-        {
-          domain: 'inventory_on_hand',
-          record_count: skus.length,
-          summary: { on_hand_by_sku: onHandBySku },
-        },
-        {
-          domain: 'kernel_audit_chain',
-          record_count: Number(chainCheck.entries || 0),
-          summary: {
-            valid: Boolean(chainCheck.valid),
-            head_hash: chainCheck.headHash || null,
-            entries: Number(chainCheck.entries || 0),
-          },
-        },
-        {
-          domain: 'orders_ledger',
-          record_count: orders.length,
-          summary: { totals_by_currency: totalsByCurrency },
-        },
-      ]
-        .sort((a, b) => a.domain.localeCompare(b.domain))
-        .map((leaf) => ({
-          ...leaf,
-          checksum_sha384: computeStateProofLeafSha384(
-            leaf.domain,
-            leaf.record_count,
-            leaf.summary,
-          ),
-        }));
-
-      const proof = {
-        schema_version: 'stateset.state_proof.v1',
-        hash_algorithm: 'sha384-jcs-v1',
-        store_id: meta?.serverName || 'store:default',
-        generated_at: new Date().toISOString(),
-        audit_chain_head: chainCheck.headHash || null,
-        audit_chain_entries: Number(chainCheck.entries || 0),
-        audit_chain_valid: Boolean(chainCheck.valid),
-        leaves,
-        merkle_root_sha384: computeStateProofMerkleRootSha384(leaves),
-      };
+      const proof = await buildLiveStateProof({
+        commerce,
+        storeId: meta?.serverName || 'store:default',
+        vesSync,
+        safeList: safeCommerceList,
+      });
       const wantSign =
         url.searchParams.get('sign') === 'true' || url.searchParams.get('sign') === '1';
       if (wantSign) {

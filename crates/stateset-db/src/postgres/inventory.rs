@@ -1146,19 +1146,19 @@ impl PgInventoryRepository {
             return Ok(());
         }
 
-        if let Some(expires_at) = res.expires_at {
-            if expires_at < now {
-                Self::expire_reservation_in_tx(
-                    tx,
-                    reservation_id,
-                    res.item_id,
-                    res.location_id,
-                    res.quantity,
-                    now,
-                )
-                .await?;
-                return Ok(());
-            }
+        if let Some(expires_at) = res.expires_at
+            && expires_at < now
+        {
+            Self::expire_reservation_in_tx(
+                tx,
+                reservation_id,
+                res.item_id,
+                res.location_id,
+                res.quantity,
+                now,
+            )
+            .await?;
+            return Ok(());
         }
 
         super::stock_reservation::release(tx, reservation_id, now).await?;
@@ -1231,19 +1231,19 @@ impl PgInventoryRepository {
             return Ok(ReservationConfirmOutcome::Confirmed);
         }
 
-        if let Some(expires_at) = res.expires_at {
-            if expires_at < now {
-                Self::expire_reservation_in_tx(
-                    tx,
-                    reservation_id,
-                    res.item_id,
-                    res.location_id,
-                    res.quantity,
-                    now,
-                )
-                .await?;
-                return Ok(ReservationConfirmOutcome::Expired);
-            }
+        if let Some(expires_at) = res.expires_at
+            && expires_at < now
+        {
+            Self::expire_reservation_in_tx(
+                tx,
+                reservation_id,
+                res.item_id,
+                res.location_id,
+                res.quantity,
+                now,
+            )
+            .await?;
+            return Ok(ReservationConfirmOutcome::Expired);
         }
 
         sqlx::query("UPDATE inventory_reservations SET status = 'confirmed' WHERE id = $1")
@@ -1379,19 +1379,19 @@ impl PgInventoryRepository {
         if !status.holds_stock() || status == ReservationStatus::Confirmed {
             return Ok(ReservationConfirmOutcome::Confirmed);
         }
-        if let Some(expires_at) = res.expires_at {
-            if expires_at < now {
-                Self::expire_reservation_in_tx(
-                    tx,
-                    reservation_id,
-                    res.item_id,
-                    res.location_id,
-                    res.quantity,
-                    now,
-                )
-                .await?;
-                return Ok(ReservationConfirmOutcome::Expired);
-            }
+        if let Some(expires_at) = res.expires_at
+            && expires_at < now
+        {
+            Self::expire_reservation_in_tx(
+                tx,
+                reservation_id,
+                res.item_id,
+                res.location_id,
+                res.quantity,
+                now,
+            )
+            .await?;
+            return Ok(ReservationConfirmOutcome::Expired);
         }
         if quantity <= Decimal::ZERO {
             return Ok(ReservationConfirmOutcome::Confirmed);
@@ -1478,19 +1478,19 @@ impl PgInventoryRepository {
             return Ok(false);
         }
 
-        if let Some(expires_at) = res.expires_at {
-            if expires_at < now {
-                Self::expire_reservation_in_tx(
-                    tx,
-                    reservation_id,
-                    res.item_id,
-                    res.location_id,
-                    res.quantity,
-                    now,
-                )
-                .await?;
-                return Ok(true);
-            }
+        if let Some(expires_at) = res.expires_at
+            && expires_at < now
+        {
+            Self::expire_reservation_in_tx(
+                tx,
+                reservation_id,
+                res.item_id,
+                res.location_id,
+                res.quantity,
+                now,
+            )
+            .await?;
+            return Ok(true);
         }
 
         Ok(false)
@@ -1847,17 +1847,50 @@ impl PgInventoryRepository {
 
     /// List inventory items (async)
     pub async fn list_async(&self, filter: InventoryFilter) -> Result<Vec<InventoryItem>> {
-        let limit = super::effective_limit(filter.limit);
-        let offset = filter.offset.unwrap_or(0) as i64;
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT * FROM inventory_items i WHERE 1=1");
 
-        let rows = sqlx::query_as::<_, InventoryItemRow>(
-            "SELECT * FROM inventory_items WHERE is_active = TRUE ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_db_error)?;
+        // Substring match, case-insensitive, as SQLite's `LIKE`.
+        if let Some(sku) = &filter.sku {
+            query.push(" AND i.sku ILIKE ").push_bind(format!("%{sku}%"));
+        }
+        if let Some(is_active) = filter.is_active {
+            query.push(" AND i.is_active = ").push_bind(is_active);
+        }
+        // An item is "at" a location when it has a balance row there.
+        if let Some(location_id) = filter.location_id {
+            query
+                .push(" AND i.id IN (SELECT item_id FROM inventory_balances WHERE location_id = ")
+                .push_bind(location_id)
+                .push(")");
+        }
+        // Below the reorder threshold (`reorder_point + safety_stock`, as
+        // `InventoryBalance::reorder_threshold`) at the filtered location, or
+        // at any location when none is given. Balances with no reorder point
+        // never qualify.
+        if let Some(below) = filter.below_reorder_point {
+            query.push(
+                " AND EXISTS (SELECT 1 FROM inventory_balances b WHERE b.item_id = i.id \
+                 AND b.reorder_point IS NOT NULL \
+                 AND b.quantity_available < b.reorder_point + COALESCE(b.safety_stock, 0)",
+            );
+            if let Some(location_id) = filter.location_id {
+                query.push(" AND b.location_id = ").push_bind(location_id);
+            }
+            query.push(") = ").push_bind(below);
+        }
+
+        query
+            .push(" ORDER BY i.sku LIMIT ")
+            .push_bind(super::effective_limit(filter.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(filter.offset.unwrap_or(0)));
+
+        let rows = query
+            .build_query_as::<InventoryItemRow>()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_db_error)?;
 
         Ok(rows.into_iter().map(Self::row_to_item).collect())
     }

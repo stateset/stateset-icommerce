@@ -300,19 +300,25 @@ export function createExpressCheckout(store) {
 
   /**
    * Resolve a payment link by ID or short code.
-   * Increments view count and checks expiry.
+   * Pass `{ recordView: false }` for strictly read-only callers (such as the
+   * `resolve_payment_link` MCP read tool) so views are not mutated on read.
    *
    * @param {string} linkIdOrShortCode
+   * @param {{ recordView?: boolean }} [options]
    * @returns {{ link:object, items:Array, total:number, expired:boolean, status:string }|null}
    */
-  function resolvePaymentLink(linkIdOrShortCode) {
+  function resolvePaymentLink(linkIdOrShortCode, { recordView = true } = {}) {
     const row = _findLink(linkIdOrShortCode);
     if (!row) return null;
 
-    const now = new Date().toISOString();
-    stmtIncrViews.run(now, row.id);
+    let views = row.views;
+    if (recordView) {
+      const now = new Date().toISOString();
+      stmtIncrViews.run(now, row.id);
+      views = row.views + 1;
+    }
 
-    const link = _parseRow({ ...row, views: row.views + 1 });
+    const link = _parseRow({ ...row, views });
     const expired = link.expires_at ? new Date(link.expires_at) < new Date() : false;
 
     return {

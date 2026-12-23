@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod errors;
 mod host_effect;
-use host_effect::HostEffectTask;
+use host_effect::{
+    HostEffectTask, begin_host_effect_task, finish_host_effect_task, reconcile_host_effect_task,
+};
 
 use errors::{ErrCode, coded, from_cause, guard, guard_async, wrap};
 
@@ -246,6 +248,12 @@ fn parse_id_list<T: From<uuid::Uuid>>(
         .transpose()
 }
 
+/// Parse a required UUID string, refusing malformed inputs with `VALIDATION`.
+fn parse_uuid(value: &str, what: &str) -> Result<uuid::Uuid> {
+    uuid::Uuid::parse_str(value)
+        .map_err(|_| coded(ErrCode::Validation, format!("Invalid {what} UUID '{value}'")))
+}
+
 /// Parse an optional ISO-4217 currency, refusing an unknown code with
 /// `VALIDATION` rather than silently pricing the record in the store default.
 fn parse_optional_currency(value: Option<String>) -> Result<Option<CurrencyCode>> {
@@ -309,6 +317,20 @@ fn decimal_from_f64(value: f64, field: &str) -> Result<Decimal> {
 
 fn optional_decimal_from_f64(value: Option<f64>, field: &str) -> Result<Option<Decimal>> {
     value.map(|value| decimal_from_f64(value, field)).transpose()
+}
+
+fn decimal_from_either(value: Either<String, f64>, field: &str) -> Result<Decimal> {
+    match value {
+        Either::A(exact) => parse_decimal_str(&exact, field),
+        Either::B(num) => decimal_from_f64(num, field),
+    }
+}
+
+fn optional_decimal_from_either(
+    value: Option<Either<String, f64>>,
+    field: &str,
+) -> Result<Option<Decimal>> {
+    value.map(|value| decimal_from_either(value, field)).transpose()
 }
 
 /// Resolves a money input that accepts either an exact base-10 string or an
@@ -520,7 +542,7 @@ impl Commerce {
         command: serde_json::Value,
         policy: serde_json::Value,
     ) -> AsyncTask<HostEffectTask> {
-        AsyncTask::new(HostEffectTask::begin(self.inner.clone(), command, policy))
+        AsyncTask::new(begin_host_effect_task(self.inner.clone(), command, policy))
     }
 
     /// Seal verified provider evidence for the current dispatch claim.
@@ -534,7 +556,7 @@ impl Commerce {
         policy: serde_json::Value,
         confirmation: serde_json::Value,
     ) -> AsyncTask<HostEffectTask> {
-        AsyncTask::new(HostEffectTask::finish(self.inner.clone(), command, policy, confirmation))
+        AsyncTask::new(finish_host_effect_task(self.inner.clone(), command, policy, confirmation))
     }
 
     /// Resolve a lost acknowledgement using independently verified operator evidence.
@@ -547,7 +569,7 @@ impl Commerce {
         command: serde_json::Value,
         policy: serde_json::Value,
     ) -> AsyncTask<HostEffectTask> {
-        AsyncTask::new(HostEffectTask::reconcile(self.inner.clone(), command, policy))
+        AsyncTask::new(reconcile_host_effect_task(self.inner.clone(), command, policy))
     }
 
     /// Provision immutable, durable monetary authority for governed commands.
@@ -631,6 +653,18 @@ impl Commerce {
     #[napi(getter)]
     pub fn kernel_audit(&self) -> KernelAudit {
         KernelAudit { commerce: self.inner.clone() }
+    }
+
+    /// Operator API for the persistent multi-agent approval queue.
+    #[napi(getter)]
+    pub fn approvals(&self) -> Approvals {
+        Approvals { commerce: self.inner.clone() }
+    }
+
+    /// Operator API for the durable transactional `kernel_outbox`.
+    #[napi(getter)]
+    pub fn outbox(&self) -> Outbox {
+        Outbox { commerce: self.inner.clone() }
     }
 
     /// Get the orders API
@@ -1148,6 +1182,7 @@ mod domains {
     mod activity_logs;
     mod agent;
     mod analytics;
+    mod approvals;
     mod backorders;
     mod bom;
     mod carts;
@@ -1177,6 +1212,7 @@ mod domains {
     mod lots;
     mod loyalty;
     mod orders;
+    mod outbox;
     mod payment_obligations;
     mod payments;
     mod pqc_strict;
@@ -1224,6 +1260,7 @@ mod domains {
     pub(crate) use activity_logs::*;
     pub(crate) use agent::*;
     pub(crate) use analytics::*;
+    pub(crate) use approvals::*;
     pub(crate) use backorders::*;
     pub(crate) use bom::*;
     pub(crate) use carts::*;
@@ -1253,6 +1290,7 @@ mod domains {
     pub(crate) use lots::*;
     pub(crate) use loyalty::*;
     pub(crate) use orders::*;
+    pub(crate) use outbox::*;
     pub(crate) use payment_obligations::*;
     pub(crate) use payments::*;
     pub(crate) use pqc_strict::*;

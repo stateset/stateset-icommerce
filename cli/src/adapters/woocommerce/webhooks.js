@@ -86,9 +86,12 @@ export function createWooCommerceWebhookHandlers(commerce, idMapStore) {
   /**
    * Helper: update if exists, create otherwise.
    */
-  async function upsert(entityType, mapped, createFn) {
+  async function upsert(entityType, mapped, createFn, updateFn = null) {
     const existing = idMapStore.lookup(platform, entityType, mapped.externalId);
     if (existing) {
+      if (typeof updateFn === 'function') {
+        await updateFn(existing.statesetId, mapped.data);
+      }
       idMapStore.store(platform, entityType, mapped.externalId, existing.statesetId, mapped.raw);
       return {
         action: 'updated',
@@ -113,7 +116,13 @@ export function createWooCommerceWebhookHandlers(commerce, idMapStore) {
       if (!commerce.orders?.create) {
         return { action: 'skipped', externalId: mapped.externalId, reason: 'No orders handler' };
       }
-      return upsert('orders', mapped, (data) => commerce.orders.create(data));
+      const updateOrder =
+        typeof commerce.orders?.update === 'function'
+          ? (id, data) => commerce.orders.update(id, data)
+          : typeof commerce.orders?.updateStatus === 'function' && mapped.data?.orderStatus
+            ? (id, data) => commerce.orders.updateStatus(id, data.orderStatus)
+            : null;
+      return upsert('orders', mapped, (data) => commerce.orders.create(data), updateOrder);
     },
 
     'product.created': async (payload) => {
@@ -129,7 +138,11 @@ export function createWooCommerceWebhookHandlers(commerce, idMapStore) {
       if (!commerce.products?.create) {
         return { action: 'skipped', externalId: mapped.externalId, reason: 'No products handler' };
       }
-      return upsert('products', mapped, (data) => commerce.products.create(data));
+      const updateProduct =
+        typeof commerce.products?.update === 'function'
+          ? (id, data) => commerce.products.update(id, data)
+          : null;
+      return upsert('products', mapped, (data) => commerce.products.create(data), updateProduct);
     },
 
     'customer.created': async (payload) => {
@@ -153,7 +166,11 @@ export function createWooCommerceWebhookHandlers(commerce, idMapStore) {
           reason: 'No customers handler',
         };
       }
-      return upsert('customers', mapped, (data) => commerce.customers.create(data));
+      const updateCustomer =
+        typeof commerce.customers?.update === 'function'
+          ? (id, data) => commerce.customers.update(id, data)
+          : null;
+      return upsert('customers', mapped, (data) => commerce.customers.create(data), updateCustomer);
     },
   };
 }

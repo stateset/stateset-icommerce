@@ -19,7 +19,7 @@
 //! Callers persisting [`LmsPrivateKey`] MUST atomically persist the updated
 //! `next_leaf_index` to durable storage **before** releasing the signature.
 
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -136,7 +136,7 @@ impl LmsPublicKey {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoError::InvalidKeyLength`] or [`CryptoError::SignatureError`] if malformed.
+    /// Returns [`CryptoError::SignatureError`] if the length or a typecode is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
         if bytes.len() != 56 {
             return Err(CryptoError::SignatureError(format!(
@@ -352,7 +352,7 @@ fn lmots_checksum(q_hash: &[u8; 32]) -> u16 {
 const fn lmots_coef(q_hash: &[u8; 32], cksm: u16, i: usize) -> u8 {
     let cksm_bytes = cksm.to_be_bytes();
     let byte = if i < 64 { q_hash[i / 2] } else { cksm_bytes[(i - 64) / 2] };
-    if i % 2 == 0 { (byte >> 4) & 0x0f } else { byte & 0x0f }
+    if i.is_multiple_of(2) { (byte >> 4) & 0x0f } else { byte & 0x0f }
 }
 
 /// Compute the LM-OTS public key `K` for leaf `q`.
@@ -435,7 +435,7 @@ pub fn lms_keypair_from_seed(
 /// Generate a fresh random RFC 8554 / NIST SP 800-208 LMS keypair.
 #[must_use]
 pub fn generate_lms_keypair(algorithm: LmsAlgorithm) -> LmsKeypair {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut seed = Zeroizing::new([0u8; 32]);
     let mut id = [0u8; LMS_ID_LEN];
     rng.fill_bytes(seed.as_mut());
@@ -465,7 +465,7 @@ pub fn lms_sign(
     private_key.next_leaf_index = q.saturating_add(1);
 
     let mut randomizer = [0u8; LMS_HASH_LEN];
-    rand::thread_rng().fill_bytes(&mut randomizer);
+    rand::rng().fill_bytes(&mut randomizer);
 
     // Q = SHA256(I || u32(q) || D_MESG || C || message)
     let mut q_hasher = Sha256::new();

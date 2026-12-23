@@ -111,7 +111,10 @@ async function main() {
     const budgets = JSON.parse(readFileSync(join(here, 'budgets.json'), 'utf8'));
     const rssMb = process.memoryUsage().rss / 1e6;
     console.log(`carry: binary ${(binaryBytes / 1e6).toFixed(1)} MB, engine load ${loadMs.toFixed(0)} ms, rss ${rssMb.toFixed(0)} MB`);
-    assert.ok(binaryBytes <= budgets.maxNativeBinaryBytes, `native binary ${binaryBytes} exceeds budget ${budgets.maxNativeBinaryBytes}`);
+    assert.ok(
+      binaryBytes <= budgets.maxNativeBinaryBytes,
+      `native binary ${binaryBytes} exceeds budget ${budgets.maxNativeBinaryBytes} (hint: rebuild release binding with 'npm --prefix bindings/node run build' — debug builds are ~600 MB and never budgeted)`,
+    );
     assert.ok(loadMs <= budgets.maxEngineLoadMs, `engine load ${loadMs.toFixed(0)} ms exceeds budget ${budgets.maxEngineLoadMs} ms`);
 
     console.log('OFFLINE AGENT PURCHASE: PASS (no network APIs used)');

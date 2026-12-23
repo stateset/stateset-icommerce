@@ -34,6 +34,7 @@ export async function redisCommand(command: string[]): Promise<unknown> {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(command),
+    redirect: 'error',
     signal: AbortSignal.timeout(3_000),
   });
 

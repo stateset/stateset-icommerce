@@ -5,26 +5,26 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1066 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1073 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 218 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 597 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 604 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1081 | every domain |
+| all | 1088 | every domain |
 | checkout | 170 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 218 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 253 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 190 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
-| agents | 262 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
+| agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
 expose every tool in their domains, whatever its tier, plus the agentic runtime tools.
@@ -80,7 +80,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [loyalty](#loyalty) | extended | 8 |
 | [fraud](#fraud) | extended | 6 |
 | [connectors](#connectors) | extended | 11 |
-| [audit](#audit) | extended | 9 |
+| [audit](#audit) | extended | 16 |
 | [proofs](#proofs) | extended | 7 |
 | [circuit-breaker](#circuit-breaker) | experimental | 8 |
 | [checkout](#checkout) | experimental | 8 |
@@ -275,19 +275,19 @@ Tier: **core**
 
 | Tool | Tier | Permission | Description |
 | --- | --- | --- | --- |
-| `get_sales_summary` | core | read | Get sales summary for a time period. Returns total revenue, order count, average order value, items sold, and unique customers. |
+| `get_sales_summary` | core | read | Get sales summary for a time period. Returns total revenue, order count, average order value, items sold and unique customers, the dates the period covers, and the percentage change in revenue and orders from the period of the same length before it. |
 | `get_revenue_by_period` | core | read | Get revenue broken down by day, week, or month for a selected period. |
 | `get_top_products` | core | read | Get top selling products by revenue or units sold. |
-| `get_product_performance` | core | read | Get product performance metrics for a time period, optionally filtered by SKU. |
+| `get_product_performance` | core | read | Get units sold and revenue for the top-selling products in a time period. |
 | `get_customer_metrics` | core | read | Get customer metrics including total customers, new customers, returning customers, and average lifetime value. |
 | `get_top_customers` | core | read | Get top customers by total spend. |
 | `get_inventory_health` | core | read | Get inventory health summary showing total SKUs, in-stock, low stock, and out of stock counts. |
 | `get_low_stock_items` | core | read | Get items that are low in stock or approaching reorder point. |
-| `get_inventory_movement` | core | read | Get inventory movement history and net change over a selected period. |
+| `get_inventory_movement` | core | read | Get units sold, received, returned and adjusted per SKU over a period, for the 50 SKUs with the largest net change. |
 | `get_demand_forecast` | core | read | Get demand forecast for inventory items based on historical sales. Predicts future demand and days until stockout. |
 | `get_revenue_forecast` | core | read | Get revenue forecast based on historical trends. |
 | `get_order_status_breakdown` | core | read | Get breakdown of orders by status. |
-| `get_fulfillment_metrics` | core | read | Get fulfillment performance metrics for a selected period. |
+| `get_fulfillment_metrics` | core | read | Get fulfillment performance for a period: average time to ship (order placed to handed to the carrier) and to deliver, in hours, and on-time delivery percent against each shipment's estimated delivery. A figure is absent when nothing shipped or was delivered in the period. shippedToday and awaitingShipment are current counts, whatever the period. |
 | `get_return_metrics` | core | read | Get return metrics including return rate and total refunds. |
 
 ## currency
@@ -736,8 +736,8 @@ Tier: **experimental** — IdMapStore needs a database handle the binding does n
 | `export_data` | experimental | read | Export StateSet data to JSON format. Useful for parity testing after imports. |
 | `import_woocommerce_data` | experimental | write | Import data from a WooCommerce store via REST API. Imports customers, products, orders, and inventory in dependency order. |
 | `configure_stripe_webhooks` | experimental | write | Configure Stripe webhook endpoint in the webhook server. Sets up the Stripe v1 signature verification and registers the webhook source. |
-| `configure_checkout_com_webhooks` | experimental | write | Configure Checkout.com webhook endpoint in the webhook server. Sets up Cko-Signature HMAC-SHA256 verification and registers the webhook source. |
-| `configure_adyen_webhooks` | experimental | write | Configure Adyen webhook endpoint in the webhook server. Sets up Adyen canonical HMAC-SHA256 verification and [accepted] notification acknowledgements. |
+| `configure_checkout_com_webhooks` | experimental | write | Register the Checkout.com webhook source (Cko-Signature HMAC-SHA256) on the operator's webhook listener. Needs a listener mounted through --kernel-host-effects; without one the tool refuses, because the standalone stateset-webhooks receiver has no Checkout.com endpoint. |
+| `configure_adyen_webhooks` | experimental | write | Register the Adyen webhook source (canonical HMAC-SHA256, answered with [accepted]) on the operator's webhook listener. Needs a listener mounted through --kernel-host-effects; without one the tool refuses, because the standalone stateset-webhooks receiver has no Adyen endpoint. |
 | `configure_woocommerce_webhooks` | experimental | write | Configure WooCommerce webhook endpoint in the webhook server. Sets up HMAC-SHA256 signature verification. |
 
 ## policies
@@ -1040,6 +1040,13 @@ Tier: **extended**
 | `audit_verify_pq_finality` | extended | read | Verify a dual-family post-quantum hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1: ML-DSA-87 lattice + LMS-SHA256/SLH-DSA-SHA2-128s hash-based witness quorum) completely offline. |
 | `audit_list_pq_finality_checkpoints` | extended | read | List durably anchored dual-family post-quantum hard-finality checkpoints (ML-DSA-87 + SLH-DSA-SHA2-128s) persisted in the store kernel audit chain, ordered from highest epoch descending. |
 | `audit_anchor_pq_finality` | extended | admin | Verify and durably anchor a dual-family post-quantum hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) into the store kernel audit chain. Preview-only by default; pass --apply to persist. Enforces strict CNSA 2.0 dual-family quorum, SHA-384 chain continuity, and equivocation protection. |
+| `kernel_list_approvals` | extended | read | List persistent multi-agent approval queue requests with optional status, requester, tenant, store, or command filters. |
+| `kernel_get_approval` | extended | read | Fetch one persistent kernel approval request by UUID or idempotency key, optionally including minted ApprovalEvidence for approved requests. |
+| `kernel_create_approval` | extended | write | Enqueue a persistent multi-agent approval request for a policy-gated command. Preview-only by default; pass --apply to persist. |
+| `kernel_decide_approval` | extended | admin | Approve or deny a pending persistent kernel approval request. Enforces non-self-approval fail-closed and mints ApprovalEvidence on approval. Preview-only by default; pass --apply to persist. |
+| `outbox_delivery_health` | extended | read | Return live durable transactional kernel_outbox counts (ready, leased, delayed, dead_lettered, published, pending_total). |
+| `outbox_list_dead_letters` | extended | read | List dead-lettered durable kernel_outbox events awaiting operator inspection or redrive. |
+| `outbox_redrive_dead_letter` | extended | admin | Return a dead-lettered durable kernel_outbox event back to the ready delivery queue. Preview-only by default; pass --apply to mutate. |
 
 ## proofs
 
@@ -1314,7 +1321,7 @@ Tier: **extended**
 | `get_warehouse_sku_available_quantity` | extended | read | Get total available quantity for a SKU in a warehouse. |
 | `count_warehouses` | extended | read | Count warehouses. |
 | `list_warehouse_zones` | extended | read | List storage zones configured for a warehouse. |
-| `list_warehouse_bins` | extended | read | List storage bins with optional warehouse, zone, and pagination filters. |
+| `list_warehouse_bins` | extended | read | List storage bins with optional warehouse, zone, bin type, and active filters, with pagination. |
 | `get_bin_levels` | extended | read | List SKU stock quantities currently stored in a warehouse bin. |
 | `get_bin_levels_for_sku` | extended | read | List bin-level stock quantities for a SKU across a warehouse. |
 | `get_warehouse_sku_inventory` | extended | read | List location-by-location inventory breakdown for a SKU in a warehouse. |
@@ -1368,11 +1375,11 @@ Tier: **extended**
 | `check_order_ready_to_pack` | extended | read | Check whether an order is ready to pack. |
 | `check_order_ready_to_ship` | extended | read | Check whether an order is ready to ship. |
 | `count_fulfillment_waves` | extended | read | Count fulfillment waves. |
-| `list_pack_tasks` | extended | read | List fulfillment pack tasks with optional warehouse, order, and status filters. |
+| `list_pack_tasks` | extended | read | List fulfillment pack tasks with optional order, status, and assignee filters. |
 | `get_pack_task` | extended | read | Get details of a single fulfillment pack task by ID. |
 | `list_pack_cartons` | extended | read | List packed cartons belonging to a fulfillment pack task. |
 | `list_carton_items` | extended | read | List items packed inside a specific carton. |
-| `list_ship_tasks` | extended | read | List fulfillment ship tasks with optional warehouse, order, and status filters. |
+| `list_ship_tasks` | extended | read | List fulfillment ship tasks with optional order, status, and carrier filters. |
 | `get_ship_task` | extended | read | Get details of a single fulfillment ship task by ID. |
 
 ## accounts-payable
@@ -1538,7 +1545,7 @@ Tier: **extended**
 | `reopen_gl_period` | extended | admin | Reopen an accounting period. |
 | `reclose_gl_period` | extended | admin | Reclose an accounting period. |
 | `get_gl_account_hierarchy` | extended | read | Get the hierarchical chart of accounts tree ordered by account number. |
-| `get_gl_account_transactions` | extended | read | List posted journal entry lines for a general ledger account. |
+| `get_gl_account_transactions` | extended | read | List the journal entry lines of a general ledger account, newest entry first. Lines of every entry status are returned unless `status` is given; account balances count posted and reversed entries. |
 
 ## agent-receipt
 

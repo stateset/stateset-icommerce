@@ -804,6 +804,56 @@ pub(crate) fn sealed_audit_entry_tx(
     .optional()
 }
 
+impl crate::kernel_outbox::KernelOutboxRepository for SqliteKernelOutboxRepository {
+    fn pending(&self, limit: u32) -> Result<Vec<KernelOutboxEvent>> {
+        Self::pending(self, limit)
+    }
+
+    fn claim_pending(
+        &self,
+        worker_id: &str,
+        limit: u32,
+        lease_seconds: u32,
+    ) -> Result<Vec<KernelOutboxEvent>> {
+        Self::claim_pending(self, worker_id, limit, lease_seconds)
+    }
+
+    fn mark_published_by(&self, id: Uuid, lease_token: &str) -> Result<bool> {
+        Self::mark_published_by(self, id, lease_token)
+    }
+
+    fn record_failure_by(
+        &self,
+        id: Uuid,
+        lease_token: &str,
+        error: &str,
+        retry_after_seconds: u32,
+        max_attempts: u32,
+    ) -> Result<bool> {
+        Self::record_failure_by(self, id, lease_token, error, retry_after_seconds, max_attempts)
+    }
+
+    fn dead_letters(&self, limit: u32) -> Result<Vec<KernelOutboxEvent>> {
+        Self::dead_letters(self, limit)
+    }
+
+    fn redrive_dead_letter(&self, id: Uuid, reset_attempts: bool) -> Result<bool> {
+        Self::redrive_dead_letter(self, id, reset_attempts)
+    }
+
+    fn delivery_health(&self) -> Result<KernelOutboxHealth> {
+        Self::delivery_health(self)
+    }
+
+    fn mark_published(&self, id: Uuid) -> Result<()> {
+        Self::mark_published(self, id)
+    }
+
+    fn record_failure(&self, id: Uuid, error: &str) -> Result<()> {
+        Self::record_failure(self, id, error)
+    }
+}
+
 impl crate::kernel::KernelAuditChain for SqliteKernelOutboxRepository {
     fn verify_chain(&self) -> Result<KernelAuditVerification> {
         Self::verify_audit_chain(self)

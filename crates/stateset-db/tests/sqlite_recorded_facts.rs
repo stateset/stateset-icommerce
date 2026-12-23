@@ -441,6 +441,42 @@ fn ar_test_payment(
     db.payments().mark_completed(payment.id).expect("complete payment").id.into()
 }
 
+/// The `(previous_status, status)` pair of every `invoice.status_changed` fact
+/// for this invoice, oldest first.
+///
+/// Issuing the invoice (`send`) emits `draft -> sent` before any payment is
+/// applied, so these tests read the transitions a step adds and do not count
+/// the invoice's whole history.
+fn invoice_status_transitions(
+    db: &SqliteDatabase,
+    invoice_id: uuid::Uuid,
+) -> Vec<(String, String)> {
+    let conn = db.pool().get().expect("connection");
+    let mut statement = conn
+        .prepare(
+            "SELECT aggregate_type, payload FROM kernel_outbox
+             WHERE event_type = 'invoice.status_changed' AND aggregate_id = ?1
+             ORDER BY rowid",
+        )
+        .expect("prepare");
+    statement
+        .query_map(rusqlite::params![invoice_id.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .expect("query")
+        .map(|row| {
+            let (aggregate_type, payload) = row.expect("row");
+            assert_eq!(aggregate_type, "invoice");
+            let payload: serde_json::Value =
+                serde_json::from_str(&payload).expect("payload is json");
+            (
+                payload["previous_status"].as_str().expect("previous_status").to_string(),
+                payload["status"].as_str().expect("status").to_string(),
+            )
+        })
+        .collect()
+}
+
 /// A payment that pays an invoice off in full drives its status from
 /// `sent` straight to `paid` in one recalculation, so the transition must
 /// speak: this is the one thing `recalculate_invoice_with_conn` may emit,
@@ -452,6 +488,12 @@ fn paying_off_an_invoice_emits_exactly_one_status_changed_fact() {
     let customer_id = ar_test_customer(&db, "ar-paid@example.com");
     let invoice_id = ar_test_invoice(&db, customer_id, dec!(100));
     let payment_id = ar_test_payment(&db, customer_id, dec!(100));
+    let issued = invoice_status_transitions(&db, invoice_id);
+    assert_eq!(
+        issued,
+        [("draft".to_string(), "sent".to_string())],
+        "sanity: issuing the invoice is the only transition before the payment"
+    );
 
     db.accounts_receivable()
         .apply_payment_to_invoices(ApplyPaymentToInvoices {
@@ -464,22 +506,12 @@ fn paying_off_an_invoice_emits_exactly_one_status_changed_fact() {
         db.invoices().get(invoice_id.into()).expect("get invoice").expect("invoice exists");
     assert_eq!(invoice.status.to_string(), "paid", "sanity: the invoice really did reach paid");
 
-    let conn = db.pool().get().expect("connection");
-    let matches: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM kernel_outbox WHERE event_type = 'invoice.status_changed' AND aggregate_id = ?1",
-            rusqlite::params![invoice_id.to_string()],
-            |row| row.get(0),
-        )
-        .expect("count");
-    assert_eq!(matches, 1, "exactly one status-transition fact, naming the invoice");
-
-    let (aggregate_type, payload, _tier) =
-        fact(&db, "invoice.status_changed", &invoice_id.to_string())
-            .expect("the transition must emit a fact");
-    assert_eq!(aggregate_type, "invoice");
-    assert_eq!(payload["previous_status"].as_str(), Some("sent"));
-    assert_eq!(payload["status"].as_str(), Some("paid"));
+    let transitions = invoice_status_transitions(&db, invoice_id);
+    assert_eq!(
+        transitions[issued.len()..],
+        [("sent".to_string(), "paid".to_string())],
+        "the payment adds exactly one status-transition fact, naming the invoice"
+    );
 }
 
 /// A second, smaller application that leaves the invoice `partially_paid`
@@ -495,7 +527,7 @@ fn a_second_partial_payment_that_does_not_change_status_emits_no_new_fact() {
     let customer_id = ar_test_customer(&db, "ar-partial@example.com");
     let invoice_id = ar_test_invoice(&db, customer_id, dec!(100));
 
-    // First application: draft -> partially_paid. This one DOES emit; it
+    // First application: sent -> partially_paid. This one DOES emit; it
     // is not what this test is about, but running it for real (rather than
     // seeding partially_paid directly) is what makes the second call a
     // genuine same-status recalculation instead of a skipped one.
@@ -514,11 +546,18 @@ fn a_second_partial_payment_that_does_not_change_status_emits_no_new_fact() {
         "sanity: first payment changed status"
     );
 
-    let before = outbox_count(&db);
-
     // Second application: partially_paid -> partially_paid. Same status
-    // both sides of the recalculation.
+    // both sides of the recalculation. The counts are taken after the payment
+    // exists, because capturing it emits a fact of its own
+    // (`payments.completed.v1`) that is not what this test is about.
     let payment_2 = ar_test_payment(&db, customer_id, dec!(25));
+    let before = outbox_count(&db);
+    let transitions_before = invoice_status_transitions(&db, invoice_id);
+    assert_eq!(
+        transitions_before.last(),
+        Some(&("sent".to_string(), "partially_paid".to_string())),
+        "sanity: the first payment emitted its transition"
+    );
     db.accounts_receivable()
         .apply_payment_to_invoices(ApplyPaymentToInvoices {
             payment_id: payment_2,
@@ -540,16 +579,9 @@ fn a_second_partial_payment_that_does_not_change_status_emits_no_new_fact() {
         "the payment application's own fact, and no invoice.status_changed on top of it"
     );
 
-    let conn = db.pool().get().expect("connection");
-    let status_changed_facts: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM kernel_outbox WHERE event_type = 'invoice.status_changed' AND aggregate_id = ?1",
-            rusqlite::params![invoice_id.to_string()],
-            |row| row.get(0),
-        )
-        .expect("count");
     assert_eq!(
-        status_changed_facts, 1,
-        "only the first (real) transition, none from the unchanged second recalculation"
+        invoice_status_transitions(&db, invoice_id),
+        transitions_before,
+        "only the real transitions, none from the unchanged second recalculation"
     );
 }

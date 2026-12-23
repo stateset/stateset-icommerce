@@ -383,3 +383,49 @@ def test_tranche_2_payments_tax_subscriptions() -> None:
     )
     assert commerce.subscriptions.update_billing_cycle_status(c3.id, "processing").status == "processing"
     assert commerce.subscriptions.mark_cycle_failed(c3.id).status == "failed"
+
+    # Canonical snake_case enum serialization & custom/bimonthly/semiannual intervals
+    custom_plan = commerce.subscriptions.create_plan(
+        code="CUSTOM-14D-PY",
+        name="Every 14 Days",
+        billing_interval="custom",
+        billing_interval_count=14,
+        price=15.0,
+        currency="USD",
+    )
+    assert custom_plan.billing_interval == "custom"
+    assert custom_plan.billing_interval_count == 14
+
+    bimonthly_plan = commerce.subscriptions.create_plan(
+        code="BIMONTHLY-PY",
+        name="Bimonthly",
+        billing_interval="bimonthly",
+        price=45.0,
+        currency="USD",
+    )
+    assert bimonthly_plan.billing_interval == "bi-monthly"
+    listed_bimonthly = commerce.subscriptions.list_plans(
+        billing_interval=bimonthly_plan.billing_interval
+    )
+    assert any(p.id == bimonthly_plan.id for p in listed_bimonthly)
+
+    import pytest
+    with pytest.raises(ValueError):
+        commerce.subscriptions.create_plan(
+            code="BAD-COUNT-PY",
+            name="Bad Count",
+            billing_interval="monthly",
+            billing_interval_count=3,
+            price=10.0,
+            currency="USD",
+        )
+
+    past_due_sub = commerce.subscriptions.update(sub.id, status="past_due")
+    assert past_due_sub.status == "past_due"
+
+    promo = commerce.promotions.create(
+        name="Snake Case Promo",
+        promotion_type="percentage_off",
+        percentage_off=10.0,
+    )
+    assert promo.promotion_type == "percentage_off"

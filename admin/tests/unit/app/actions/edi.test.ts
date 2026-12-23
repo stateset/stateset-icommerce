@@ -81,6 +81,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
@@ -110,6 +111,13 @@ describe('edi actions auth guard', () => {
   describe('with a valid session cookie', () => {
     beforeEach(() => {
       cookieStore.set(ADMIN_SESSION_COOKIE, { value: 'test-session-token' });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({ authenticated: true, user: { id: 'admin-1', role: 'admin' } }),
+        }),
+      );
     });
 
     it('passes the filter through to the list API', async () => {

@@ -78,12 +78,12 @@ const SAFE_EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "shipments.rs",
-        "add_item_with_version",
+        "add_item_with_version_tx",
         "the method emits the item fact through `record_item_change_tx` in the same transaction; the helper owns the shared emission for both versioned and unversioned entry points",
     ),
     (
         "shipments.rs",
-        "remove_item_with_version",
+        "remove_item_with_version_tx",
         "the method emits the item fact through `record_item_change_tx` in the same transaction; the helper owns the shared emission for both versioned and unversioned entry points",
     ),
     (
@@ -166,45 +166,39 @@ const SAFE_EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "subscriptions.rs",
-        "insert_subscription",
+        "insert_subscription_tx",
         "emits via `record_event_with_conn` (`subscription.created`) in the \
          same transaction; a second emission here would duplicate it",
     ),
     (
         "subscriptions.rs",
-        "record_paid_renewal",
+        "renew_membership_tx",
         "emits via `record_event_with_conn` (`subscription.renewed`) in the \
          same transaction; a second emission here would duplicate it",
     ),
     (
         "subscriptions.rs",
-        "pause_subscription",
+        "pause_subscription_tx",
         "emits via `record_event_with_conn` (`subscription.paused`) in the \
          same transaction; a second emission here would duplicate it",
     ),
     (
         "subscriptions.rs",
-        "resume_subscription",
+        "resume_subscription_tx",
         "emits via `record_event_with_conn` (`subscription.resumed`) in the \
          same transaction; a second emission here would duplicate it",
     ),
     (
         "subscriptions.rs",
-        "cancel_subscription",
+        "cancel_subscription_tx",
         "emits via `record_event_with_conn` (`subscription.cancelled`) in the \
          same transaction; a second emission here would duplicate it",
     ),
     (
         "subscriptions.rs",
-        "skip_billing_cycle",
+        "skip_billing_cycle_tx",
         "emits via `record_event_with_conn` (`subscription.skipped`) in the \
          same transaction; a second emission here would duplicate it",
-    ),
-    (
-        "subscriptions.rs",
-        "create_billing_cycle",
-        "emits via `insert_billing_cycle_with_conn` (`billing_cycle.scheduled`) \
-         in the same transaction; a second emission here would duplicate it",
     ),
     (
         "payments.rs",
@@ -650,11 +644,11 @@ fn methods(source: &str) -> Vec<(String, String)> {
                 out.push(finished);
             }
             current = Some((name.to_string(), String::new()));
-        } else if let Some((_, code)) = current.as_mut() {
-            if !line.trim_start().starts_with("//") {
-                code.push_str(line);
-                code.push('\n');
-            }
+        } else if let Some((_, code)) = current.as_mut()
+            && !line.trim_start().starts_with("//")
+        {
+            code.push_str(line);
+            code.push('\n');
         }
     }
     if let Some(finished) = current {
@@ -673,6 +667,31 @@ fn emits(body: &str) -> bool {
 
 fn exempt(file: &str, method: &str) -> bool {
     SAFE_EXCEPTIONS.iter().any(|(f, m, _)| *f == file && (*m == "*" || *m == method))
+}
+
+/// An exception is honest only while the method it names still mutates without
+/// emitting. When a refactor moves the SQL into a helper, the old entry stops
+/// describing anything and the helper fails the gate below with no exception
+/// of its own; this test names the entries to move.
+#[test]
+fn every_safe_exception_still_names_a_mutating_method_that_does_not_emit() {
+    let sources = sqlite_sources();
+    let stale: Vec<(&str, &str)> = SAFE_EXCEPTIONS
+        .iter()
+        .filter(|(file, method, _)| {
+            !sources.iter().filter(|(name, _)| name == file).any(|(_, source)| {
+                methods(source).iter().any(|(name, body)| {
+                    (*method == "*" || name == method) && mutates(body) && !emits(body)
+                })
+            })
+        })
+        .map(|(file, method, _)| (*file, *method))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "these SAFE_EXCEPTIONS entries no longer name a mutating method that skips emission; \
+         remove each one, or move it to the helper that now holds the SQL:\n{stale:#?}"
+    );
 }
 
 #[test]

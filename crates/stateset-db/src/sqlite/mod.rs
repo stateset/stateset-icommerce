@@ -44,6 +44,7 @@ mod integration_field_mappings;
 mod integration_mappings;
 mod inventory;
 mod invoices;
+mod kernel_approvals;
 mod kernel_executor;
 mod kernel_outbox;
 mod ledger_close;
@@ -149,6 +150,7 @@ pub use integration_field_mappings::*;
 pub use integration_mappings::*;
 pub use inventory::*;
 pub use invoices::*;
+pub use kernel_approvals::*;
 pub use kernel_executor::*;
 pub use kernel_outbox::*;
 pub use lots::*;
@@ -551,6 +553,12 @@ impl SqliteDatabase {
     #[must_use]
     pub fn kernel_outbox(&self) -> SqliteKernelOutboxRepository {
         SqliteKernelOutboxRepository::new(self.pool.clone())
+    }
+
+    /// Get the durable kernel approval queue repository.
+    #[must_use]
+    pub fn kernel_approvals(&self) -> SqliteKernelApprovalRepository {
+        SqliteKernelApprovalRepository::new(self.pool.clone())
     }
 
     /// Create an envelope-aware executor governed by the supplied policy revision.
@@ -1386,6 +1394,65 @@ pub(crate) fn append_limit_offset<O: std::fmt::Display>(
     }
 }
 
+/// Append the pagination of a query that has no default page size.
+///
+/// `limit` and `offset` are applied as given and nothing is emitted when
+/// neither is set, which keeps the page-size behaviour of the queries that
+/// predate [`append_limit_offset`]; new queries should use that function.
+/// SQLite rejects a bare `OFFSET`, so an offset without a limit is written as
+/// `LIMIT -1 OFFSET n`.
+pub(crate) fn append_uncapped_limit_offset(
+    sql: &mut String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) {
+    match (limit, offset) {
+        (Some(limit), Some(offset)) => sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}")),
+        (Some(limit), None) => sql.push_str(&format!(" LIMIT {limit}")),
+        (None, Some(offset)) => sql.push_str(&format!(" LIMIT -1 OFFSET {offset}")),
+        (None, None) => {}
+    }
+}
+
+/// Cut one page out of rows that had to be filtered in memory.
+pub(crate) fn page_of<T>(rows: Vec<T>, limit: Option<u32>, offset: Option<u32>) -> Vec<T> {
+    let rest = rows.into_iter().skip(offset.unwrap_or(0) as usize);
+    match limit {
+        Some(limit) => rest.take(limit as usize).collect(),
+        None => rest.collect(),
+    }
+}
+
+/// Inclusive bounds on a money column.
+///
+/// SQLite stores money as TEXT and cannot compare it numerically without a
+/// lossy `CAST(... AS REAL)`, so a bound is checked on the parsed `Decimal`
+/// after the query, before the page is cut. A predicate builder returns the
+/// bounds it could not put in SQL so its caller cannot forget them.
+#[derive(Debug, Clone, Copy, Default)]
+#[must_use = "an amount bound that is not applied returns rows outside it"]
+pub(crate) struct DecimalBounds {
+    min: Option<rust_decimal::Decimal>,
+    max: Option<rust_decimal::Decimal>,
+}
+
+impl DecimalBounds {
+    pub(crate) const fn new(
+        min: Option<rust_decimal::Decimal>,
+        max: Option<rust_decimal::Decimal>,
+    ) -> Self {
+        Self { min, max }
+    }
+
+    pub(crate) const fn is_set(&self) -> bool {
+        self.min.is_some() || self.max.is_some()
+    }
+
+    pub(crate) fn contains(&self, value: rust_decimal::Decimal) -> bool {
+        self.min.is_none_or(|min| value >= min) && self.max.is_none_or(|max| value <= max)
+    }
+}
+
 /// Check if SQLite JSON1 functions are available.
 pub(crate) fn json1_available(conn: &rusqlite::Connection) -> bool {
     conn.query_row("SELECT json_valid('[]')", [], |row| row.get::<_, i32>(0))
@@ -1407,10 +1474,10 @@ pub(crate) fn sum_decimal_query(
 
     while let Some(row) = rows.next().map_err(map_db_error)? {
         let raw: Option<String> = row.get(0).map_err(map_db_error)?;
-        if let Some(raw) = raw {
-            if !raw.is_empty() {
-                total += parse_decimal_strict(&raw, entity, field)?;
-            }
+        if let Some(raw) = raw
+            && !raw.is_empty()
+        {
+            total += parse_decimal_strict(&raw, entity, field)?;
         }
     }
 

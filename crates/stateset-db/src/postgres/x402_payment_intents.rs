@@ -423,6 +423,14 @@ impl PgX402PaymentIntentRepository {
                 "x402_payment_intents insert affected unexpected row count".to_string(),
             ));
         }
+        if let Some(cart_id) = input.cart_id {
+            sqlx::query("UPDATE carts SET x402_intent_id = $1, updated_at = $2 WHERE id = $3")
+                .bind(row.id)
+                .bind(row.now)
+                .bind(cart_id)
+                .execute(&mut *conn)
+                .await?;
+        }
         super::kernel_outbox::record_outbox_fact(
             conn,
             crate::kernel_outbox::RecordedFact {

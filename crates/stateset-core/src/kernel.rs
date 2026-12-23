@@ -436,6 +436,227 @@ pub struct EconomicBudgetFilter {
     pub limit: Option<u32>,
 }
 
+/// Lifecycle state of a persisted kernel approval request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ApprovalRequestStatus {
+    /// Waiting for an authorized operator or human approver.
+    Pending,
+    /// Approved by an authorized reviewer; eligible to mint [`ApprovalEvidence`].
+    Approved,
+    /// Explicitly denied by a reviewer.
+    Denied,
+    /// Timed out past `expires_at` before a decision was recorded.
+    Expired,
+    /// Withdrawn before a decision was recorded.
+    Cancelled,
+}
+
+impl ApprovalRequestStatus {
+    /// Canonical lowercase storage/wire string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+            Self::Expired => "expired",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+impl fmt::Display for ApprovalRequestStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ApprovalRequestStatus {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pending" => Ok(Self::Pending),
+            "approved" => Ok(Self::Approved),
+            "denied" => Ok(Self::Denied),
+            "expired" => Ok(Self::Expired),
+            "cancelled" | "canceled" => Ok(Self::Cancelled),
+            other => Err(format!("invalid approval request status '{other}'")),
+        }
+    }
+}
+
+/// Persisted multi-agent approval queue entry for policy-gated commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    pub id: Uuid,
+    pub command_type: String,
+    pub idempotency_key: String,
+    pub requested_by: String,
+    pub tenant_id: Option<String>,
+    pub store_id: Option<String>,
+    pub scope: String,
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<MoneyWire>,
+    #[serde(default)]
+    pub payload_summary: serde_json::Value,
+    pub status: ApprovalRequestStatus,
+    pub decided_by: Option<String>,
+    pub decision_note: Option<String>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl ApprovalRequest {
+    /// Convert an approved, unexpired request into [`ApprovalEvidence`] suitable
+    /// for attaching to a governed [`CommandEnvelope`].
+    ///
+    /// Fails closed if the request is not approved, is self-approved, lacks a
+    /// decision timestamp, or has already expired at `now`.
+    pub fn to_evidence(&self, now: DateTime<Utc>) -> Result<ApprovalEvidence, KernelContractError> {
+        if self.status != ApprovalRequestStatus::Approved {
+            return Err(KernelContractError::InvalidField(
+                "approval.status",
+                format!("approval request {} is {}, not approved", self.id, self.status),
+            ));
+        }
+        let approved_by = self
+            .decided_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or(KernelContractError::MissingField("approval.decided_by"))?;
+        if approved_by == self.requested_by.trim() {
+            return Err(KernelContractError::InvalidField(
+                "approval.decided_by",
+                "self-approval cannot produce valid approval evidence".into(),
+            ));
+        }
+        let approved_at =
+            self.decided_at.ok_or(KernelContractError::MissingField("approval.decided_at"))?;
+        if self.expires_at.is_some_and(|exp| exp <= now) {
+            return Err(KernelContractError::InvalidField(
+                "approval.expires_at",
+                format!("approval request {} has expired", self.id),
+            ));
+        }
+        Ok(ApprovalEvidence {
+            approval_id: self.id.to_string(),
+            approved_by: approved_by.to_string(),
+            scope: self.scope.clone(),
+            tenant_id: self.tenant_id.clone(),
+            store_id: self.store_id.clone(),
+            idempotency_key: Some(self.idempotency_key.clone()),
+            approved_at,
+            expires_at: self.expires_at,
+        })
+    }
+}
+
+/// Input to enqueue a persistent approval request for a governed command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateApprovalRequest {
+    pub command_type: String,
+    pub idempotency_key: String,
+    pub requested_by: String,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub store_id: Option<String>,
+    /// Policy-defined scope (defaults to `command_type` when omitted/empty at HTTP layer).
+    pub scope: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub amount: Option<MoneyWire>,
+    #[serde(default)]
+    pub payload_summary: serde_json::Value,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl CreateApprovalRequest {
+    /// Validate required fields, money precision, and optional expiry window.
+    pub fn validate(&self, now: DateTime<Utc>) -> Result<(), KernelContractError> {
+        if self.command_type.trim().is_empty() {
+            return Err(KernelContractError::MissingField("approval.command_type"));
+        }
+        if self.idempotency_key.trim().is_empty() {
+            return Err(KernelContractError::MissingField("approval.idempotency_key"));
+        }
+        if self.requested_by.trim().is_empty() {
+            return Err(KernelContractError::MissingField("approval.requested_by"));
+        }
+        if self.scope.trim().is_empty() {
+            return Err(KernelContractError::MissingField("approval.scope"));
+        }
+        if self.tenant_id.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            return Err(KernelContractError::MissingField("approval.tenant_id"));
+        }
+        if self.store_id.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            return Err(KernelContractError::MissingField("approval.store_id"));
+        }
+        if let Some(amount) = &self.amount {
+            let money = Money::try_from(amount.clone()).map_err(|err| {
+                KernelContractError::InvalidField("approval.amount", err.to_string())
+            })?;
+            if money.is_negative() {
+                return Err(KernelContractError::InvalidField(
+                    "approval.amount",
+                    "approval amount cannot be negative".into(),
+                ));
+            }
+        }
+        if self.expires_at.is_some_and(|exp| exp <= now) {
+            return Err(KernelContractError::InvalidField(
+                "approval.expires_at",
+                "approval expiry must be in the future".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Decision input when approving or denying a pending approval request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalDecisionInput {
+    pub decided_by: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl ApprovalDecisionInput {
+    /// Ensure an operator identity is supplied.
+    pub fn validate(&self) -> Result<(), KernelContractError> {
+        if self.decided_by.trim().is_empty() {
+            return Err(KernelContractError::MissingField("decision.decided_by"));
+        }
+        Ok(())
+    }
+}
+
+/// Filter for listing persisted approval requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ApprovalRequestStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
 /// Versioned execution request shared by every commerce command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandEnvelope<T> {
@@ -940,11 +1161,13 @@ impl KernelPolicy {
             None => reasons.push("policy.command_not_allowed".to_string()),
             Some(rule) => {
                 if rule.requires_tenant
-                    && command.principal.tenant_id.as_deref().is_none_or(str::is_empty)
+                    && command.principal.tenant_id.as_deref().is_none_or(|t| t.trim().is_empty())
                 {
                     reasons.push("policy.tenant_required".to_string());
                 }
-                if rule.requires_store && command.store_id.as_deref().is_none_or(str::is_empty) {
+                if rule.requires_store
+                    && command.store_id.as_deref().is_none_or(|s| s.trim().is_empty())
+                {
                     reasons.push("policy.store_required".to_string());
                 }
                 if !rule.allowed_tenant_ids.is_empty()
@@ -966,7 +1189,7 @@ impl KernelPolicy {
                 }
                 if rule.requires_agent_delegation
                     && command.principal.kind == PrincipalKind::Agent
-                    && command.principal.delegated_by.as_deref().is_none_or(str::is_empty)
+                    && command.principal.delegated_by.as_deref().is_none_or(|d| d.trim().is_empty())
                 {
                     reasons.push("policy.agent_delegation_required".to_string());
                 }
@@ -1019,12 +1242,12 @@ impl KernelPolicy {
                         .commitment
                         .as_ref()
                         .and_then(|commitment| commitment.budget_id.as_deref())
-                        .is_none_or(str::is_empty)
+                        .is_none_or(|b| b.trim().is_empty())
                 {
                     reasons.push("policy.budget_required".to_string());
                 }
                 if command.commitment.as_ref().is_some_and(|commitment| commitment.amount.is_some())
-                    && commitment_money.is_none()
+                    && commitment_money.is_none_or(|money| money.amount() < Decimal::ZERO)
                 {
                     reasons.push("policy.commitment_amount_invalid".to_string());
                 }
@@ -1037,7 +1260,8 @@ impl KernelPolicy {
                     reasons.push("policy.commitment_asset_amount_invalid".to_string());
                 }
                 if command.commitment.as_ref().is_some_and(|commitment| {
-                    commitment.quantity.is_some() && commitment_quantity.is_none()
+                    commitment.quantity.is_some()
+                        && commitment_quantity.is_none_or(|q| q.is_sign_negative())
                 }) {
                     reasons.push("policy.commitment_quantity_invalid".to_string());
                 }
@@ -1218,6 +1442,8 @@ impl KernelPolicy {
                             }
                             if approval.approved_by.trim().is_empty() {
                                 reasons.push("policy.approver_missing".to_string());
+                            } else if approval.approved_by.trim() == command.principal.id.trim() {
+                                reasons.push("policy.self_approval_not_allowed".to_string());
                             }
                             if approval.scope != command.command_type {
                                 reasons.push("policy.approval_scope_mismatch".to_string());

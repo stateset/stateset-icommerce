@@ -21,6 +21,24 @@ export function bindingClassMethods(className) {
   return new Set([...body.matchAll(/^\s+(\w+)\(/gm)].map((m) => m[1]));
 }
 
+/**
+ * The fields an output or input interface declares in the binding's
+ * `index.d.ts`: `{ required, optional }`, each a `Set` of names.
+ * @param {string} interfaceName
+ */
+export function bindingInterfaceFields(interfaceName) {
+  const source = readFileSync(DTS, 'utf8');
+  const start = source.indexOf(`export interface ${interfaceName} {`);
+  if (start === -1) throw new Error(`interface ${interfaceName} not found in ${DTS}`);
+  const body = source.slice(start, source.indexOf('\n}', start));
+  const required = new Set();
+  const optional = new Set();
+  for (const [, name, mark] of body.matchAll(/^\s+(\w+)(\?)?:/gm)) {
+    (mark ? optional : required).add(name);
+  }
+  return { required, optional };
+}
+
 /** Every `commerce.<api>.<method>(` call in a tool module's source. */
 export function toolModuleCalls(toolFile, api) {
   const source = readFileSync(path.resolve(here, '../../src/tools', toolFile), 'utf8');

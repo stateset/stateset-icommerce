@@ -687,3 +687,140 @@ func TestStateProofExportAndOfflineVerification(t *testing.T) {
 		t.Fatalf("3-of-3 threshold must NOT pass with 2 signatures: %s", qShortRaw)
 	}
 }
+
+func TestApprovalsAndOutboxLifecycle(t *testing.T) {
+	c, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("New(:memory:): %v", err)
+	}
+	defer c.Close()
+
+	createdRaw, err := c.Approvals().Create(`{
+		"command_type": "payments.create_refund",
+		"idempotency_key": "go-approval-1",
+		"requested_by": "agent:refund-bot",
+		"tenant_id": "tenant:acme",
+		"store_id": "store:prod",
+		"scope": "payments.create_refund",
+		"reason": "Damaged shipment",
+		"amount": { "amount": "149.99", "currency": "USD" },
+		"payload_summary": { "order_id": "ord-go-1" }
+	}`)
+	if err != nil {
+		t.Fatalf("Approvals.Create: %v", err)
+	}
+	created := mustParseMap(t, createdRaw)
+	approvalID, _ := created["id"].(string)
+	if approvalID == "" {
+		t.Fatalf("expected approval id, got %s", createdRaw)
+	}
+	if status, _ := created["status"].(string); status != "pending" {
+		t.Fatalf("expected pending status, got %q", status)
+	}
+
+	byKeyRaw, err := c.Approvals().GetByIdempotencyKey("go-approval-1")
+	if err != nil {
+		t.Fatalf("Approvals.GetByIdempotencyKey: %v", err)
+	}
+	if id, _ := mustParseMap(t, byKeyRaw)["id"].(string); id != approvalID {
+		t.Fatalf("GetByIdempotencyKey mismatch: got %q want %q", id, approvalID)
+	}
+
+	// Self-approval must fail closed.
+	if _, err := c.Approvals().Approve(approvalID, `{"decided_by":"agent:refund-bot"}`); err == nil {
+		t.Fatalf("expected self-approval to fail closed")
+	}
+
+	approvedRaw, err := c.Approvals().Approve(approvalID, `{"decided_by":"operator:alice","note":"verified"}`)
+	if err != nil {
+		t.Fatalf("Approvals.Approve: %v", err)
+	}
+	if status, _ := mustParseMap(t, approvedRaw)["status"].(string); status != "approved" {
+		t.Fatalf("expected approved status, got %q", status)
+	}
+
+	evidenceRaw, err := c.Approvals().EvidenceFor(approvalID)
+	if err != nil {
+		t.Fatalf("Approvals.EvidenceFor: %v", err)
+	}
+	evidence := mustParseMap(t, evidenceRaw)
+	if evidence["approval_id"] != approvalID || evidence["approved_by"] != "operator:alice" {
+		t.Fatalf("unexpected evidence: %s", evidenceRaw)
+	}
+
+	// Outbox received kernel.approval.created + kernel.approval.approved atomically.
+	healthBefore, err := c.Outbox().DeliveryHealth()
+	if err != nil {
+		t.Fatalf("Outbox.DeliveryHealth: %v", err)
+	}
+	if healthBefore.Ready < 2 || healthBefore.DeadLettered != 0 {
+		t.Fatalf("unexpected initial outbox health: %+v", healthBefore)
+	}
+
+	claimedRaw, err := c.Outbox().ClaimPending("worker-go-1", 1, 30)
+	if err != nil {
+		t.Fatalf("Outbox.ClaimPending: %v", err)
+	}
+	var claimed []map[string]any
+	if err := json.Unmarshal([]byte(claimedRaw), &claimed); err != nil || len(claimed) != 1 {
+		t.Fatalf("expected 1 claimed event, got %s (err=%v)", claimedRaw, err)
+	}
+	evID, _ := claimed[0]["id"].(string)
+	leaseToken, _ := claimed[0]["lease_owner"].(string)
+	if evID == "" || leaseToken == "" {
+		t.Fatalf("expected id and lease_owner on claimed event: %s", claimedRaw)
+	}
+
+	// Fail with maxAttempts=1 -> dead-lettered immediately.
+	failed, err := c.Outbox().RecordFailureBy(evID, leaseToken, "downstream 503", 0, 1)
+	if err != nil || !failed {
+		t.Fatalf("Outbox.RecordFailureBy: updated=%v err=%v", failed, err)
+	}
+	deadRaw, err := c.Outbox().DeadLetters(10)
+	if err != nil {
+		t.Fatalf("Outbox.DeadLetters: %v", err)
+	}
+	var dead []map[string]any
+	if err := json.Unmarshal([]byte(deadRaw), &dead); err != nil || len(dead) != 1 {
+		t.Fatalf("expected 1 dead letter, got %s", deadRaw)
+	}
+
+	// Redrive dead letter and publish all ready events cleanly.
+	redriven, err := c.Outbox().RedriveDeadLetter(evID, true)
+	if err != nil || !redriven {
+		t.Fatalf("Outbox.RedriveDeadLetter: redriven=%v err=%v", redriven, err)
+	}
+	reclaimedRaw, err := c.Outbox().ClaimPending("worker-go-2", 10, 30)
+	if err != nil {
+		t.Fatalf("Outbox.ClaimPending (reclaim): %v", err)
+	}
+	var reclaimed []map[string]any
+	if err := json.Unmarshal([]byte(reclaimedRaw), &reclaimed); err != nil || len(reclaimed) < 2 {
+		t.Fatalf("expected >= 2 reclaimed events, got %s", reclaimedRaw)
+	}
+	for _, ev := range reclaimed {
+		id, _ := ev["id"].(string)
+		tok, _ := ev["lease_owner"].(string)
+		ack, err := c.Outbox().MarkPublishedBy(id, tok)
+		if err != nil || !ack {
+			t.Fatalf("Outbox.MarkPublishedBy(%s): ack=%v err=%v", id, ack, err)
+		}
+	}
+
+	healthAfter, err := c.Outbox().DeliveryHealth()
+	if err != nil {
+		t.Fatalf("Outbox.DeliveryHealth (after): %v", err)
+	}
+	if healthAfter.Ready != 0 || healthAfter.DeadLettered != 0 || healthAfter.Published < 2 {
+		t.Fatalf("unexpected final outbox health: %+v", healthAfter)
+	}
+
+	edCpRaw, err := c.KernelAudit().SignedCheckpointEd25519Hex("operator:go-ed", "ed-key-1", strings.Repeat("42", 32))
+	if err != nil {
+		t.Fatalf("KernelAudit.SignedCheckpointEd25519Hex: %v", err)
+	}
+	edCp := mustParseMap(t, edCpRaw)
+	if pk, _ := edCp["public_key_hex"].(string); len(pk) != 64 {
+		t.Fatalf("expected 64-char Ed25519 public key hex, got %s", edCpRaw)
+	}
+}

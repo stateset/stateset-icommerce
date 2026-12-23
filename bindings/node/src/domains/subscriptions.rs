@@ -30,7 +30,11 @@ pub struct CreateSubscriptionPlanInput {
     pub min_cycles: Option<i32>,
     pub max_cycles: Option<i32>,
     pub discount_percent: Option<f64>,
+    /// Exact base-10 discount percent; takes precedence over `discountPercent`.
+    pub discount_percent_exact: Option<String>,
     pub discount_amount: Option<f64>,
+    /// Exact base-10 discount amount; takes precedence over `discountAmount`.
+    pub discount_amount_exact: Option<String>,
 }
 
 #[napi(object)]
@@ -39,13 +43,21 @@ pub struct UpdateSubscriptionPlanInput {
     pub name: Option<String>,
     pub description: Option<String>,
     pub price: Option<f64>,
+    /// Exact base-10 price; takes precedence over `price`.
+    pub price_exact: Option<String>,
     pub setup_fee: Option<f64>,
+    /// Exact base-10 setup fee; takes precedence over `setupFee`.
+    pub setup_fee_exact: Option<String>,
     pub trial_days: Option<i32>,
     pub trial_requires_payment_method: Option<bool>,
     pub min_cycles: Option<i32>,
     pub max_cycles: Option<i32>,
     pub discount_percent: Option<f64>,
+    /// Exact base-10 discount percent; takes precedence over `discountPercent`.
+    pub discount_percent_exact: Option<String>,
     pub discount_amount: Option<f64>,
+    /// Exact base-10 discount amount; takes precedence over `discountAmount`.
+    pub discount_amount_exact: Option<String>,
 }
 
 #[napi(object)]
@@ -140,6 +152,8 @@ pub struct CreateSubscriptionInput {
     pub payment_method_id: Option<String>,
     pub skip_trial: Option<bool>,
     pub price: Option<f64>,
+    /// Exact base-10 subscription price; takes precedence over `price`.
+    pub price_exact: Option<String>,
     pub coupon_code: Option<String>,
     pub start_date: Option<String>,
 }
@@ -150,10 +164,16 @@ pub struct UpdateSubscriptionInput {
     #[napi(ts_type = "SubscriptionStatus")]
     pub status: Option<String>,
     pub price: Option<f64>,
+    /// Exact base-10 subscription price; takes precedence over `price`.
+    pub price_exact: Option<String>,
     pub payment_method_id: Option<String>,
     pub next_billing_date: Option<String>,
     pub discount_percent: Option<f64>,
+    /// Exact base-10 discount percent; takes precedence over `discountPercent`.
+    pub discount_percent_exact: Option<String>,
     pub discount_amount: Option<f64>,
+    /// Exact base-10 discount amount; takes precedence over `discountAmount`.
+    pub discount_amount_exact: Option<String>,
     pub coupon_code: Option<String>,
 }
 
@@ -483,11 +503,13 @@ impl Subscriptions {
                 trial_requires_payment_method: input.trial_requires_payment_method,
                 min_cycles: input.min_cycles,
                 max_cycles: input.max_cycles,
-                discount_percent: optional_decimal_from_f64(
+                discount_percent: optional_money_input(
+                    input.discount_percent_exact.as_deref(),
                     input.discount_percent,
                     "subscription plan discount percent",
                 )?,
-                discount_amount: optional_decimal_from_f64(
+                discount_amount: optional_money_input(
+                    input.discount_amount_exact.as_deref(),
                     input.discount_amount,
                     "subscription plan discount amount",
                 )?,
@@ -573,8 +595,13 @@ impl Subscriptions {
                     name: input.name,
                     description: input.description,
                     status: None,
-                    price: optional_decimal_from_f64(input.price, "subscription plan price")?,
-                    setup_fee: optional_decimal_from_f64(
+                    price: optional_money_input(
+                        input.price_exact.as_deref(),
+                        input.price,
+                        "subscription plan price",
+                    )?,
+                    setup_fee: optional_money_input(
+                        input.setup_fee_exact.as_deref(),
                         input.setup_fee,
                         "subscription plan setup fee",
                     )?,
@@ -582,11 +609,13 @@ impl Subscriptions {
                     trial_requires_payment_method: input.trial_requires_payment_method,
                     min_cycles: input.min_cycles,
                     max_cycles: input.max_cycles,
-                    discount_percent: optional_decimal_from_f64(
+                    discount_percent: optional_money_input(
+                        input.discount_percent_exact.as_deref(),
                         input.discount_percent,
                         "subscription plan discount percent",
                     )?,
-                    discount_amount: optional_decimal_from_f64(
+                    discount_amount: optional_money_input(
+                        input.discount_amount_exact.as_deref(),
                         input.discount_amount,
                         "subscription plan discount amount",
                     )?,
@@ -650,7 +679,11 @@ impl Subscriptions {
                 plan_id,
                 payment_method_id: input.payment_method_id,
                 skip_trial: input.skip_trial,
-                price: optional_decimal_from_f64(input.price, "subscription price")?,
+                price: optional_money_input(
+                    input.price_exact.as_deref(),
+                    input.price,
+                    "subscription price",
+                )?,
                 coupon_code: input.coupon_code,
                 start_date,
                 items: None,
@@ -798,14 +831,20 @@ impl Subscriptions {
                 uuid.into(),
                 stateset_core::UpdateSubscription {
                     status: input.status.as_deref().map(parse_subscription_status).transpose()?,
-                    price: optional_decimal_from_f64(input.price, "subscription price")?,
+                    price: optional_money_input(
+                        input.price_exact.as_deref(),
+                        input.price,
+                        "subscription price",
+                    )?,
                     payment_method_id: input.payment_method_id,
                     next_billing_date,
-                    discount_percent: optional_decimal_from_f64(
+                    discount_percent: optional_money_input(
+                        input.discount_percent_exact.as_deref(),
                         input.discount_percent,
                         "subscription discount percent",
                     )?,
-                    discount_amount: optional_decimal_from_f64(
+                    discount_amount: optional_money_input(
+                        input.discount_amount_exact.as_deref(),
                         input.discount_amount,
                         "subscription discount amount",
                     )?,

@@ -4,14 +4,14 @@ plugins {
 }
 
 group = "com.stateset.examples"
-version = "2.7.0"
+version = "2.8.0"
 
 repositories {
     mavenCentral()
 }
 
 dependencies {
-    implementation("com.stateset:embedded-kotlin:2.7.0")
+    implementation("com.stateset:embedded-kotlin:2.8.0")
 }
 
 application {

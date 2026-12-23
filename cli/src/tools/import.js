@@ -76,6 +76,29 @@ export const buildShadowParitySummary = async (commerce, entities, importResult)
 };
 
 /**
+ * The answer of a webhook configuration tool that has nothing to configure.
+ *
+ * A source is registered on a running listener. With operator host effects
+ * (`--kernel-host-effects`) the kernel registers it there and this handler is
+ * not called. Without them this session has no listener, and the standalone
+ * `stateset-webhooks` receiver serves Stripe, Shopify and WooCommerce only, so
+ * reporting success here would describe an endpoint that does not exist.
+ *
+ * @param {string} provider
+ */
+function noWebhookListener(provider) {
+  return {
+    success: false,
+    error:
+      `Nothing was registered: this session has no webhook listener for ${provider}, ` +
+      'and the standalone stateset-webhooks receiver serves Stripe, Shopify and WooCommerce only. ' +
+      'Have the operator mount a webhook listener with --kernel-host-effects, ' +
+      'keeping the signing secret in the operator environment, then call this tool again.',
+    documentation: 'docs/src/kernel-host-effects.md (Incoming webhook configuration)',
+  };
+}
+
+/**
  * Import tool definitions
  */
 export const importTools = [
@@ -541,7 +564,7 @@ export const importTools = [
             hasCustomVerifier: !!source.customVerifier,
           },
           instructions: [
-            `Start the webhook server: stateset-webhooks --stripe-secret ${params.webhookSecret} --port ${params.port}`,
+            `Start the webhook server: STRIPE_WEBHOOK_SECRET=<secret> stateset-webhooks --port ${params.port}`,
             `In Stripe Dashboard, set webhook URL to: https://your-server.com${template.path}`,
             'Select events: payment_intent.succeeded, charge.refunded, customer.created, etc.',
             'Test with: stripe listen --forward-to localhost:' + params.port + template.path,
@@ -556,7 +579,7 @@ export const importTools = [
   {
     name: 'configure_checkout_com_webhooks',
     description:
-      'Configure Checkout.com webhook endpoint in the webhook server. Sets up Cko-Signature HMAC-SHA256 verification and registers the webhook source.',
+      "Register the Checkout.com webhook source (Cko-Signature HMAC-SHA256) on the operator's webhook listener. Needs a listener mounted through --kernel-host-effects; without one the tool refuses, because the standalone stateset-webhooks receiver has no Checkout.com endpoint.",
     inputSchema: {
       webhookSecret: z.string().min(1).describe('Checkout.com webhook signing secret'),
       authorizationHeader: z
@@ -575,45 +598,14 @@ export const importTools = [
         });
       }
 
-      try {
-        const { getCheckoutComSourceTemplate, WebhookSource } =
-          await import('../webhooks/server.js');
-        const template = await getCheckoutComSourceTemplate({
-          authorizationHeader: params.authorizationHeader || null,
-        });
-
-        const source = new WebhookSource({
-          ...template,
-          secret: params.webhookSecret,
-        });
-
-        return {
-          success: true,
-          message: `Checkout.com webhook source configured on ${template.path}`,
-          source: {
-            name: source.name,
-            path: source.path,
-            signatureHeader: source.signatureHeader,
-            eventTypeField: source.eventTypeField,
-            hasCustomVerifier: !!source.customVerifier,
-          },
-          instructions: [
-            `Start the webhook server: CHECKOUT_COM_WEBHOOK_SECRET=<secret> stateset-webhooks --port ${params.port}`,
-            `In Checkout.com Hub, set webhook URL to: https://your-server.com${template.path}`,
-            'Select events: payment_approved, payment_captured, payment_declined, payment_refunded, payment_voided, dispute_received, dispute_won, dispute_lost',
-            'Optional live-rail GL reconciliation: add --live-rail --apply --db ./store.db',
-          ],
-        };
-      } catch (err) {
-        return { success: false, error: err.message };
-      }
+      return noWebhookListener('Checkout.com');
     },
   },
 
   {
     name: 'configure_adyen_webhooks',
     description:
-      'Configure Adyen webhook endpoint in the webhook server. Sets up Adyen canonical HMAC-SHA256 verification and [accepted] notification acknowledgements.',
+      "Register the Adyen webhook source (canonical HMAC-SHA256, answered with [accepted]) on the operator's webhook listener. Needs a listener mounted through --kernel-host-effects; without one the tool refuses, because the standalone stateset-webhooks receiver has no Adyen endpoint.",
     inputSchema: {
       hmacKey: z.string().min(2).describe('Adyen webhook HMAC signing key (hex-encoded)'),
       port: z.number().int().positive().optional().default(3000).describe('Webhook server port'),
@@ -627,47 +619,14 @@ export const importTools = [
         });
       }
 
-      try {
-        const cleanHex = String(params.hmacKey || '').trim();
-        if (
-          cleanHex.length === 0 ||
-          cleanHex.length % 2 !== 0 ||
-          !/^[0-9a-fA-F]+$/.test(cleanHex)
-        ) {
-          return {
-            success: false,
-            error: 'Adyen HMAC key must be an even-length hexadecimal string',
-          };
-        }
-
-        const { getAdyenSourceTemplate, WebhookSource } = await import('../webhooks/server.js');
-        const template = await getAdyenSourceTemplate();
-
-        const source = new WebhookSource({
-          ...template,
-          secret: cleanHex,
-        });
-
+      const cleanHex = String(params.hmacKey || '').trim();
+      if (cleanHex.length === 0 || cleanHex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleanHex)) {
         return {
-          success: true,
-          message: `Adyen webhook source configured on ${template.path}`,
-          source: {
-            name: source.name,
-            path: source.path,
-            signatureHeader: source.signatureHeader,
-            eventTypeField: source.eventTypeField,
-            hasCustomVerifier: !!source.customVerifier,
-          },
-          instructions: [
-            `Start the webhook server: ADYEN_HMAC_KEY=<hex-key> stateset-webhooks --port ${params.port}`,
-            `In Adyen Customer Area → Developers → Webhooks, set URL to: https://your-server.com${template.path}`,
-            'Enable HMAC calculation and standard webhook events (AUTHORISATION, CAPTURE, CANCELLATION, REFUND, CHARGEBACK)',
-            'Server automatically responds with "[accepted]" after signature verification',
-          ],
+          success: false,
+          error: 'Adyen HMAC key must be an even-length hexadecimal string',
         };
-      } catch (err) {
-        return { success: false, error: err.message };
       }
+      return noWebhookListener('Adyen');
     },
   },
 
@@ -708,10 +667,10 @@ export const importTools = [
             hasCustomVerifier: !!source.customVerifier,
           },
           instructions: [
-            `Start the webhook server: stateset-webhooks --woocommerce-secret ${params.webhookSecret} --port ${params.port}`,
+            `Start the webhook server: WOOCOMMERCE_WEBHOOK_SECRET=<secret> stateset-webhooks --port ${params.port}`,
             'In WooCommerce Admin → Settings → Advanced → Webhooks:',
             `  Set Delivery URL to: https://your-server.com${template.path}`,
-            `  Set Secret to: ${params.webhookSecret}`,
+            '  Set Secret to the same signing secret',
             '  Add topics: order.created, order.updated, product.created, product.updated, customer.created, customer.updated',
           ],
         };

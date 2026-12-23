@@ -525,10 +525,27 @@ impl WarehouseApi {
             .commerce
             .lock()
             .map_err(|e| PyRuntimeError::new_err(format!("Lock error: {}", e)))?;
-        let _ = address; // Address is simplified - WarehouseAddress uses Default
+        let parsed_address = address
+            .map(|raw| raw.trim().to_string())
+            .filter(|raw| !raw.is_empty())
+            .map(|raw| {
+                if raw.starts_with('{') {
+                    serde_json::from_str::<stateset_core::WarehouseAddress>(&raw).unwrap_or_else(
+                        |_| stateset_core::WarehouseAddress { street1: raw, ..Default::default() },
+                    )
+                } else {
+                    stateset_core::WarehouseAddress { street1: raw, ..Default::default() }
+                }
+            })
+            .unwrap_or_default();
         let warehouse = commerce
             .warehouse()
-            .create_warehouse(stateset_core::CreateWarehouse { code, name, ..Default::default() })
+            .create_warehouse(stateset_core::CreateWarehouse {
+                code,
+                name,
+                address: parsed_address,
+                ..Default::default()
+            })
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(warehouse.into())
     }

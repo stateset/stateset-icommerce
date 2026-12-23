@@ -3,6 +3,7 @@
 use super::kernel_outbox::record_outbox_fact;
 use super::map_db_error;
 use crate::kernel_outbox::RecordedFact;
+use crate::rules::warranties::{ExpiryWindow, expiry_window};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::FromRow;
@@ -75,6 +76,86 @@ struct ClaimRow {
     resolved_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+}
+
+/// Append the predicates of a [`WarrantyFilter`]. `list_async` and
+/// `count_async` both build their query from this, so a filtered count always
+/// describes the filtered list.
+fn push_warranty_filters(
+    query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    filter: &WarrantyFilter,
+) {
+    if let Some(customer_id) = filter.customer_id {
+        query.push(" AND customer_id = ").push_bind(customer_id.into_uuid());
+    }
+    if let Some(order_id) = filter.order_id {
+        query.push(" AND order_id = ").push_bind(order_id.into_uuid());
+    }
+    if let Some(product_id) = filter.product_id {
+        query.push(" AND product_id = ").push_bind(product_id.into_uuid());
+    }
+    if let Some(sku) = &filter.sku {
+        query.push(" AND sku = ").push_bind(sku.clone());
+    }
+    if let Some(serial_number) = &filter.serial_number {
+        query.push(" AND serial_number = ").push_bind(serial_number.clone());
+    }
+    if let Some(warranty_type) = &filter.warranty_type {
+        query.push(" AND warranty_type = ").push_bind(warranty_type.to_string());
+    }
+    if let Some(status) = &filter.status {
+        query.push(" AND status = ").push_bind(status.to_string());
+    }
+    if filter.active_only.unwrap_or(false) {
+        query.push(" AND status = 'active' AND (end_date IS NULL OR end_date > NOW())");
+    }
+    // Coverage that ends after now and no later than `days` from now. A
+    // warranty with no end date never expires, so it never matches.
+    if let Some(days) = filter.expiring_within_days {
+        // The shared rule picks the shape of the window, so both backends
+        // select the same rows; the server clock supplies the instants.
+        match expiry_window(chrono::Utc::now(), days) {
+            ExpiryWindow::Empty => {
+                query.push(" AND FALSE");
+            }
+            ExpiryWindow::Until(_) => {
+                query
+                    .push(" AND end_date > NOW() AND end_date <= NOW() + make_interval(days => ")
+                    .push_bind(days)
+                    .push(")");
+            }
+            ExpiryWindow::Unbounded => {
+                query.push(" AND end_date > NOW()");
+            }
+        }
+    }
+}
+
+/// Append the predicates of a [`WarrantyClaimFilter`], shared by
+/// `list_claims_async` and `count_claims_async`. The date range is on
+/// `submitted_at`, the moment the claim was filed.
+fn push_claim_filters(
+    query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    filter: &WarrantyClaimFilter,
+) {
+    if let Some(warranty_id) = filter.warranty_id {
+        query.push(" AND warranty_id = ").push_bind(warranty_id.into_uuid());
+    }
+    if let Some(customer_id) = filter.customer_id {
+        query.push(" AND customer_id = ").push_bind(customer_id.into_uuid());
+    }
+    if let Some(status) = &filter.status {
+        query.push(" AND status = ").push_bind(status.to_string());
+    }
+    if let Some(resolution) = &filter.resolution {
+        query.push(" AND resolution = ").push_bind(resolution.to_string());
+    }
+    if let Some(from_date) = filter.from_date {
+        query.push(" AND submitted_at >= ").push_bind(from_date);
+    }
+    if let Some(to_date) = filter.to_date {
+        query.push(" AND submitted_at <= ").push_bind(to_date);
+    }
 }
 
 impl PgWarrantyRepository {
@@ -908,82 +989,23 @@ impl PgWarrantyRepository {
 
     /// List warranties (async)
     pub async fn list_async(&self, filter: WarrantyFilter) -> Result<Vec<Warranty>> {
-        let limit = super::effective_limit(filter.limit);
-        let offset = filter.offset.unwrap_or(0) as i64;
-
-        let mut query = String::from(
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
             "SELECT id, warranty_number, customer_id, order_id, order_item_id, product_id, sku,
              serial_number, status, warranty_type, provider, coverage_description, purchase_date,
              start_date, end_date, duration_months, max_coverage_amount, deductible, max_claims,
              claims_used, terms, notes, created_at, updated_at FROM warranties WHERE 1=1",
         );
-        let mut param_idx = 1;
-
-        if filter.customer_id.is_some() {
-            query.push_str(&format!(" AND customer_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.order_id.is_some() {
-            query.push_str(&format!(" AND order_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.product_id.is_some() {
-            query.push_str(&format!(" AND product_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.sku.is_some() {
-            query.push_str(&format!(" AND sku = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.serial_number.is_some() {
-            query.push_str(&format!(" AND serial_number = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.warranty_type.is_some() {
-            query.push_str(&format!(" AND warranty_type = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.status.is_some() {
-            query.push_str(&format!(" AND status = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.active_only.unwrap_or(false) {
-            query.push_str(" AND status = 'active' AND (end_date IS NULL OR end_date > NOW())");
-        }
-
-        query.push_str(&format!(
-            " ORDER BY created_at DESC LIMIT ${} OFFSET ${}",
-            param_idx,
-            param_idx + 1
-        ));
-
-        let mut q = sqlx::query_as::<_, WarrantyRow>(&query);
-
-        if let Some(customer_id) = filter.customer_id {
-            q = q.bind(customer_id.into_uuid());
-        }
-        if let Some(order_id) = filter.order_id {
-            q = q.bind(order_id.into_uuid());
-        }
-        if let Some(product_id) = filter.product_id {
-            q = q.bind(product_id.into_uuid());
-        }
-        if let Some(sku) = filter.sku {
-            q = q.bind(sku);
-        }
-        if let Some(serial_number) = filter.serial_number {
-            q = q.bind(serial_number);
-        }
-        if let Some(warranty_type) = filter.warranty_type {
-            q = q.bind(warranty_type.to_string());
-        }
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-
-        q = q.bind(limit).bind(offset);
-
-        let rows = q.fetch_all(&self.pool).await.map_err(map_db_error)?;
+        push_warranty_filters(&mut query, &filter);
+        query
+            .push(" ORDER BY created_at DESC LIMIT ")
+            .push_bind(super::effective_limit(filter.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(filter.offset.unwrap_or(0)));
+        let rows = query
+            .build_query_as::<WarrantyRow>()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_db_error)?;
         let mut warranties = Vec::with_capacity(rows.len());
         for row in rows {
             warranties.push(Self::row_to_warranty(row)?);
@@ -1272,12 +1294,12 @@ impl PgWarrantyRepository {
                 }
             }
             ClaimStatus::Denied => {
-                if let Some(res) = input.resolution {
-                    if res != ClaimResolution::Denied {
-                        return Err(CommerceError::ValidationError(
-                            "Denied claims must use denied resolution".to_string(),
-                        ));
-                    }
+                if let Some(res) = input.resolution
+                    && res != ClaimResolution::Denied
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Denied claims must use denied resolution".to_string(),
+                    ));
                 }
                 resolution = ClaimResolution::Denied;
                 if denial_reason.as_deref().is_none_or(|value| value.trim().is_empty()) {
@@ -1370,52 +1392,22 @@ impl PgWarrantyRepository {
         &self,
         filter: WarrantyClaimFilter,
     ) -> Result<Vec<WarrantyClaim>> {
-        let limit = super::effective_limit(filter.limit);
-        let offset = filter.offset.unwrap_or(0) as i64;
-
-        let mut query = String::from(
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
             "SELECT id, claim_number, warranty_id, customer_id, status, resolution, issue_description,
              issue_category, issue_date, contact_phone, contact_email, shipping_address, repair_cost,
              replacement_product_id, refund_amount, denial_reason, internal_notes, customer_notes,
              submitted_at, approved_at, resolved_at, created_at, updated_at
-             FROM warranty_claims WHERE 1=1"
+             FROM warranty_claims WHERE 1=1",
         );
-        let mut param_idx = 1;
+        push_claim_filters(&mut query, &filter);
+        query
+            .push(" ORDER BY created_at DESC LIMIT ")
+            .push_bind(super::effective_limit(filter.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(filter.offset.unwrap_or(0)));
 
-        if filter.warranty_id.is_some() {
-            query.push_str(&format!(" AND warranty_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.customer_id.is_some() {
-            query.push_str(&format!(" AND customer_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.status.is_some() {
-            query.push_str(&format!(" AND status = ${}", param_idx));
-            param_idx += 1;
-        }
-
-        query.push_str(&format!(
-            " ORDER BY created_at DESC LIMIT ${} OFFSET ${}",
-            param_idx,
-            param_idx + 1
-        ));
-
-        let mut q = sqlx::query_as::<_, ClaimRow>(&query);
-
-        if let Some(warranty_id) = filter.warranty_id {
-            q = q.bind(warranty_id.into_uuid());
-        }
-        if let Some(customer_id) = filter.customer_id {
-            q = q.bind(customer_id.into_uuid());
-        }
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-
-        q = q.bind(limit).bind(offset);
-
-        let rows = q.fetch_all(&self.pool).await.map_err(map_db_error)?;
+        let rows =
+            query.build_query_as::<ClaimRow>().fetch_all(&self.pool).await.map_err(map_db_error)?;
         let mut claims = Vec::with_capacity(rows.len());
         for row in rows {
             claims.push(Self::row_to_claim(row)?);
@@ -1523,91 +1515,22 @@ impl PgWarrantyRepository {
 
     /// Count warranties (async)
     pub async fn count_async(&self, filter: WarrantyFilter) -> Result<u64> {
-        let mut query = String::from("SELECT COUNT(*) FROM warranties WHERE 1=1");
-        let mut param_idx = 1;
-
-        if filter.customer_id.is_some() {
-            query.push_str(&format!(" AND customer_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.order_id.is_some() {
-            query.push_str(&format!(" AND order_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.product_id.is_some() {
-            query.push_str(&format!(" AND product_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.sku.is_some() {
-            query.push_str(&format!(" AND sku = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.serial_number.is_some() {
-            query.push_str(&format!(" AND serial_number = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.warranty_type.is_some() {
-            query.push_str(&format!(" AND warranty_type = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.status.is_some() {
-            query.push_str(&format!(" AND status = ${}", param_idx));
-        }
-        if filter.active_only.unwrap_or(false) {
-            query.push_str(" AND status = 'active' AND (end_date IS NULL OR end_date > NOW())");
-        }
-
-        let mut q = sqlx::query_as::<_, (i64,)>(&query);
-
-        if let Some(customer_id) = filter.customer_id {
-            q = q.bind(customer_id.into_uuid());
-        }
-        if let Some(order_id) = filter.order_id {
-            q = q.bind(order_id.into_uuid());
-        }
-        if let Some(product_id) = filter.product_id {
-            q = q.bind(product_id.into_uuid());
-        }
-        if let Some(sku) = filter.sku {
-            q = q.bind(sku);
-        }
-        if let Some(serial_number) = filter.serial_number {
-            q = q.bind(serial_number);
-        }
-        if let Some(warranty_type) = filter.warranty_type {
-            q = q.bind(warranty_type.to_string());
-        }
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-
-        let (count,) = q.fetch_one(&self.pool).await.map_err(map_db_error)?;
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM warranties WHERE 1=1");
+        push_warranty_filters(&mut query, &filter);
+        let (count,): (i64,) =
+            query.build_query_as().fetch_one(&self.pool).await.map_err(map_db_error)?;
         Ok(count as u64)
     }
 
     /// Count claims (async)
     pub async fn count_claims_async(&self, filter: WarrantyClaimFilter) -> Result<u64> {
-        let mut query = String::from("SELECT COUNT(*) FROM warranty_claims WHERE 1=1");
-        let mut param_idx = 1;
-
-        if filter.warranty_id.is_some() {
-            query.push_str(&format!(" AND warranty_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.status.is_some() {
-            query.push_str(&format!(" AND status = ${}", param_idx));
-        }
-
-        let mut q = sqlx::query_as::<_, (i64,)>(&query);
-
-        if let Some(warranty_id) = filter.warranty_id {
-            q = q.bind(warranty_id.into_uuid());
-        }
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-
-        let (count,) = q.fetch_one(&self.pool).await.map_err(map_db_error)?;
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT COUNT(*) FROM warranty_claims WHERE 1=1",
+        );
+        push_claim_filters(&mut query, &filter);
+        let (count,): (i64,) =
+            query.build_query_as().fetch_one(&self.pool).await.map_err(map_db_error)?;
         Ok(count as u64)
     }
 

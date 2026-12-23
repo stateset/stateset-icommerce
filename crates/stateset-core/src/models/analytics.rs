@@ -12,22 +12,39 @@ use uuid::Uuid;
 // Time Period
 // ============================================================================
 
-/// Time period for analytics queries
+/// Time period for analytics queries.
+///
+/// Days are UTC days. A period that is still running ends now; one that is
+/// over includes its last instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum TimePeriod {
+    /// From the start of today to now.
     Today,
+    /// The whole of the day before today.
     Yesterday,
+    /// The seven days that end now.
     Last7Days,
+    /// The thirty days that end now. The default.
     Last30Days,
+    /// From the first day of this calendar month to now.
     ThisMonth,
+    /// The whole calendar month before this one.
     LastMonth,
+    /// From the first day of this calendar quarter (1 January, 1 April,
+    /// 1 July or 1 October) to now.
     ThisQuarter,
+    /// The whole calendar quarter before this one.
     LastQuarter,
+    /// From 1 January of this year to now.
     ThisYear,
+    /// The whole calendar year before this one.
     LastYear,
+    /// From 1 January 2000 to now.
     AllTime,
+    /// The range in [`AnalyticsQuery::date_range`]. A missing start is thirty
+    /// days ago and a missing end is now.
     Custom,
 }
 
@@ -61,9 +78,11 @@ pub struct SalesSummary {
     pub items_sold: u64,
     /// Number of unique customers
     pub unique_customers: u64,
-    /// Revenue change vs previous period (percentage)
+    /// Revenue change vs previous period (percentage). `None` when the query
+    /// set `compare_previous` to `false`.
     pub revenue_change_percent: Option<Decimal>,
-    /// Order count change vs previous period (percentage)
+    /// Order count change vs previous period (percentage). `None` when the
+    /// query set `compare_previous` to `false`.
     pub order_count_change_percent: Option<Decimal>,
     /// Period start
     pub period_start: Option<DateTime<Utc>>,
@@ -322,17 +341,26 @@ pub struct OrderStatusBreakdown {
 /// Order fulfillment metrics
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FulfillmentMetrics {
-    /// Average time from order to shipped (in hours)
+    /// Mean time from an order being placed to its shipment being handed to
+    /// the carrier, in hours, over the shipments shipped in the period.
+    /// `None` when nothing shipped in the period.
     pub avg_time_to_ship_hours: Option<Decimal>,
-    /// Average time from shipped to delivered (in hours)
+    /// Mean time from a shipment being handed to the carrier to its delivery,
+    /// in hours, over the shipments delivered in the period. `None` when
+    /// nothing was delivered in the period.
     pub avg_time_to_deliver_hours: Option<Decimal>,
-    /// Percentage of orders shipped on time
+    /// Always `None`: nothing records the date an order was promised to ship
+    /// by, so there is nothing to measure shipping against.
     pub on_time_shipping_percent: Option<Decimal>,
-    /// Percentage of orders delivered on time
+    /// Of the shipments delivered in the period that carried an estimated
+    /// delivery time, the percentage delivered at or before it. `None` when
+    /// no such shipment was delivered in the period.
     pub on_time_delivery_percent: Option<Decimal>,
-    /// Orders shipped today
+    /// Orders now in `shipped` status that were last updated today (UTC).
+    /// Not limited to the period.
     pub shipped_today: u64,
-    /// Orders awaiting shipment
+    /// Orders now in `confirmed` or `processing` status. Not limited to the
+    /// period.
     pub awaiting_shipment: u64,
 }
 
@@ -388,7 +416,10 @@ pub struct AnalyticsQuery {
     pub granularity: Option<TimeGranularity>,
     /// Number of results to return (for top-N queries)
     pub limit: Option<u32>,
-    /// Compare to previous period
+    /// Whether a sales summary also reports the change from the period of
+    /// the same length that ended where this one starts. It does unless this
+    /// is `Some(false)`, which leaves both change figures `None` and saves
+    /// the second query.
     pub compare_previous: Option<bool>,
 }
 

@@ -7,7 +7,7 @@ import { buildCryptoInventory, runVerifyCli } from '../../bin/stateset-verify.js
 import { createServerVesSync } from '../../src/server/ves-sync.js';
 import { openSqliteDatabase } from '../../src/server/sqlite.js';
 
-describe('v2.7.0 CNSA 2.0 strict mode (--cnsa2-strict / STATESET_CNSA2_STRICT=1)', () => {
+describe('v2.8.0 CNSA 2.0 strict mode (--cnsa2-strict / STATESET_CNSA2_STRICT=1)', () => {
   const prevEnv = process.env.STATESET_CNSA2_STRICT;
 
   afterEach(() => {

@@ -4,7 +4,7 @@
 //! All arithmetic uses [`rust_decimal::Decimal`] with 6 decimal places
 //! (matching USDC's precision).
 
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
 
@@ -138,17 +138,30 @@ pub fn calculate_percentage_split(
     }
 
     // Validate percentages sum to 100
-    let percent_sum: Decimal = recipients.iter().map(|r| r.percent.unwrap_or_default()).sum();
+    let mut percent_sum = Decimal::ZERO;
+    for r in recipients {
+        percent_sum = percent_sum
+            .checked_add(r.percent.unwrap_or_default())
+            .ok_or_else(|| A2AError::validation("percentage sum overflow"))?;
+    }
     let tolerance = dec!(0.001);
     if (percent_sum - dec!(100)).abs() > tolerance {
         return Err(A2AError::PercentageSumMismatch { actual: percent_sum });
     }
 
     // --- Platform fee ---
-    let fee = (total * platform_fee_pct / dec!(100)).round_dp(DECIMALS_DP);
-    let remaining = total - fee;
+    let fee = total
+        .checked_mul(platform_fee_pct)
+        .and_then(|v| v.checked_div(dec!(100)))
+        .ok_or_else(|| A2AError::validation("platform fee arithmetic overflow"))?
+        .round_dp(DECIMALS_DP);
+    let remaining = total
+        .checked_sub(fee)
+        .ok_or_else(|| A2AError::validation("remaining amount arithmetic overflow"))?;
 
     // --- Compute shares ---
+    // Truncate non-final shares toward zero so allocated never exceeds remaining,
+    // guaranteeing the final remainder share is always non-negative.
     let mut allocated = Decimal::ZERO;
     let mut shares = Vec::with_capacity(recipients.len());
 
@@ -156,15 +169,32 @@ pub fn calculate_percentage_split(
         let pct = r.percent.unwrap_or_default();
         let share = if i == recipients.len() - 1 {
             // Last recipient gets the remainder to prevent rounding drift
-            remaining - allocated
+            let rem = remaining
+                .checked_sub(allocated)
+                .ok_or_else(|| A2AError::validation("final share arithmetic overflow"))?;
+            if rem < Decimal::ZERO {
+                return Err(A2AError::validation(
+                    "allocated recipient shares exceeded remaining split amount",
+                ));
+            }
+            rem
         } else {
-            (remaining * pct / dec!(100)).round_dp(DECIMALS_DP)
+            remaining
+                .checked_mul(pct)
+                .and_then(|v| v.checked_div(dec!(100)))
+                .ok_or_else(|| A2AError::validation("recipient share arithmetic overflow"))?
+                .round_dp_with_strategy(DECIMALS_DP, RoundingStrategy::ToZero)
         };
-        allocated += share;
+        allocated = allocated
+            .checked_add(share)
+            .ok_or_else(|| A2AError::validation("allocated total arithmetic overflow"))?;
         shares.push(SplitShare { address: r.address.clone(), amount: share });
     }
 
-    Ok(SplitResult { shares, platform_fee: fee, total_distributed: allocated + fee })
+    let total_distributed = allocated
+        .checked_add(fee)
+        .ok_or_else(|| A2AError::validation("total distributed arithmetic overflow"))?;
+    Ok(SplitResult { shares, platform_fee: fee, total_distributed })
 }
 
 /// Calculate a fixed-amount split.
@@ -223,23 +253,39 @@ pub fn calculate_fixed_split(
     }
 
     // --- Platform fee ---
-    let fee = (total * platform_fee_pct / dec!(100)).round_dp(DECIMALS_DP);
-    let remaining = total - fee;
+    let fee = total
+        .checked_mul(platform_fee_pct)
+        .and_then(|v| v.checked_div(dec!(100)))
+        .ok_or_else(|| A2AError::validation("platform fee arithmetic overflow"))?
+        .round_dp(DECIMALS_DP);
+    let remaining = total
+        .checked_sub(fee)
+        .ok_or_else(|| A2AError::validation("remaining amount arithmetic overflow"))?;
 
     // --- Validate fixed amounts sum to remaining ---
     let mut rounded_amounts: Vec<Decimal> =
         recipients.iter().map(|r| r.amount.unwrap_or_default().round_dp(DECIMALS_DP)).collect();
-    let fixed_sum: Decimal = rounded_amounts.iter().copied().sum();
+    let mut fixed_sum = Decimal::ZERO;
+    for amount in &rounded_amounts {
+        fixed_sum = fixed_sum
+            .checked_add(*amount)
+            .ok_or_else(|| A2AError::validation("fixed split sum overflow"))?;
+    }
 
     // Allow 1 smallest-unit tolerance for rounding
     let one_unit = Decimal::new(1, DECIMALS_DP);
-    let residual = remaining - fixed_sum;
+    let residual = remaining
+        .checked_sub(fixed_sum)
+        .ok_or_else(|| A2AError::validation("fixed split residual overflow"))?;
     if residual.abs() > one_unit {
         return Err(A2AError::FixedSumMismatch { expected: remaining, actual: fixed_sum });
     }
 
     if let Some(last) = rounded_amounts.last_mut() {
-        let adjusted = (*last + residual).round_dp(DECIMALS_DP);
+        let adjusted = last
+            .checked_add(residual)
+            .ok_or_else(|| A2AError::validation("fixed split residual normalization overflow"))?
+            .round_dp(DECIMALS_DP);
         if adjusted < Decimal::ZERO {
             return Err(A2AError::validation(
                 "residual normalization would make last recipient amount negative",
@@ -253,11 +299,16 @@ pub fn calculate_fixed_split(
     let mut distributed = Decimal::ZERO;
 
     for (r, amount) in recipients.iter().zip(rounded_amounts.into_iter()) {
-        distributed += amount;
+        distributed = distributed
+            .checked_add(amount)
+            .ok_or_else(|| A2AError::validation("distributed total arithmetic overflow"))?;
         shares.push(SplitShare { address: r.address.clone(), amount });
     }
 
-    Ok(SplitResult { shares, platform_fee: fee, total_distributed: distributed + fee })
+    let total_distributed = distributed
+        .checked_add(fee)
+        .ok_or_else(|| A2AError::validation("total distributed arithmetic overflow"))?;
+    Ok(SplitResult { shares, platform_fee: fee, total_distributed })
 }
 
 #[cfg(test)]
@@ -554,5 +605,18 @@ mod tests {
         let r = make_fixed_recipients(&[("0xA", dec!(120)), ("0xB", dec!(-20))]);
         let err = calculate_fixed_split(dec!(100), dec!(0), &r).unwrap_err();
         assert!(matches!(err, A2AError::Validation(_)));
+    }
+
+    #[test]
+    fn percentage_split_tiny_multi_recipient_never_produces_negative_last_share() {
+        let r = make_pct_recipients(&[
+            ("0xA", dec!(30)),
+            ("0xB", dec!(30)),
+            ("0xC", dec!(30)),
+            ("0xD", dec!(10)),
+        ]);
+        let result = calculate_percentage_split(dec!(0.000002), dec!(0), &r).unwrap();
+        assert!(result.shares.iter().all(|s| s.amount >= Decimal::ZERO));
+        assert_eq!(result.total_distributed, dec!(0.000002));
     }
 }

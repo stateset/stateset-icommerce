@@ -128,6 +128,46 @@ fn ensure_consumable(lot: &Lot, now: DateTime<Utc>, operation: &str) -> Result<(
     Ok(())
 }
 
+/// Append the predicates of a [`LotFilter`]. `list_async` and `count_async`
+/// both build their query from this, so a filtered count always describes the
+/// filtered list.
+fn push_lot_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &LotFilter) {
+    if let Some(sku) = &filter.sku {
+        builder.push(" AND sku = ").push_bind(sku.clone());
+    }
+    if let Some(lot_number) = &filter.lot_number {
+        builder.push(" AND lot_number = ").push_bind(lot_number.clone());
+    }
+    if let Some(status) = &filter.status {
+        builder.push(" AND status = ").push_bind(status.to_string());
+    }
+    if let Some(supplier_id) = filter.supplier_id {
+        builder.push(" AND supplier_id = ").push_bind(supplier_id);
+    }
+    if let Some(work_order_id) = filter.work_order_id {
+        builder.push(" AND work_order_id = ").push_bind(work_order_id);
+    }
+    if let Some(purchase_order_id) = filter.purchase_order_id {
+        builder.push(" AND purchase_order_id = ").push_bind(purchase_order_id);
+    }
+    // A lot with no expiry never matches either bound (`NULL < x` is unknown).
+    if let Some(expiring_before) = filter.expiring_before {
+        builder.push(" AND expiration_date < ").push_bind(expiring_before);
+    }
+    if let Some(expiring_after) = filter.expiring_after {
+        builder.push(" AND expiration_date > ").push_bind(expiring_after);
+    }
+    if filter.has_quantity == Some(true) {
+        builder.push(" AND quantity_remaining > 0");
+    }
+    if let Some(location_id) = filter.location_id {
+        builder
+            .push(" AND id IN (SELECT lot_id FROM lot_locations WHERE location_id = ")
+            .push_bind(location_id)
+            .push(" AND quantity > 0)");
+    }
+}
+
 impl PgLotRepository {
     pub(super) async fn create_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1042,22 +1082,7 @@ impl PgLotRepository {
 
     pub async fn list_async(&self, filter: LotFilter) -> Result<Vec<Lot>> {
         let mut builder = QueryBuilder::<Postgres>::new("SELECT * FROM lots WHERE 1=1");
-
-        if let Some(sku) = &filter.sku {
-            builder.push(" AND sku = ").push_bind(sku);
-        }
-        if let Some(lot_number) = &filter.lot_number {
-            builder.push(" AND lot_number = ").push_bind(lot_number);
-        }
-        if let Some(status) = &filter.status {
-            builder.push(" AND status = ").push_bind(status.to_string());
-        }
-        if let Some(supplier_id) = &filter.supplier_id {
-            builder.push(" AND supplier_id = ").push_bind(supplier_id);
-        }
-        if filter.has_quantity == Some(true) {
-            builder.push(" AND quantity_remaining > 0");
-        }
+        push_lot_filters(&mut builder, &filter);
 
         builder.push(" ORDER BY created_at DESC");
 
@@ -2362,13 +2387,7 @@ impl PgLotRepository {
 
     pub async fn count_async(&self, filter: LotFilter) -> Result<u64> {
         let mut builder = QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM lots WHERE 1=1");
-
-        if let Some(sku) = &filter.sku {
-            builder.push(" AND sku = ").push_bind(sku);
-        }
-        if let Some(status) = &filter.status {
-            builder.push(" AND status = ").push_bind(status.to_string());
-        }
+        push_lot_filters(&mut builder, &filter);
 
         let row =
             builder.build_query_as::<(i64,)>().fetch_one(&self.pool).await.map_err(map_db_error)?;

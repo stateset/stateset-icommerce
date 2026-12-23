@@ -128,10 +128,10 @@ impl CostAccountingApi {
     fn set_item_cost(
         &self,
         sku: String,
-        standard_cost: Option<f64>,
-        material_cost: Option<f64>,
-        labor_cost: Option<f64>,
-        overhead_cost: Option<f64>,
+        standard_cost: Option<&Bound<'_, PyAny>>,
+        material_cost: Option<&Bound<'_, PyAny>>,
+        labor_cost: Option<&Bound<'_, PyAny>>,
+        overhead_cost: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<ItemCost> {
         let commerce = self
             .commerce
@@ -141,10 +141,10 @@ impl CostAccountingApi {
             .cost_accounting()
             .set_item_cost(stateset_core::SetItemCost {
                 sku,
-                standard_cost: optional_decimal_from_f64(standard_cost, "standard_cost")?,
-                material_cost: optional_decimal_from_f64(material_cost, "material_cost")?,
-                labor_cost: optional_decimal_from_f64(labor_cost, "labor_cost")?,
-                overhead_cost: optional_decimal_from_f64(overhead_cost, "overhead_cost")?,
+                standard_cost: parse_optional_decimal_any(standard_cost, "standard_cost")?,
+                material_cost: parse_optional_decimal_any(material_cost, "material_cost")?,
+                labor_cost: parse_optional_decimal_any(labor_cost, "labor_cost")?,
+                overhead_cost: parse_optional_decimal_any(overhead_cost, "overhead_cost")?,
                 ..Default::default()
             })
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
@@ -154,8 +154,8 @@ impl CostAccountingApi {
     fn update_average_cost(
         &self,
         sku: String,
-        quantity: f64,
-        unit_cost: f64,
+        quantity: &Bound<'_, PyAny>,
+        unit_cost: &Bound<'_, PyAny>,
     ) -> PyResult<ItemCost> {
         let commerce = self
             .commerce
@@ -165,8 +165,8 @@ impl CostAccountingApi {
             .cost_accounting()
             .update_average_cost(
                 &sku,
-                decimal_from_f64(quantity, "quantity")?,
-                decimal_from_f64(unit_cost, "unit_cost")?,
+                parse_decimal_any(quantity, "quantity")?,
+                parse_decimal_any(unit_cost, "unit_cost")?,
             )
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         convert_output(cost)

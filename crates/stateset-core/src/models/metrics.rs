@@ -10,6 +10,24 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use strum::{Display, EnumString};
 
+/// Maximum distinct label series retained per metric to prevent unbounded cardinality growth.
+const MAX_METRIC_SERIES: usize = 10_000;
+
+/// Escape a Prometheus label value per the text exposition format (`\`, `"`, `\n`, `\r`).
+fn escape_prometheus_label_value(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 // ============================================================================
 // Metric Types
 // ============================================================================
@@ -44,7 +62,11 @@ impl Counter {
     pub fn add(&self, label_values: &[&str], value: u64) {
         let key: Vec<String> = label_values.iter().map(|s| (*s).to_string()).collect();
         let mut values = self.values.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        values.entry(key).or_insert_with(|| AtomicU64::new(0)).fetch_add(value, Ordering::SeqCst);
+        if let Some(existing) = values.get(&key) {
+            existing.fetch_add(value, Ordering::SeqCst);
+        } else if values.len() < MAX_METRIC_SERIES {
+            values.insert(key, AtomicU64::new(value));
+        }
     }
 
     /// Get the current counter value for the given label values
@@ -66,7 +88,7 @@ impl Counter {
                     .labels
                     .iter()
                     .zip(labels.iter())
-                    .map(|(k, v)| format!("{k}=\"{v}\""))
+                    .map(|(k, v)| format!("{k}=\"{}\"", escape_prometheus_label_value(v)))
                     .collect();
                 format!("{{{}}}", pairs.join(","))
             } else {
@@ -105,11 +127,16 @@ impl Gauge {
         }
     }
 
-    /// Set the gauge to an absolute value
+    /// Set the gauge to an absolute value (ignores non-finite values)
     pub fn set(&self, label_values: &[&str], value: f64) {
+        if !value.is_finite() {
+            return;
+        }
         let key: Vec<String> = label_values.iter().map(|s| (*s).to_string()).collect();
         let mut values = self.values.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        values.insert(key, value);
+        if values.contains_key(&key) || values.len() < MAX_METRIC_SERIES {
+            values.insert(key, value);
+        }
     }
 
     /// Increment the gauge by 1
@@ -122,12 +149,21 @@ impl Gauge {
         self.add(label_values, -1.0);
     }
 
-    /// Add a delta to the gauge
+    /// Add a delta to the gauge (ignores non-finite deltas or overflows)
     pub fn add(&self, label_values: &[&str], delta: f64) {
+        if !delta.is_finite() {
+            return;
+        }
         let key: Vec<String> = label_values.iter().map(|s| (*s).to_string()).collect();
         let mut values = self.values.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !values.contains_key(&key) && values.len() >= MAX_METRIC_SERIES {
+            return;
+        }
         let current = values.get(&key).copied().unwrap_or(0.0);
-        values.insert(key, current + delta);
+        let next = current + delta;
+        if next.is_finite() {
+            values.insert(key, next);
+        }
     }
 
     /// Get the current gauge value for the given labels
@@ -149,7 +185,7 @@ impl Gauge {
                     .labels
                     .iter()
                     .zip(labels.iter())
-                    .map(|(k, v)| format!("{k}=\"{v}\""))
+                    .map(|(k, v)| format!("{k}=\"{}\"", escape_prometheus_label_value(v)))
                     .collect();
                 format!("{{{}}}", pairs.join(","))
             } else {
@@ -198,11 +234,17 @@ impl Histogram {
         vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
     }
 
-    /// Record an observation value for the histogram
+    /// Record an observation value for the histogram (ignores non-finite values)
     pub fn observe(&self, label_values: &[&str], value: f64) {
+        if !value.is_finite() {
+            return;
+        }
         let key: Vec<String> = label_values.iter().map(|s| (*s).to_string()).collect();
         let mut observations =
             self.observations.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !observations.contains_key(&key) && observations.len() >= MAX_METRIC_SERIES {
+            return;
+        }
 
         let data = observations.entry(key).or_insert_with(|| {
             let mut bucket_counts = Vec::with_capacity(self.buckets.len());
@@ -223,11 +265,13 @@ impl Histogram {
             }
         }
 
-        // Update sum and count
+        // Update sum and count (guarding against overflow to +/-Inf)
         let current_bits = data.sum.load(Ordering::SeqCst);
         let current = f64::from_bits(current_bits);
-        let new_bits = (current + value).to_bits();
-        data.sum.store(new_bits, Ordering::SeqCst);
+        let next = current + value;
+        if next.is_finite() {
+            data.sum.store(next.to_bits(), Ordering::SeqCst);
+        }
         data.count.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -244,7 +288,7 @@ impl Histogram {
                     .labels
                     .iter()
                     .zip(labels.iter())
-                    .map(|(k, v)| format!("{k}=\"{v}\""))
+                    .map(|(k, v)| format!("{k}=\"{}\"", escape_prometheus_label_value(v)))
                     .collect();
                 pairs.join(",")
             } else {

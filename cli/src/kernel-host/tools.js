@@ -144,7 +144,14 @@ const groups = {
     'vector_reindex_all',
   ],
   policies: ['load_policy_file', 'register_policy_template'],
-  audit: ['audit_anchor_pq_finality', 'audit_export', 'audit_retention'],
+  audit: [
+    'audit_anchor_pq_finality',
+    'audit_export',
+    'audit_retention',
+    'kernel_create_approval',
+    'kernel_decide_approval',
+    'outbox_redrive_dead_letter',
+  ],
   connectors: [
     'certify_wasm_connector',
     'execute_wasm_connector',

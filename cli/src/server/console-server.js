@@ -696,6 +696,7 @@ export async function createIcommerceServer(options = {}) {
     }
 
     let promotion = null;
+    let matchedCoupon = null;
     let couponWarning = null;
     const cleanCode =
       typeof couponCode === 'string' && couponCode.trim() ? couponCode.trim().toUpperCase() : null;
@@ -712,6 +713,7 @@ export async function createIcommerceServer(options = {}) {
           const foundPromo = await promosApi.get(coupon.promotionId);
           if (foundPromo && String(foundPromo.status || '').toLowerCase() === 'active') {
             promotion = foundPromo;
+            matchedCoupon = coupon;
           } else {
             couponWarning = `Coupon ${cleanCode} is inactive.`;
           }
@@ -869,6 +871,8 @@ export async function createIcommerceServer(options = {}) {
       quote,
       resolvedItems,
       outOfStock,
+      promotion,
+      coupon: matchedCoupon,
       couponCode: cleanCode,
       couponWarning,
       giftCard,
@@ -1509,13 +1513,45 @@ export async function createIcommerceServer(options = {}) {
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
     const meta = store.getServerMeta();
 
-    // CORS preflight for Expo web / dev tooling
+    // CORS preflight: only reflect trusted origins (same host, loopback dev
+    // tooling, or configured publicUrl) — never arbitrary cross-site origins
+    // with Access-Control-Allow-Credentials: true.
     const reqOrigin = req.headers.origin;
     if (method === 'OPTIONS') {
-      const corsHeaders = reqOrigin
+      let allowOrigin = null;
+      if (typeof reqOrigin === 'string' && reqOrigin.trim()) {
+        try {
+          const parsedOrigin = new URL(reqOrigin.trim());
+          const oHost = parsedOrigin.hostname.toLowerCase();
+          const isLoopbackOrigin =
+            oHost === 'localhost' || oHost === '127.0.0.1' || oHost === '::1';
+          const matchesPublicUrl =
+            Boolean(publicUrl) &&
+            new URL(publicUrl).origin.toLowerCase() === parsedOrigin.origin.toLowerCase();
+          const reqHost = String(req.headers.host || '')
+            .trim()
+            .toLowerCase();
+          const matchesSameHost = Boolean(reqHost) && parsedOrigin.host.toLowerCase() === reqHost;
+          const allowedSet = Array.isArray(options.allowedOrigins)
+            ? options.allowedOrigins.map((o) => String(o).trim().toLowerCase())
+            : [];
+          if (
+            isLoopbackOrigin ||
+            matchesPublicUrl ||
+            matchesSameHost ||
+            allowedSet.includes(parsedOrigin.origin.toLowerCase())
+          ) {
+            allowOrigin = parsedOrigin.origin;
+          }
+        } catch {
+          allowOrigin = null;
+        }
+      }
+      const corsHeaders = allowOrigin
         ? {
-            'Access-Control-Allow-Origin': reqOrigin,
+            'Access-Control-Allow-Origin': allowOrigin,
             'Access-Control-Allow-Credentials': 'true',
+            Vary: 'Origin',
             'Access-Control-Allow-Headers':
               'Authorization, Content-Type, X-API-Key, Last-Event-ID, Idempotency-Key',
             'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -1554,10 +1590,35 @@ export async function createIcommerceServer(options = {}) {
       // ------------------------------------------------------------------------
       // Modular Domain Routes (Media, POS, Storefront, Email/Shipping/Tax)
       // ------------------------------------------------------------------------
+      const sanitizeRequestHost = (rawHost) => {
+        const fallback = `${host === '0.0.0.0' ? 'localhost' : host}:${port}`;
+        if (typeof rawHost !== 'string') return fallback;
+        const trimmed = rawHost.trim();
+        // Reject CRLF, whitespace, userinfo (@), path (/), query (?), or invalid host syntax
+        if (!trimmed || trimmed.length > 255 || /[\s/@?\\#]/.test(trimmed)) {
+          return fallback;
+        }
+        try {
+          const check = new URL(`http://${trimmed}`);
+          if (check.host.toLowerCase() !== trimmed.toLowerCase()) return fallback;
+          // If the server is bound to loopback and no publicUrl was set, only trust
+          // loopback/tailnet Host headers to prevent Host-header poisoning in emails/Stripe URLs.
+          const h = check.hostname.toLowerCase();
+          const boundLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+          const reqLoopback = h === '127.0.0.1' || h === 'localhost' || h === '::1';
+          if (boundLoopback && !reqLoopback && !h.endsWith('.ts.net')) {
+            return fallback;
+          }
+          return check.host;
+        } catch {
+          return fallback;
+        }
+      };
+
       const getOrigin = (request) =>
         (
           publicUrl ||
-          `${isRequestHttps(request) ? 'https' : 'http'}://${request.headers.host || `${host}:${port}`}`
+          `${isRequestHttps(request) ? 'https' : 'http'}://${sanitizeRequestHost(request.headers.host)}`
         ).replace(/\/+$/, '');
 
       const routeCtx = {

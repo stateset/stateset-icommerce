@@ -370,7 +370,7 @@ const fn days_in_month(year: i64, month: u32) -> u32 {
 /// matching `chrono::DateTime::<Utc>::to_rfc3339_opts(SecondsFormat::AutoSi, true)`.
 pub(crate) fn normalize_rfc3339_utc(raw: &str) -> Result<String, CryptoError> {
     let s = raw.trim();
-    if s.len() < 20 {
+    if s.len() < 20 || !s.is_ascii() {
         return Err(CryptoError::SerializationError(format!("invalid RFC 3339 timestamp: {raw}")));
     }
     let bytes = s.as_bytes();
@@ -465,9 +465,9 @@ pub(crate) fn normalize_rfc3339_utc(raw: &str) -> Result<String, CryptoError> {
 
     if nanos == 0 {
         Ok(format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}Z"))
-    } else if nanos % 1_000_000 == 0 {
+    } else if nanos.is_multiple_of(1_000_000) {
         Ok(format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}.{:03}Z", nanos / 1_000_000))
-    } else if nanos % 1_000 == 0 {
+    } else if nanos.is_multiple_of(1_000) {
         Ok(format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}.{:06}Z", nanos / 1_000))
     } else {
         Ok(format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}.{nanos:09}Z"))
@@ -1841,5 +1841,14 @@ mod tests {
         )
         .expect("verify tampered fails");
         assert!(!bad.valid);
+    }
+
+    #[test]
+    fn normalize_rfc3339_utc_rejects_multibyte_utf8_without_panicking() {
+        // Multi-byte UTF-8 character straddling byte 19 previously panicked on `&s[19..]`.
+        let tricky = "2026-12-21T00:00:0éZ";
+        assert!(normalize_rfc3339_utc(tricky).is_err());
+        let tricky_prefix = "é026-12-21T00:00:00Z";
+        assert!(normalize_rfc3339_utc(tricky_prefix).is_err());
     }
 }

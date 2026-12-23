@@ -1,10 +1,11 @@
 //! Cart and checkout endpoints.
 
 use crate::error::{ErrorBody, HttpError};
+use crate::ownership::CustomerPrincipal;
 use crate::parsing::{parse_decimal, parse_id, parse_opt_decimal};
 use crate::state::{AppState, tenant_id_from_headers};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post, put},
@@ -239,6 +240,21 @@ pub fn router() -> Router<AppState> {
         .route("/carts/{id}/cancel", post(cancel))
 }
 
+fn validate_customer_cart_item_price(
+    c: &stateset_embedded::Commerce,
+    item: &stateset_core::AddCartItem,
+) -> Result<(), HttpError> {
+    if let Some(variant) = c.products().get_variant_by_sku(&item.sku)?
+        && variant.price != item.unit_price
+    {
+        return Err(HttpError::Forbidden(format!(
+            "unit_price for SKU '{}' does not match catalog price",
+            item.sku
+        )));
+    }
+    Ok(())
+}
+
 #[utoipa::path(post, operation_id = "carts_create", path = "/api/v1/carts", tag = "carts",
     request_body = CreateCartRequest,
     responses((status = 201, body = CartResponse), (status = 400, body = ErrorBody)))]
@@ -246,8 +262,10 @@ pub fn router() -> Router<AppState> {
 pub(crate) async fn create(
     State(state): State<AppState>,
     headers: HeaderMap,
+    customer_principal: Option<Extension<CustomerPrincipal>>,
     Json(req): Json<CreateCartRequest>,
 ) -> Result<(StatusCode, Json<CartResponse>), HttpError> {
+    let is_customer = customer_principal.is_some();
     let tid = tenant_id_from_headers(&headers);
     state
         .run_blocking(tid.as_deref(), move |c| {
@@ -261,7 +279,14 @@ pub(crate) async fn create(
             let items = if req.items.is_empty() {
                 None
             } else {
-                Some(req.items.into_iter().map(to_add_item).collect::<Result<Vec<_>, _>>()?)
+                let parsed =
+                    req.items.into_iter().map(to_add_item).collect::<Result<Vec<_>, _>>()?;
+                if is_customer {
+                    for item in &parsed {
+                        validate_customer_cart_item_price(c, item)?;
+                    }
+                }
+                Some(parsed)
             };
             let input = stateset_core::CreateCart {
                 customer_id,
@@ -347,13 +372,19 @@ pub(crate) async fn get_one(
 pub(crate) async fn add_item(
     State(state): State<AppState>,
     headers: HeaderMap,
+    customer_principal: Option<Extension<CustomerPrincipal>>,
     Path(id): Path<CartId>,
     Json(req): Json<AddCartItemRequest>,
 ) -> Result<(StatusCode, Json<CartItemResponse>), HttpError> {
+    let is_customer = customer_principal.is_some();
     let tid = tenant_id_from_headers(&headers);
     state
         .run_blocking(tid.as_deref(), move |c| {
-            let item = c.carts().add_item(id, to_add_item(req)?)?;
+            let item = to_add_item(req)?;
+            if is_customer {
+                validate_customer_cart_item_price(c, &item)?;
+            }
+            let item = c.carts().add_item(id, item)?;
             Ok((StatusCode::CREATED, Json(item_resp(&item))))
         })
         .await
@@ -368,9 +399,16 @@ pub(crate) async fn add_item(
 pub(crate) async fn update_item(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path((_id, item_id)): Path<(CartId, Uuid)>,
+    customer_principal: Option<Extension<CustomerPrincipal>>,
+    Path((id, item_id)): Path<(CartId, Uuid)>,
     Json(req): Json<UpdateCartItemRequest>,
 ) -> Result<Json<CartItemResponse>, HttpError> {
+    if customer_principal.is_some() && (req.unit_price.is_some() || req.discount_amount.is_some()) {
+        return Err(HttpError::Forbidden(
+            "customer principals cannot override cart item unit_price or discount_amount"
+                .to_string(),
+        ));
+    }
     if let Some(quantity) = req.quantity.filter(|q| *q < 1) {
         return Err(HttpError::BadRequest(format!(
             "quantity must be at least 1, got {quantity}; delete the item to remove it"
@@ -379,6 +417,15 @@ pub(crate) async fn update_item(
     let tid = tenant_id_from_headers(&headers);
     state
         .run_blocking(tid.as_deref(), move |c| {
+            let cart = c
+                .carts()
+                .get(id)?
+                .ok_or_else(|| HttpError::NotFound(format!("cart {id} not found")))?;
+            if !cart.items.iter().any(|item| item.id == item_id) {
+                return Err(HttpError::NotFound(format!(
+                    "cart item {item_id} not found in cart {id}"
+                )));
+            }
             let input = stateset_core::UpdateCartItem {
                 quantity: req.quantity,
                 unit_price: parse_opt_decimal(req.unit_price.as_deref(), "unit_price")?,
@@ -401,11 +448,20 @@ pub(crate) async fn update_item(
 pub(crate) async fn remove_item(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path((_id, item_id)): Path<(CartId, Uuid)>,
+    Path((id, item_id)): Path<(CartId, Uuid)>,
 ) -> Result<StatusCode, HttpError> {
     let tid = tenant_id_from_headers(&headers);
     state
         .run_blocking(tid.as_deref(), move |c| {
+            let cart = c
+                .carts()
+                .get(id)?
+                .ok_or_else(|| HttpError::NotFound(format!("cart {id} not found")))?;
+            if !cart.items.iter().any(|item| item.id == item_id) {
+                return Err(HttpError::NotFound(format!(
+                    "cart item {item_id} not found in cart {id}"
+                )));
+            }
             c.carts().remove_item(item_id)?;
             Ok(StatusCode::NO_CONTENT)
         })
@@ -427,9 +483,15 @@ pub(crate) async fn remove_item(
 pub(crate) async fn set_shipping(
     State(state): State<AppState>,
     headers: HeaderMap,
+    customer_principal: Option<Extension<CustomerPrincipal>>,
     Path(id): Path<CartId>,
     Json(req): Json<SetCartShippingRequest>,
 ) -> Result<Json<CartResponse>, HttpError> {
+    if customer_principal.is_some() && req.shipping_amount.is_some() {
+        return Err(HttpError::Forbidden(
+            "customer principals cannot override cart shipping_amount".to_string(),
+        ));
+    }
     let tid = tenant_id_from_headers(&headers);
     state
         .run_blocking(tid.as_deref(), move |c| {

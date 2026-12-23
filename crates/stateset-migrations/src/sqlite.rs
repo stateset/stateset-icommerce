@@ -4,10 +4,11 @@
 //! database using transactions and recording applied migrations in a
 //! `_stateset_custom_migrations` metadata table.
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::error::{MigrationError, Result};
 use crate::migration::MigrationRecord;
@@ -56,18 +57,22 @@ impl SqliteMigrator {
         &self.registry
     }
 
-    /// Ensure the migrations metadata table exists.
+    /// Ensure the migrations metadata table exists inside an IMMEDIATE write transaction.
     fn ensure_migrations_table(conn: &Connection) -> Result<()> {
-        let legacy_columns = conn
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let legacy_columns = tx
             .prepare("PRAGMA table_info(_migrations)")?
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let custom_exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_stateset_custom_migrations')", [], |row| row.get(0))?;
+        let custom_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_stateset_custom_migrations')",
+            [],
+            |row| row.get(0),
+        )?;
         if legacy_columns.iter().any(|c| c == "version") && !custom_exists {
-            conn.execute_batch("ALTER TABLE _migrations RENAME TO _stateset_custom_migrations")?;
+            tx.execute_batch("ALTER TABLE _migrations RENAME TO _stateset_custom_migrations")?;
         }
-        conn.execute_batch(&format!(
+        tx.execute_batch(&format!(
             "CREATE TABLE IF NOT EXISTS {MIGRATIONS_TABLE} (
                 version INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -76,6 +81,7 @@ impl SqliteMigrator {
                 execution_time_ms INTEGER NOT NULL DEFAULT 0
             )"
         ))?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -218,7 +224,7 @@ impl SqliteMigrator {
         for migration in pending {
             let start = Instant::now();
 
-            let tx = conn.unchecked_transaction()?;
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
             let already_applied = tx
                 .query_row(
                     &format!("SELECT 1 FROM {MIGRATIONS_TABLE} WHERE version = ?1 LIMIT 1",),
@@ -306,7 +312,25 @@ impl SqliteMigrator {
             return Ok(vec![]);
         }
 
-        let to_rollback = self.registry.range_reverse(target_version, current_version);
+        // Only roll back versions that are actually applied, and verify every
+        // required down migration exists before mutating the database.
+        let applied_versions: HashSet<u32> = applied.iter().map(|r| r.version).collect();
+        let to_rollback: Vec<_> = self
+            .registry
+            .range_reverse(target_version, current_version)
+            .into_iter()
+            .filter(|m| applied_versions.contains(&m.version))
+            .collect();
+
+        for migration in &to_rollback {
+            if migration.down_sql.is_none() {
+                return Err(MigrationError::NoDownMigration {
+                    version: migration.version,
+                    name: migration.name.clone(),
+                });
+            }
+        }
+
         let mut rolled_back = Vec::new();
 
         for migration in to_rollback {
@@ -316,7 +340,7 @@ impl SqliteMigrator {
                     name: migration.name.clone(),
                 })?;
 
-            let tx = conn.unchecked_transaction()?;
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
             tx.execute_batch(down_sql).map_err(|e| MigrationError::RollbackFailed {
                 version: migration.version,
                 name: migration.name.clone(),

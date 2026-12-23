@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from .stateset_embedded import Commerce, CreateOrderItemInput, CreateProductVariantInput
@@ -14,6 +16,47 @@ from .stateset_embedded import Commerce, CreateOrderItemInput, CreateProductVari
 JsonDict = Dict[str, Any]
 ToolHandler = Callable[[Mapping[str, Any]], Any]
 FrameworkToolFactory = Callable[["AgentToolDescriptor"], Any]
+
+_EXACT_DECIMAL_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
+
+def _normalize_exact_decimal(value: Any, field_name: str) -> str:
+    """Validate and normalize a monetary/quantity input to an exact base-10 string."""
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must be an exact decimal string or number, not bool.")
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError(f"{field_name} must be a finite Decimal.")
+        return format(value, "f")
+    if isinstance(value, str):
+        text = value.strip()
+        if not _EXACT_DECIMAL_RE.match(text):
+            raise ValueError(
+                f"{field_name} must be an exact base-10 decimal string (e.g. '19.99'), got {value!r}."
+            )
+        return text
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        try:
+            dec = Decimal(str(value))
+        except InvalidOperation as exc:
+            raise ValueError(f"{field_name} must be a finite number.") from exc
+        if not dec.is_finite():
+            raise ValueError(f"{field_name} must be a finite number.")
+        return format(dec, "f")
+    raise ValueError(f"{field_name} must be an exact decimal string, Decimal, int, or finite float.")
+
+
+def _decimal_schema(description: str) -> JsonDict:
+    return {
+        "anyOf": [
+            {"type": "string", "pattern": r"^-?\d+(\.\d+)?$"},
+            {"type": "number"},
+        ],
+        "x-money": "exact",
+        "description": f"{description} Prefer exact base-10 decimal strings (e.g. '19.99').",
+    }
 
 
 def _object_schema(
@@ -270,7 +313,7 @@ class EmbeddedAgentToolkit:
                 "sku": _string_schema("Stock keeping unit for the line item."),
                 "name": _string_schema("Display name for the line item."),
                 "quantity": _integer_schema("Number of units for the line item."),
-                "unit_price": _number_schema("Unit price for the line item."),
+                "unit_price": _decimal_schema("Unit price for the line item."),
                 "product_id": _string_schema("Optional product identifier."),
                 "variant_id": _string_schema("Optional product variant identifier."),
             },
@@ -280,8 +323,8 @@ class EmbeddedAgentToolkit:
             {
                 "sku": _string_schema("SKU for the product variant."),
                 "name": _string_schema("Optional display name for the variant."),
-                "price": _number_schema("Unit price for the variant."),
-                "compare_at_price": _number_schema("Optional compare-at price."),
+                "price": _decimal_schema("Unit price for the variant."),
+                "compare_at_price": _decimal_schema("Optional compare-at price."),
             },
             required=["sku", "price"],
         )
@@ -460,8 +503,8 @@ class EmbeddedAgentToolkit:
                         "sku": _string_schema("Inventory SKU."),
                         "name": _string_schema("Inventory item name."),
                         "description": _string_schema("Optional inventory description."),
-                        "initial_quantity": _number_schema("Optional initial quantity."),
-                        "reorder_point": _number_schema("Optional reorder threshold."),
+                        "initial_quantity": _decimal_schema("Optional initial quantity."),
+                        "reorder_point": _decimal_schema("Optional reorder threshold."),
                     },
                     required=["sku", "name"],
                 ),
@@ -474,7 +517,7 @@ class EmbeddedAgentToolkit:
                 input_schema=_object_schema(
                     {
                         "sku": _string_schema("Inventory SKU."),
-                        "quantity": _number_schema("Signed inventory delta."),
+                        "quantity": _decimal_schema("Signed inventory delta."),
                         "reason": _string_schema("Reason for the adjustment."),
                     },
                     required=["sku", "quantity", "reason"],
@@ -857,7 +900,7 @@ class EmbeddedAgentToolkit:
                 sku=str(item["sku"]),
                 name=str(item["name"]),
                 quantity=int(item["quantity"]),
-                unit_price=float(item["unit_price"]),
+                unit_price=_normalize_exact_decimal(item["unit_price"], "unit_price"),
                 product_id=item.get("product_id"),
                 variant_id=item.get("variant_id"),
             )
@@ -889,9 +932,13 @@ class EmbeddedAgentToolkit:
             variants = [
                 CreateProductVariantInput(
                     sku=str(variant["sku"]),
-                    price=float(variant["price"]),
+                    price=_normalize_exact_decimal(variant["price"], "price"),
                     name=variant.get("name"),
-                    compare_at_price=variant.get("compare_at_price"),
+                    compare_at_price=(
+                        _normalize_exact_decimal(variant["compare_at_price"], "compare_at_price")
+                        if variant.get("compare_at_price") is not None
+                        else None
+                    ),
                 )
                 for variant in raw_variants
             ]
@@ -908,23 +955,35 @@ class EmbeddedAgentToolkit:
         return self.commerce.inventory.get_stock(str(params["sku"]))
 
     def _create_inventory_item(self, params: Mapping[str, Any]) -> Any:
+        initial_quantity = (
+            _normalize_exact_decimal(params["initial_quantity"], "initial_quantity")
+            if params.get("initial_quantity") is not None
+            else None
+        )
+        reorder_point = (
+            _normalize_exact_decimal(params["reorder_point"], "reorder_point")
+            if params.get("reorder_point") is not None
+            else None
+        )
         return self.commerce.inventory.create_item(
             sku=str(params["sku"]),
             name=str(params["name"]),
             description=params.get("description"),
-            initial_quantity=params.get("initial_quantity"),
-            reorder_point=params.get("reorder_point"),
+            initial_quantity=initial_quantity,
+            reorder_point=reorder_point,
         )
 
     def _adjust_inventory(self, params: Mapping[str, Any]) -> JsonDict:
+        quantity_exact = _normalize_exact_decimal(params["quantity"], "quantity")
         self.commerce.inventory.adjust(
             str(params["sku"]),
-            float(params["quantity"]),
+            quantity_exact,
             str(params["reason"]),
         )
         return {
             "sku": str(params["sku"]),
-            "quantity": float(params["quantity"]),
+            "quantity": float(Decimal(quantity_exact)),
+            "quantity_exact": quantity_exact,
             "reason": str(params["reason"]),
         }
 

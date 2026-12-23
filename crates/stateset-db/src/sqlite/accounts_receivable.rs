@@ -1153,10 +1153,10 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             Vec::new()
         } else {
             let mut sliced = results.split_off(offset);
-            if let Some(limit) = limit {
-                if sliced.len() > limit {
-                    sliced.truncate(limit);
-                }
+            if let Some(limit) = limit
+                && sliced.len() > limit
+            {
+                sliced.truncate(limit);
             }
             sliced
         };
@@ -1264,16 +1264,21 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             params_vec.push(Value::Text(atype.to_string()));
         }
 
-        sql.push_str(" ORDER BY activity_date DESC");
+        // `activity_date` is written with `to_rfc3339()` in UTC, so comparing
+        // the strings compares the instants.
+        if let Some(from_date) = filter.from_date {
+            sql.push_str(" AND activity_date >= ?");
+            params_vec.push(Value::Text(from_date.to_rfc3339()));
+        }
+        if let Some(to_date) = filter.to_date {
+            sql.push_str(" AND activity_date <= ?");
+            params_vec.push(Value::Text(to_date.to_rfc3339()));
+        }
 
-        if let Some(limit) = filter.limit {
-            sql.push_str(" LIMIT ?");
-            params_vec.push(Value::Integer(i64::from(limit)));
-        }
-        if let Some(offset) = filter.offset {
-            sql.push_str(" OFFSET ?");
-            params_vec.push(Value::Integer(i64::from(offset)));
-        }
+        sql.push_str(" ORDER BY activity_date DESC, id");
+        // SQLite rejects `OFFSET` without `LIMIT`, which the previous code
+        // emitted for an offset given on its own.
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let rows = stmt
@@ -1546,16 +1551,27 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             sql.push_str(" AND invoice_id = ?");
             params_vec.push(Value::Text(inv_id.to_string()));
         }
+        if let Some(reason) = &filter.reason {
+            sql.push_str(" AND reason = ?");
+            params_vec.push(Value::Text(reason.to_string()));
+        }
         if !filter.include_reversed.unwrap_or(false) {
             sql.push_str(" AND reversed_at IS NULL");
         }
-
-        sql.push_str(" ORDER BY write_off_date DESC");
-
-        if let Some(limit) = filter.limit {
-            sql.push_str(" LIMIT ?");
-            params_vec.push(Value::Integer(i64::from(limit)));
+        // The range is by calendar day (UTC), inclusive at both ends, as on
+        // Postgres where `write_off_date` is a DATE. The column holds a
+        // `to_rfc3339()` UTC timestamp, whose first ten characters are the day.
+        if let Some(from_date) = filter.from_date {
+            sql.push_str(" AND substr(write_off_date, 1, 10) >= ?");
+            params_vec.push(Value::Text(from_date.date_naive().to_string()));
         }
+        if let Some(to_date) = filter.to_date {
+            sql.push_str(" AND substr(write_off_date, 1, 10) <= ?");
+            params_vec.push(Value::Text(to_date.date_naive().to_string()));
+        }
+
+        sql.push_str(" ORDER BY write_off_date DESC, id");
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let rows = stmt

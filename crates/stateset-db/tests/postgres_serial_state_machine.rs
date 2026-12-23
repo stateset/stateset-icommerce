@@ -283,11 +283,23 @@ async fn postgres_reservation_lifecycle_is_coherent() {
     let err = db.serials().confirm_reservation_async(expired.id).await.expect_err("expired");
     assert!(matches!(err, CommerceError::Conflict(_)), "got {err:?}");
 
-    // The sweep is store-wide (`FOR UPDATE SKIP LOCKED`) and sibling tests in
-    // this binary sweep concurrently, so another sweeper may close our expired
-    // reservation first and this call can return 0. What must hold is the
-    // outcome for our rows, asserted below.
-    db.serials().release_expired_reservations_async(Utc::now()).await.expect("sweep");
+    // The sweep skips a row that another transaction still has locked
+    // (`FOR UPDATE SKIP LOCKED`). The refused confirm above dropped its
+    // transaction, and the pool rolls a dropped transaction back a moment
+    // later, so until then its lock is still on our expired reservation: a
+    // sweep that runs first skips the row and returns 0. A later sweep takes
+    // it, so sweep until our row is closed. What must hold is the outcome for
+    // our rows, asserted below.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        db.serials().release_expired_reservations_async(Utc::now()).await.expect("sweep");
+        if status_of(&db, expired_id).await == SerialStatus::Available
+            || std::time::Instant::now() >= deadline
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert_eq!(status_of(&db, expired_id).await, SerialStatus::Available);
     assert!(
         db.serials()

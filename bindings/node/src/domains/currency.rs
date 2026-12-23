@@ -33,8 +33,10 @@ pub struct ConvertCurrencyInput {
     pub from: String,
     /// Target currency code
     pub to: String,
-    /// Amount to convert
-    pub amount: f64,
+    /// Legacy float amount. Prefer `amountExact` for exact decimal money.
+    pub amount: Option<f64>,
+    /// Exact base-10 decimal amount. Takes precedence over `amount` when present.
+    pub amount_exact: Option<String>,
 }
 
 #[napi(object)]
@@ -282,8 +284,11 @@ impl CurrencyOperations {
             .convert(stateset_embedded::ConvertCurrency {
                 from: parse_currency(&input.from)?,
                 to: parse_currency(&input.to)?,
-                amount: Decimal::try_from(input.amount)
-                    .map_err(|e| wrap(ErrCode::Validation, "Invalid amount", e))?,
+                amount: money_input(
+                    input.amount_exact.as_deref(),
+                    input.amount,
+                    "currency conversion amount",
+                )?,
             })
             .map_err(|e| wrap(ErrCode::Internal, "Failed to convert currency", e))?;
 
@@ -470,13 +475,16 @@ impl CurrencyOperations {
         Ok(u32::from(parse_currency(&currency_code)?.decimal_places()))
     }
 
-    /// Format an amount with currency symbol
+    /// Format an amount with currency symbol (accepts exact decimal string or finite number)
     #[napi]
-    pub async fn format(&self, amount: f64, currency_code: String) -> Result<String> {
+    pub async fn format(
+        &self,
+        amount: Either<String, f64>,
+        currency_code: String,
+    ) -> Result<String> {
         let commerce = self.commerce.get()?;
         let currency = parse_currency(&currency_code)?;
-        let amount_decimal = Decimal::try_from(amount)
-            .map_err(|e| wrap(ErrCode::Validation, "Invalid amount", e))?;
+        let amount_decimal = decimal_from_either(amount, "currency format amount")?;
 
         Ok(commerce.currency().format(amount_decimal, currency))
     }

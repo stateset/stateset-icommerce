@@ -83,7 +83,7 @@ spec:
     spec:
       containers:
         - name: icommerce
-          image: stateset/icommerce:2.7.0
+          image: stateset/icommerce:2.8.0
           ports:
             - containerPort: 8080
           env:

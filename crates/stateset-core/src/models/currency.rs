@@ -380,7 +380,7 @@ impl Money {
     /// Check if the amount is negative
     #[must_use]
     pub const fn is_negative(&self) -> bool {
-        self.amount.is_sign_negative()
+        self.amount.is_sign_negative() && !self.amount.is_zero()
     }
 
     /// Get the absolute value

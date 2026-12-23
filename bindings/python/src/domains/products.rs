@@ -110,18 +110,59 @@ pub struct CreateProductVariantInput {
     pub(crate) sku: String,
     #[pyo3(get, set)]
     pub(crate) name: Option<String>,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub(crate) price: f64,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
+    pub(crate) price_exact: String,
+    pub(crate) price_decimal: Decimal,
+    #[pyo3(get)]
     pub(crate) compare_at_price: Option<f64>,
+    #[pyo3(get)]
+    pub(crate) compare_at_price_exact: Option<String>,
+    pub(crate) compare_at_price_decimal: Option<Decimal>,
 }
 
 #[pymethods]
 impl CreateProductVariantInput {
     #[new]
     #[pyo3(signature = (sku, price, name=None, compare_at_price=None))]
-    fn new(sku: String, price: f64, name: Option<String>, compare_at_price: Option<f64>) -> Self {
-        Self { sku, name, price, compare_at_price }
+    fn new(
+        sku: String,
+        price: &Bound<'_, PyAny>,
+        name: Option<String>,
+        compare_at_price: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let price_decimal = parse_decimal_any(price, "price")?;
+        let compare_at_price_decimal =
+            parse_optional_decimal_any(compare_at_price, "compare_at_price")?;
+        Ok(Self {
+            sku,
+            name,
+            price: to_f64_result(price_decimal, "price")?,
+            price_exact: price_decimal.to_string(),
+            price_decimal,
+            compare_at_price: optional_to_f64_result(compare_at_price_decimal, "compare_at_price")?,
+            compare_at_price_exact: compare_at_price_decimal.map(|d| d.to_string()),
+            compare_at_price_decimal,
+        })
+    }
+
+    #[setter]
+    fn set_price(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let dec = parse_decimal_any(value, "price")?;
+        self.price = to_f64_result(dec, "price")?;
+        self.price_exact = dec.to_string();
+        self.price_decimal = dec;
+        Ok(())
+    }
+
+    #[setter]
+    fn set_compare_at_price(&mut self, value: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        let dec = parse_optional_decimal_any(value, "compare_at_price")?;
+        self.compare_at_price = optional_to_f64_result(dec, "compare_at_price")?;
+        self.compare_at_price_exact = dec.map(|d| d.to_string());
+        self.compare_at_price_decimal = dec;
+        Ok(())
     }
 }
 
@@ -165,11 +206,8 @@ impl Products {
                         Ok(stateset_core::CreateProductVariant {
                             sku: v.sku,
                             name: v.name,
-                            price: decimal_from_f64(v.price, "price")?,
-                            compare_at_price: optional_decimal_from_f64(
-                                v.compare_at_price,
-                                "compare_at_price",
-                            )?,
+                            price: v.price_decimal,
+                            compare_at_price: v.compare_at_price_decimal,
                             ..Default::default()
                         })
                     })

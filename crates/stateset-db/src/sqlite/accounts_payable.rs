@@ -1262,15 +1262,15 @@ impl SqliteAccountsPayableRepository {
         let mut matched = Vec::new();
         while let Some(row) = rows.next().map_err(map_db_error)? {
             let bill = Self::row_to_bill(row).map_err(map_db_error)?;
-            if let Some(min) = filter.min_amount {
-                if bill.total_amount < min {
-                    continue;
-                }
+            if let Some(min) = filter.min_amount
+                && bill.total_amount < min
+            {
+                continue;
             }
-            if let Some(max) = filter.max_amount {
-                if bill.total_amount > max {
-                    continue;
-                }
+            if let Some(max) = filter.max_amount
+                && bill.total_amount > max
+            {
+                continue;
             }
             matched.push(bill);
         }
@@ -1370,6 +1370,13 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
                 )
                 .optional()?
                 .ok_or_else(|| super::bins::smuggle(CommerceError::NotFound))?;
+
+            if matches!(existing.status, BillStatus::Paid | BillStatus::Cancelled) {
+                return Err(super::bins::smuggle(CommerceError::Conflict(format!(
+                    "Cannot update bill in {} status",
+                    existing.status
+                ))));
+            }
 
             let due_date = ap_date_rfc3339(input.due_date.unwrap_or(existing.due_date));
             let payment_terms = input.payment_terms.clone().or(existing.payment_terms);

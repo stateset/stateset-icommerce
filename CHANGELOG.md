@@ -6,11 +6,306 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Full-Stack Kernel Approvals & Durable Outbox Control Plane (Node, Python, Go, MCP/CLI)**
+  (`bindings/node/src/domains/{approvals,outbox}.rs`,
+  `bindings/python/src/domains/{approvals,outbox}.rs`,
+  `bindings/go/src/kernel.rs`, `bindings/go/stateset/{kernel,stateset}.go`,
+  `cli/src/tools/audit.js`, `crates/stateset-core/src/models/host_effect_commands.json`,
+  `kernel/host-effects.json`):
+  - Exposed full `Approvals` (8/8 methods: `create`, `get`, `get_by_idempotency_key`, `list`, `approve`, `deny`, `expire_stale`, `evidence_for`) and `Outbox` (9/9 portable methods: `pending`, `claim_pending`, `mark_published_by`, `record_failure_by`, `dead_letters`, `redrive_dead_letter`, `delivery_health`, `mark_published`, `record_failure`) operator APIs across **Node.js**, **Python**, and **Go**, lifting gated binding parity to **98.7% (Node) / 98.9% (Python) / 98.9% (Go)** with zero gaps vs Node.
+  - Added `approvals` and `outbox` to `OPERATOR_ONLY_MODULES` in `bindings/node/scripts/generate-tool-descriptors.mjs` so auto-generated native agent toolkits never expose operator approval or outbox mutations directly to models.
+  - Added 7 preview-by-default MCP/CLI tools in the `audit` domain (`kernel_list_approvals`, `kernel_get_approval`, `kernel_create_approval`, `kernel_decide_approval`, `outbox_delivery_health`, `outbox_list_dead_letters`, `outbox_redrive_dead_letter`), with the 3 mutating tools governed through native Trust Kernel host effects (`host.kernel_create_approval`, `host.kernel_decide_approval`, `host.outbox_redrive_dead_letter`) enforcing fail-closed operator-principal identity binding (`528/528` governed MCP mutations).
+- **100% Portable Binding Parity Across Node.js, Python, and Go**
+  (`bindings/node/src/{host_effect,lib,domains/kernel_audit}.rs`,
+  `bindings/python/src/domains/kernel_audit.rs`,
+  `bindings/go/{src/kernel.rs,stateset/kernel.go}`,
+  `bindings/parity-baseline.json`, `docs/src/appendix/binding-parity.md`):
+  - Exposed `kernel_audit.signed_checkpoint_ed25519_hex` across Node.js (`signedCheckpointEd25519Hex`), Python (`signed_checkpoint_ed25519_hex`), and Go (`SignedCheckpointEd25519Hex`), refactored Node's `HostEffectTask` into individually traceable `begin/finish/reconcile_host_effect_task` helpers, and explicitly documented the 13 Rust-only `&dyn *Provider` trait-object / `&[u8; 32]` / typed-struct overloads in `bindings/parity-baseline.json`. All three gated bindings (`node`, `python`, `go`) now reach **100% (`1,273/1,273`)** coverage across all **72** engine domains with **0** gaps.
+
 ### Fixed
 
 - **Zcash explorer links (`cli/src/chains/config.js`)**: replaced the
   unreachable `zcashblockexplorer.com` explorer URLs for `zcash` and
   `zcash_testnet` with `zecblock.com` and `testnet.zecblock.com`.
+
+## [2.8.0] - 2026-12-22
+
+[Release notes](docs/releases/2.8.0.md)
+
+### Security
+
+- **Asymmetric Ed25519 + CNSA 2.0 ML-DSA-87 WASM Connector Signing & KRL**
+  (`cli/src/connectors/publisher-keys.js`, `cli/test/unit/wasm-connector-asymmetric-pqc.test.js`):
+  verifies WASM connector manifests with Ed25519 and FIPS 204 `ML-DSA-87`
+  publisher keys and enforces Key Revocation Lists fail-closed.
+- **Production MCP HTTP Hardening** (`cli/src/mcp/http-production.js`,
+  `cli/test/unit/mcp-http-production.test.js`): adds strict host/origin
+  validation, per-client rate limiting, payload caps, and security headers for
+  hosted Streamable HTTP MCP deployments.
+- **Bundled SQLite 3.54.1** (`Cargo.toml`, `Cargo.lock`, `bindings/php/Cargo.lock`):
+  `rusqlite` 0.32 to 0.43 and `libsqlite3-sys` 0.30 to 0.40 fix
+  `CVE-2026-119375` (RUSTSEC-2026-0459). The bundled SQLite 3.46.0 could return
+  uninitialized memory from queries on a database opened with a crafted `-wal`
+  file. See `SECURITY.md` for who is exposed.
+- **`curve25519-dalek` 5.1** (`Cargo.toml`, `crates/stateset-crypto/`,
+  `crates/stateset-icp-client/`, `crates/stateset-icp-iut/`): `ed25519-dalek` 3
+  and `x25519-dalek` 3 clear RUSTSEC-2026-0620, a wrong-result defect in the
+  AVX-512 backend that only nightly builds select. `stateset-crypto` moves from
+  `rand` 0.8 to 0.10 for the key generators those releases take.
+- **Smaller audited lockfile** (`Cargo.toml`, `scripts/ci/check_rust_audits.sh`,
+  `deny.toml`): `sqlx-sqlite`, `sqlx-mysql`, `rsa` and `pin-utils` are no longer
+  in `Cargo.lock`, which removes the RUSTSEC-2023-0071 exception and
+  RUSTSEC-2026-0441. The audit now carries one new exception, RUSTSEC-2026-0543
+  (`chrono` is unmaintained, with no release that clears the advisory).
+- **Generated Node agent tools no longer include `kernelAudit`**
+  (`bindings/node/scripts/generate-tool-descriptors.mjs`,
+  `bindings/node/tool-descriptors.json`): the generator left out five
+  `kernelAudit` methods by name. Nine methods added since then (state proof
+  export and signing, checkpoint signing, finality checkpoint anchoring and
+  listing) were in the catalog that `createNativeToolkit` and the framework
+  adapters serve to a model, and the listing tool was offered without
+  `allowApply`. The generator now leaves out the whole module, so a new audit
+  method stays an operator API.
+- **No yanked `serde`** (`bindings/php/Cargo.lock`, `bindings/ruby/Cargo.lock`,
+  `crates/stateset-crypto/fuzz/Cargo.lock`): the three standalone lockfiles
+  held `serde` 1.0.229, which was yanked. They now hold 1.0.228, as the
+  workspace lockfile does.
+
+### Added
+
+- **Unified Durable Transactional Outbox (`Commerce::outbox()`) & HTTP Control Plane**
+  (`crates/stateset-db/src/kernel_outbox.rs`,
+  `crates/stateset-db/src/{sqlite,postgres}/kernel_outbox.rs`,
+  `crates/stateset-embedded/src/commerce/outbox.rs`,
+  `crates/stateset-http/src/routes/{kernel,health}.rs`): backend-neutral durable
+  outbox consumer with atomic leases, bounded exponential backoff
+  (`deliver_batch_with_backoff`), dead-letter inspection/redrive endpoints
+  (`GET /api/v1/kernel/outbox/health`, `GET /api/v1/kernel/outbox/dead-letters`,
+  `POST /api/v1/kernel/outbox/dead-letters/{id}/redrive`), and live
+  `stateset_kernel_outbox_*` Prometheus gauges on `/metrics`.
+- **Persistent Multi-Agent Approval Queue, Escalation Notifier & Admin Control Panel**
+  (`crates/stateset-core/src/kernel.rs`,
+  `crates/stateset-migrations/migrations/127_kernel_approvals.sql`,
+  `crates/stateset-db/src/postgres/migrations/139_kernel_approvals.sql`,
+  `crates/stateset-db/src/{sqlite,postgres}/kernel_approvals.rs`,
+  `crates/stateset-embedded/src/commerce/approvals.rs`,
+  `crates/stateset-http/src/routes/kernel.rs`,
+  `cli/src/kernel-host/approval-notifier.js`,
+  `admin/src/components/governance/approval-outbox-panel.tsx`): persistent
+  human-in-the-loop approval queue emitting `kernel.approval.*` outbox facts,
+  non-self-approval enforcement, `ApprovalEvidence` minting, SSRF-checked
+  Slack/Teams/HMAC-SHA256 escalation webhooks, and a preview-first Admin UI
+  approval queue and dead-letter redrive panel.
+- **Live Host-Effect Kernel Adapters (Shippo, Avalara, TaxJar)**
+  (`cli/src/kernel-host/live-adapters.js`, `cli/src/kernel-host/provider-handler.js`,
+  `cli/test/unit/kernel-live-adapters.test.js`): production HTTPS adapters with
+  Ed25519-signed provider receipts and atomic uncertain-dispatch reconciliation.
+- **Multi-Tenant Single-Flight & Pool Stress Hardening**
+  (`crates/stateset-http/src/state.rs`,
+  `crates/stateset-http/tests/multitenant_pool_stress.rs`,
+  `crates/stateset-db/tests/postgres_multitenant_outbox_approvals.rs`,
+  `scripts/ci/run_postgres_parity_matrix.sh`): lock-free `AtomicU64` LRU ticks
+  on a shared read-lock fast path, per-tenant single-flight cold-start guards,
+  off-runtime blocking tenant initialization, and multi-tenant isolation/LRU/idempotency
+  storm stress tests wired into the Postgres parity matrix.
+- **Admin Live SSE Proxy & Real Exact-Decimal Ledger Reconciliation**
+  (`admin/src/app/api/events/stream/route.ts`,
+  `admin/src/components/operations/audit-log-client.tsx`,
+  `admin/src/app/actions/commerce.ts`,
+  `admin/src/components/finance/financial-reconciliation.tsx`): authenticated
+  SSE proxy for live Operations audit streaming and exact-decimal reconciliation
+  across orders, captured payments, returns, subscriptions, and GL trial balance.
+- **Complete Exact-Decimal Parity Across Node, Python & Framework Toolkits**
+  (`bindings/node/src/domains/`, `bindings/node/native-toolkit.mjs`,
+  `bindings/node/test/exact-money-parity.js`,
+  `bindings/python/src/`, `bindings/python/python/stateset_embedded/agent_toolkit.py`,
+  `bindings/python/tests/test_exact_money.py`): exact base-10 decimal inputs
+  across all remaining Node and Python domains, fail-closed `validateExactDecimalFields`
+  in Node toolkits, `parse_decimal_any` (`Decimal | str | int | finite float`)
+  and `DecimalLike` stubs in Python, and end-to-end exact-money parity tests.
+- **`chrono` → `jiff` Timestamp Foundation**
+  (`crates/stateset-primitives/src/timestamp.rs`,
+  `docs/src/migration/chrono-to-jiff.md`): `jiff v0.2.35`-backed `Timestamp` and
+  `CalendarDate` primitives with SQLite/PostgreSQL codec round-trip helpers and
+  a phased migration guide.
+- **`create-stateset-app` v2 Production Kit**
+  (`packages/create-stateset-app/templates/{b2b-wholesale,subscriptions}/`,
+  `packages/create-stateset-app/src/{deploy-kit.js,backup-sqlite.js}`,
+  `packages/create-stateset-app/test/production-kit-v2.test.js`): adds B2B
+  wholesale and subscriptions starter templates, production deploy kits, and
+  hot SQLite backup scripts.
+- **A gate for list filters the engine ignores**
+  (`crates/stateset-db/tests/filter_fields_applied_gate.rs`): every backend
+  function that takes a core `*Filter` must read each of its fields, and each
+  paging field wherever it pages. It found the filters listed under Fixed below
+  and fails when a new filter field is added without a predicate.
+- **A gate for narrow Postgres money columns**
+  (`crates/stateset-db/tests/postgres_money_columns_gate.rs`): reads the
+  migrated schema and fails on a numeric column narrower than
+  `NUMERIC(19, _)` unless it is listed with what it measures.
+- **A gate for tool parameters the engine never receives**
+  (`cli/scripts/tool-params-audit.mjs`,
+  `cli/test/integration/tool-params-reach-engine.test.js`): calls each MCP tool
+  through the real server with every parameter its schema declares and holds
+  what the handler passes to the native binding against the binding's declared
+  input. The binding drops a key it does not declare without an error. The
+  sweep judges the 706 tools whose synthetic call reaches the binding.
+- **Work order schedules in the Node binding**
+  (`bindings/node/src/domains/work_orders.rs`): `workOrders.create` takes
+  `scheduledStart` and `scheduledEnd` (RFC 3339), and a work order reports
+  both. The engine already stored them.
+
+### Changed
+
+- **Minimum Rust version is 1.89** (`Cargo.toml`, `.github/workflows/ci.yml`):
+  `rusqlite` 0.43 needs it. The MSRV job now runs the declared version; before,
+  `rust-toolchain.toml` overrode the toolchain the job installed. The code
+  follows the clippy lints that this version turns on (let-chains in nested
+  `if`s, `is_multiple_of`, more `const fn`).
+- **Public dependency versions**: `rusqlite` 0.43, `r2d2_sqlite` 0.38,
+  `ed25519-dalek` 3 and `x25519-dalek` 3. A crate that passes its own `rusqlite`
+  or `dalek` types to these crates must use the same versions.
+- **`sqlx` value types come from `sqlx-postgres`** (`Cargo.toml`): in `sqlx` 0.8
+  the `json`, `uuid`, `chrono`, `time`, `migrate` and `any` features put
+  `sqlx-sqlite` in the lockfile, and it needs the vulnerable SQLite. An
+  application that uses its own `sqlx` 0.8 beside the SQLite backend must
+  declare it with `default-features = false` and without those features, or
+  Cargo fails to resolve `libsqlite3-sys`.
+- **Tool parameters that were never applied are gone or renamed**
+  (`cli/src/tools/`): `list_pack_tasks` and `list_ship_tasks` no longer take
+  `warehouseId` (pack and ship tasks have no warehouse) and take `assignedTo`
+  and `carrier`; `list_warehouse_bins` takes the text `zone` a bin records in
+  place of a numeric `zoneId`, plus `binType` and `isActive`;
+  `get_product_performance` and `get_inventory_movement` no longer take `sku`.
+  `create_work_order` takes its schedule as RFC 3339 timestamps.
+- **`get_gl_account_transactions` takes calendar dates**
+  (`cli/src/tools/general-ledger.js`): `fromDate` and `toDate` are `YYYY-MM-DD`,
+  the format the engine reads. The tool also takes `status` and `search`, and
+  says that it returns lines of every entry status unless `status` is given.
+- **The Postgres inventory list no longer hides inactive items**
+  (`crates/stateset-db/src/postgres/inventory.rs`): with `is_active` unset it
+  returns active and inactive items in SKU order, as SQLite does. It used to
+  return active items only, whatever the filter said. Pass `is_active: true`
+  for the old result.
+- **`configure_checkout_com_webhooks` and `configure_adyen_webhooks` refuse
+  without a listener** (`cli/src/tools/import.js`): see Fixed.
+
+### Fixed
+
+- **Postgres keeps order, purchase order, shipment, supplier and warranty claim
+  amounts as written**
+  (`crates/stateset-db/src/postgres/migrations/137_document_exact_money.sql`):
+  17 columns were `DECIMAL(12, 2)`, so an amount in a three-decimal currency
+  lost its last digit without an error (tax of 1.235 KWD was stored as 1.24
+  beside a total that kept 1.235) and an amount of 10^10 or more was refused.
+  SQLite stored the same amounts exactly. The columns are now `NUMERIC` with no
+  limit. Amounts already stored are not changed.
+- **Postgres accepts ordinary amounts in high-denomination currencies**
+  (`crates/stateset-db/src/postgres/migrations/138_money_precision.sql`): 73
+  money columns in 32 tables were `NUMERIC(12, 4)` or `NUMERIC(14, 4)` and
+  refused 100,000,000 and above, so a supplier bill, gift card, subscription
+  price or stock receipt of 150,000,000 rupiah or dong failed with
+  `numeric field overflow` and succeeded on SQLite. They are now
+  `NUMERIC(28, 4)`. Rounding to four decimals is unchanged.
+- **List filters the engine ignored now apply** (`crates/stateset-db/src/sqlite/`,
+  `crates/stateset-db/src/postgres/`): a filter field that a backend never read
+  returned the unfiltered list. SQLite ignored 92 fields in 28 list and count
+  operations and Postgres 87 in 22. Among them: payments by method, processor,
+  currency, amount range and date range; lots by work order, purchase order,
+  expiry window and location; warranties expiring within N days and claims by
+  resolution and date; put-aways by warehouse; backorders expected before a
+  date; inventory by location and below reorder point; ledger account
+  transactions by period, entry type, source, source document and search;
+  quality holds by location (Postgres); credit accounts by risk rating,
+  write-offs by reason and collection activities by date (SQLite). For
+  warranties expiring within N days, a negative N matches none and a window
+  that would end after year 9999 matches every warranty still to expire, by
+  one rule for both backends (`crates/stateset-db/src/rules/warranties.rs`).
+- **Counts agree with their lists**: `count` for carts, invoices, lots,
+  payments, warranty claims, stock movements and suppliers dropped predicates
+  that `list` applied, on both backends; inspection and non-conformance counts
+  did on Postgres. A paged client saw a total larger than the rows it could
+  reach. Each pair now builds its predicates in one place.
+- **Later pages are no longer the first page again**: `offset` was ignored by
+  the SQLite lists of waves, pick, pack and ship tasks, credit accounts,
+  applications and transactions, write-offs, backorders and put-aways, and by
+  ledger account transactions and backorders on both backends.
+- **SQLite lot filter `has_quantity` compared text**
+  (`crates/stateset-db/src/sqlite/lots.rs`): `quantity_remaining > 0` on a TEXT
+  column is true for `'0.00'`, so empty lots were listed as having stock.
+- **SQLite collection activities with an offset and no limit**
+  (`crates/stateset-db/src/sqlite/accounts_receivable.rs`) failed with a SQL
+  syntax error.
+- **`create_review` checks the order it is given** (`cli/src/tools/reviews.js`):
+  `orderId` was accepted and dropped, and the review was never marked a
+  verified purchase. The tool now marks it when the order is the customer's and
+  holds the product, and refuses otherwise.
+- **`create_work_order` records its schedule** (`cli/src/tools/manufacturing.js`):
+  `scheduledStart` and `scheduledEnd` were accepted and dropped.
+- **Agent card tools report the card** (`cli/src/tools/agent-cards.js`): the
+  five tools read snake_case fields that the engine does not return, so wallet
+  address, trust level, networks, assets, skills, endpoint and dates were
+  missing from every answer. `register_agent_card` sent skills under a key the
+  binding does not read, so no card had skills and `discover_agents` by skill
+  found nothing. Payment addresses, which the engine has no field for, are kept
+  in the card's metadata.
+- **Checkout.com and Adyen webhook tools no longer report a registration that
+  did not happen** (`cli/src/tools/import.js`): without operator host effects
+  they answered `success: true` and printed a start command with an environment
+  variable that nothing reads; the standalone receiver has no endpoint for
+  either provider. They now refuse and name `--kernel-host-effects`.
+- **Stripe and WooCommerce webhook tools no longer repeat the signing secret**
+  (`cli/src/tools/import.js`): the secret a caller supplied came back inside the
+  start command in the tool result, which a model reads and transcripts keep.
+  The command now names the variable the receiver reads
+  (`STRIPE_WEBHOOK_SECRET`, `WOOCOMMERCE_WEBHOOK_SECRET`).
+
+- **Postgres stores payment and refund amounts exactly**
+  (`crates/stateset-db/src/postgres/migrations/136_payment_exact_money.sql`):
+  `payments.amount`, `payments.amount_refunded` and `refunds.amount` were
+  `DECIMAL(12, 2)`. PostgreSQL rounded an amount to two decimals when it was
+  written, so a payment in a three-decimal currency (KWD, BHD, JOD, OMR, TND,
+  LYD, IQD) lost its last digit in the row while the outbox event kept it, and
+  an amount of 10^10 or more was refused. The columns are now unconstrained
+  `NUMERIC`, as the cart, credit and catalog columns already are. An amount
+  reads back at the scale it was written with (`10`, not `10.00`), as it does
+  on SQLite.
+- **Outbound provider clients no longer panic when they are built first**
+  (`crates/stateset-embedded/src/outbound_tls.rs`): `StripeProvider`,
+  `SquareProvider`, `EasyPostProvider`, `StripeTaxProvider`, `AvalaraProvider`
+  and `WebhookEmailBackend` built an HTTP client without a TLS provider. The
+  process panicked with "No provider set" unless a `Commerce` with events, a
+  Postgres connection or a sync transport had installed one before. Each client
+  now installs the same provider that webhooks use.
+- **The CLI permission gate refused 69 tools** (`cli/src/permissions.js`): the
+  gate denies a tool that has no entry in `TOOL_PERMISSIONS`, and 69 tools
+  added to their modules in December (67 reads in inventory, warehouse, lots,
+  serials, costing, credit, AP, AR, fulfilment, warranties and more, and the
+  Adyen and Checkout.com webhook configuration) had none. `stateset`,
+  `stateset-chat` and the specialised agents answered each one with "has no
+  registered permission policy". Each tool now has the level that its module
+  declares. `export_full_data` is `write`, as its module says: it writes a
+  file and already required `--apply`.
+- **Gates that had gone stale on `master`** (`crates/stateset-db/tests/`): the
+  kernel capability gate did not know the money and quantity step helpers, the
+  outbox emission gate still named methods whose SQL had moved to `*_tx`
+  helpers, two invoice fact tests counted facts that issuing an invoice and
+  capturing a payment now emit, and a Postgres order test read a window of the
+  shared outbox that a full run overflows. Three SQLite-only tests did not
+  compile in the Postgres-only build, the `vector` module example did not
+  compile, and the `stateset-crypto` docs build failed on broken links. A new
+  test fails when a `SAFE_EXCEPTIONS` entry stops naming a method that mutates
+  without emitting.
+- **CLI gates that had gone stale on `master`** (`cli/test/`,
+  `cli/src/sync/crypto.js`): three suites sent a promotion rate as a number to
+  a governed command, which takes an exact decimal string. Two suites found
+  their fixtures from the working directory and passed only from the
+  repository root, not from `cli/` where `npm test` runs. Four more named tool
+  lists, a strict-mode exposure and a binding method as they were before
+  December. `npm run typecheck:supported` failed with 26 errors on the PQ
+  finality verifier, whose inputs had no type.
 
 ## [2.7.0] - 2026-12-18
 

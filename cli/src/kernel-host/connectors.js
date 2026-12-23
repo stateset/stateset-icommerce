@@ -11,6 +11,7 @@ import {
   signConnectorAttestation,
   installConnector,
   uninstallConnector,
+  verifyInstalledConnectorForExecution,
 } from '../connectors/wasm-marketplace.js';
 
 const functions = {
@@ -21,27 +22,85 @@ const functions = {
   uninstall_wasm_connector: uninstallConnector,
   execute_wasm_connector: runAction,
 };
-function runAction(options) {
-  return new Promise((resolve, reject) => {
+async function runAction(options) {
+  const { signingKey, ...workerOptions } = options;
+  // Verify attestation, certification, and module digest in the parent process
+  // so the HMAC signing secret never crosses into the untrusted WASM worker.
+  const verified = await verifyInstalledConnectorForExecution({
+    connectorHome: workerOptions.connectorHome,
+    connectorId: workerOptions.connectorId,
+    version: workerOptions.version,
+    verifyStrict: workerOptions.verifyStrict,
+    requireCertified: workerOptions.requireCertified,
+    minSafetyScore: workerOptions.minSafetyScore,
+    signingKey,
+  });
+
+  const workerPayload = {
+    connectorHome: workerOptions.connectorHome,
+    connectorId: verified.manifest.id,
+    version: verified.manifest.version,
+    action: workerOptions.action,
+    params: workerOptions.params,
+    context: workerOptions.context,
+    timeoutMs: workerOptions.timeoutMs,
+    isolatedWorkspace: workerOptions.isolatedWorkspace,
+    expectedSha256: verified.expectedSha256,
+  };
+
+  const workerResult = await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
     const worker = new Worker(new URL('./connector-worker.js', import.meta.url), {
-      workerData: options,
+      workerData: workerPayload,
       env: {},
       execArgv: [],
       resourceLimits: { maxOldGenerationSizeMb: 96 },
     });
     const timer = setTimeout(() => {
       void worker.terminate();
-      reject(new Error('Connector execution timed out'));
-    }, options.timeoutMs);
+      finish(reject, new Error('Connector execution timed out'));
+    }, workerOptions.timeoutMs);
     worker.once('message', ({ result, error }) =>
-      error ? reject(new Error(error)) : resolve(result),
+      finish(error ? reject : resolve, error ? new Error(error) : result),
     );
-    worker.once('error', reject);
+    worker.once('error', (err) => finish(reject, err));
     worker.once('exit', () => {
-      clearTimeout(timer);
-      reject(new Error('Connector worker exited without a result'));
+      finish(reject, new Error('Connector worker exited without a result'));
     });
   });
+
+  return {
+    success: true,
+    connector: {
+      id: verified.manifest.id,
+      name: verified.manifest.name,
+      version: verified.manifest.version,
+      runtime: verified.runtimeKind,
+      tags: verified.manifest.tags || [],
+      attestationVerified: verified.attestationVerification.valid,
+      certification: verified.manifest.certification || null,
+      safetyAssessment: verified.safetyAssessment,
+    },
+    action: workerResult.action,
+    output: workerResult.output,
+    execution: {
+      ...workerResult.execution,
+      attestation: {
+        ...verified.attestationVerification,
+        strict: verified.strict,
+      },
+      certificationPolicy: {
+        requireCertified: verified.certificationRequired,
+        minSafetyScore: verified.requiredMinSafetyScore,
+      },
+    },
+  };
 }
 
 export async function prepareConnector(name, args, config) {
@@ -63,8 +122,12 @@ export async function prepareConnector(name, args, config) {
     )
       throw new Error('Connector authority must match the configured signer');
   }
-  const signingKey = process.env[config.signingKeyEnv];
-  if (!signingKey || signingKey.length < 24)
+  const signingKey = config.signingKeyEnv ? process.env[config.signingKeyEnv] : null;
+  const requiresSymmetricKey =
+    name !== 'execute_wasm_connector' ||
+    config.requireSymmetricSigningKey === true ||
+    !config.useTrustedPublisherKeys;
+  if (requiresSymmetricKey && (!signingKey || signingKey.length < 24))
     throw new Error('Connector signing credential is unavailable');
   const selected = { connectorHome: home, connectorId: args.connectorId, version: args.version };
   const installed = ['uninstall_wasm_connector', 'execute_wasm_connector'].includes(name);

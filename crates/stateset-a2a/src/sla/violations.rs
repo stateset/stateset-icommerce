@@ -51,20 +51,23 @@ pub fn determine_severity(
     actual: Decimal,
     required: Decimal,
 ) -> ViolationSeverity {
-    if required.is_zero() {
+    if required <= Decimal::ZERO {
         return ViolationSeverity::Critical;
     }
 
     let ratio = match metric {
         // For response time, lower is better — ratio is required/actual
         SlaMetricType::ResponseTimeMs => {
+            if actual < Decimal::ZERO {
+                return ViolationSeverity::Critical;
+            }
             if actual.is_zero() {
                 return ViolationSeverity::Warning;
             }
-            required / actual
+            required.checked_div(actual).unwrap_or(Decimal::ZERO)
         }
         // For uptime, quality, throughput — higher is better
-        _ => actual / required,
+        _ => actual.checked_div(required).unwrap_or(Decimal::ZERO),
     };
 
     if ratio > dec!(0.8) { ViolationSeverity::Warning } else { ViolationSeverity::Critical }
@@ -74,10 +77,16 @@ pub fn determine_severity(
 ///
 /// `penalty_amount = avg_transaction_value * (penalty_percent / 100)`
 ///
-/// Result is rounded to 2 decimal places.
+/// Negative inputs yield zero and result is rounded to 2 decimal places.
 #[must_use]
 pub fn compute_penalty_amount(avg_transaction_value: Decimal, penalty_percent: Decimal) -> Decimal {
-    (avg_transaction_value * penalty_percent / dec!(100)).round_dp(2)
+    if avg_transaction_value <= Decimal::ZERO || penalty_percent <= Decimal::ZERO {
+        return Decimal::ZERO;
+    }
+    avg_transaction_value
+        .checked_mul(penalty_percent)
+        .and_then(|v| v.checked_div(dec!(100)))
+        .map_or(Decimal::MAX, |v| v.round_dp(2))
 }
 
 #[cfg(test)]
@@ -195,5 +204,12 @@ mod tests {
     #[test]
     fn penalty_zero_percent() {
         assert_eq!(compute_penalty_amount(dec!(100), Decimal::ZERO), Decimal::ZERO);
+    }
+
+    #[test]
+    fn penalty_rejects_negative_inputs_and_overflow() {
+        assert_eq!(compute_penalty_amount(dec!(-100), dec!(5)), Decimal::ZERO);
+        assert_eq!(compute_penalty_amount(dec!(100), dec!(-5)), Decimal::ZERO);
+        assert_eq!(compute_penalty_amount(Decimal::MAX, dec!(100)), Decimal::MAX);
     }
 }

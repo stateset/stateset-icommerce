@@ -756,6 +756,48 @@ pub(crate) async fn complete_refund_pg(
     Ok((PgPaymentRepository::row_to_refund(row)?, Some(previous)))
 }
 
+/// Append the predicates of a [`PaymentFilter`]. `list_async` and
+/// `count_async` both build their query from this, so a filtered count always
+/// describes the filtered list.
+fn push_payment_filters(
+    query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    filter: &PaymentFilter,
+) {
+    if let Some(order_id) = filter.order_id {
+        query.push(" AND order_id = ").push_bind(order_id.into_uuid());
+    }
+    if let Some(invoice_id) = filter.invoice_id {
+        query.push(" AND invoice_id = ").push_bind(invoice_id);
+    }
+    if let Some(customer_id) = filter.customer_id {
+        query.push(" AND customer_id = ").push_bind(customer_id.into_uuid());
+    }
+    if let Some(status) = &filter.status {
+        query.push(" AND status = ").push_bind(status.to_string());
+    }
+    if let Some(payment_method) = &filter.payment_method {
+        query.push(" AND payment_method = ").push_bind(payment_method.to_string());
+    }
+    if let Some(processor) = &filter.processor {
+        query.push(" AND processor = ").push_bind(processor.clone());
+    }
+    if let Some(currency) = &filter.currency {
+        query.push(" AND currency = ").push_bind(currency.as_str().to_string());
+    }
+    if let Some(min_amount) = filter.min_amount {
+        query.push(" AND amount >= ").push_bind(min_amount);
+    }
+    if let Some(max_amount) = filter.max_amount {
+        query.push(" AND amount <= ").push_bind(max_amount);
+    }
+    if let Some(from_date) = filter.from_date {
+        query.push(" AND created_at >= ").push_bind(from_date);
+    }
+    if let Some(to_date) = filter.to_date {
+        query.push(" AND created_at <= ").push_bind(to_date);
+    }
+}
+
 impl PgPaymentRepository {
     async fn read_payment_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Payment>> {
         let row = sqlx::query_as::<_, PaymentRow>(
@@ -806,17 +848,18 @@ impl PgPaymentRepository {
         // order status, currency). Today no legal edge does this (every
         // non-capturing status is terminal), so this is the guard that keeps
         // `update` honest if the state machine ever grows one.
-        if !is_capturing(current) && is_capturing(target) {
-            if let Some(order_id) = payment.order_id {
-                check_order_capture_capacity_pg(
-                    tx.as_mut(),
-                    order_id.into_uuid(),
-                    Some(id),
-                    payment.amount,
-                    payment.currency,
-                )
-                .await?;
-            }
+        if !is_capturing(current)
+            && is_capturing(target)
+            && let Some(order_id) = payment.order_id
+        {
+            check_order_capture_capacity_pg(
+                tx.as_mut(),
+                order_id.into_uuid(),
+                Some(id),
+                payment.amount,
+                payment.currency,
+            )
+            .await?;
         }
 
         // A lost chargeback is recorded on the ledger after the status write;
@@ -853,10 +896,10 @@ impl PgPaymentRepository {
         if let Some(disputed) = &chargeback {
             record_lost_chargeback_pg(tx, disputed, now).await?;
         }
-        if current != target {
-            if let Some(order_id) = payment.order_id {
-                sync_order_payment_status_pg(tx.as_mut(), order_id.into_uuid(), now).await?;
-            }
+        if current != target
+            && let Some(order_id) = payment.order_id
+        {
+            sync_order_payment_status_pg(tx.as_mut(), order_id.into_uuid(), now).await?;
         }
         let id_str = id.to_string();
         record_outbox_fact(
@@ -1136,11 +1179,11 @@ impl PgPaymentRepository {
         // A duplicate idempotency key is only a replay when it carries the
         // SAME request (`Payment::check_idempotent_replay`); a different
         // amount/order/currency/method under a reused key is a `Conflict`.
-        if let Some(key) = input.idempotency_key.as_deref() {
-            if let Some(existing) = self.get_by_idempotency_key_async(key).await? {
-                existing.check_idempotent_replay(&input)?;
-                return Ok(existing);
-            }
+        if let Some(key) = input.idempotency_key.as_deref()
+            && let Some(existing) = self.get_by_idempotency_key_async(key).await?
+        {
+            existing.check_idempotent_replay(&input)?;
+            return Ok(existing);
         }
 
         let id = Uuid::new_v4();
@@ -1316,59 +1359,25 @@ impl PgPaymentRepository {
 
     /// List payments (async)
     pub async fn list_async(&self, filter: PaymentFilter) -> Result<Vec<Payment>> {
-        let limit = super::effective_limit(filter.limit);
-        let offset = filter.offset.unwrap_or(0) as i64;
-
-        let mut query = String::from(
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
              amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
-             FROM payments WHERE 1=1"
+             FROM payments WHERE 1=1",
         );
-        let mut param_idx = 1;
+        push_payment_filters(&mut query, &filter);
+        query
+            .push(" ORDER BY created_at DESC LIMIT ")
+            .push_bind(super::effective_limit(filter.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(filter.offset.unwrap_or(0)));
 
-        if filter.order_id.is_some() {
-            query.push_str(&format!(" AND order_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.invoice_id.is_some() {
-            query.push_str(&format!(" AND invoice_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.customer_id.is_some() {
-            query.push_str(&format!(" AND customer_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.status.is_some() {
-            query.push_str(&format!(" AND status = ${}", param_idx));
-            param_idx += 1;
-        }
-
-        query.push_str(&format!(
-            " ORDER BY created_at DESC LIMIT ${} OFFSET ${}",
-            param_idx,
-            param_idx + 1
-        ));
-
-        let mut q = sqlx::query_as::<_, PaymentRow>(&query);
-
-        if let Some(order_id) = filter.order_id {
-            q = q.bind(order_id.into_uuid());
-        }
-        if let Some(invoice_id) = filter.invoice_id {
-            q = q.bind(invoice_id);
-        }
-        if let Some(customer_id) = filter.customer_id {
-            q = q.bind(customer_id.into_uuid());
-        }
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-
-        q = q.bind(limit).bind(offset);
-
-        let rows = q.fetch_all(&self.pool).await.map_err(map_db_error)?;
+        let rows = query
+            .build_query_as::<PaymentRow>()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_db_error)?;
         let mut payments = Vec::with_capacity(rows.len());
         for row in rows {
             payments.push(Self::row_to_payment(row)?);
@@ -1495,11 +1504,11 @@ impl PgPaymentRepository {
     /// payment once both were completed — the TOCTOU race that the SQLite
     /// backend already closed with its `IMMEDIATE` transaction.)
     pub async fn create_refund_async(&self, input: CreateRefund) -> Result<Refund> {
-        if let Some(key) = input.idempotency_key.as_deref() {
-            if let Some(existing) = self.get_refund_by_idempotency_key_async(key).await? {
-                crate::refund_replay::check_refund_replay(&existing, &input)?;
-                return Ok(existing);
-            }
+        if let Some(key) = input.idempotency_key.as_deref()
+            && let Some(existing) = self.get_refund_by_idempotency_key_async(key).await?
+        {
+            crate::refund_replay::check_refund_replay(&existing, &input)?;
+            return Ok(existing);
         }
 
         let raw_payment_id = input.payment_id.into_uuid();
@@ -1964,41 +1973,11 @@ impl PgPaymentRepository {
 
     /// Count payments (async)
     pub async fn count_async(&self, filter: PaymentFilter) -> Result<u64> {
-        let mut query = String::from("SELECT COUNT(*) FROM payments WHERE 1=1");
-        let mut param_idx = 1;
-
-        if filter.order_id.is_some() {
-            query.push_str(&format!(" AND order_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.invoice_id.is_some() {
-            query.push_str(&format!(" AND invoice_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.customer_id.is_some() {
-            query.push_str(&format!(" AND customer_id = ${}", param_idx));
-            param_idx += 1;
-        }
-        if filter.status.is_some() {
-            query.push_str(&format!(" AND status = ${}", param_idx));
-        }
-
-        let mut q = sqlx::query_as::<_, (i64,)>(&query);
-
-        if let Some(order_id) = filter.order_id {
-            q = q.bind(order_id.into_uuid());
-        }
-        if let Some(invoice_id) = filter.invoice_id {
-            q = q.bind(invoice_id);
-        }
-        if let Some(customer_id) = filter.customer_id {
-            q = q.bind(customer_id.into_uuid());
-        }
-        if let Some(status) = filter.status {
-            q = q.bind(status.to_string());
-        }
-
-        let (count,) = q.fetch_one(&self.pool).await.map_err(map_db_error)?;
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM payments WHERE 1=1");
+        push_payment_filters(&mut query, &filter);
+        let (count,): (i64,) =
+            query.build_query_as().fetch_one(&self.pool).await.map_err(map_db_error)?;
         Ok(count as u64)
     }
 
@@ -2269,17 +2248,18 @@ impl PgPaymentRepository {
             ensure_not_refund_by_status_flip(current, target)?;
             // Same order guards as the single-row `update_async` when the
             // write re-acquires a slice of the order total.
-            if !is_capturing(current) && is_capturing(target) {
-                if let Some(order_id) = payment.order_id {
-                    check_order_capture_capacity_pg(
-                        tx.as_mut(),
-                        order_id.into_uuid(),
-                        Some(raw_id),
-                        payment.amount,
-                        payment.currency,
-                    )
-                    .await?;
-                }
+            if !is_capturing(current)
+                && is_capturing(target)
+                && let Some(order_id) = payment.order_id
+            {
+                check_order_capture_capacity_pg(
+                    tx.as_mut(),
+                    order_id.into_uuid(),
+                    Some(raw_id),
+                    payment.amount,
+                    payment.currency,
+                )
+                .await?;
             }
             let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
             let rows = sqlx::query(
@@ -2319,10 +2299,10 @@ impl PgPaymentRepository {
             if let Some(disputed) = &chargeback {
                 record_lost_chargeback_pg(&mut tx, disputed, now).await?;
             }
-            if current != target {
-                if let Some(order_id) = payment.order_id {
-                    sync_order_payment_status_pg(tx.as_mut(), order_id.into_uuid(), now).await?;
-                }
+            if current != target
+                && let Some(order_id) = payment.order_id
+            {
+                sync_order_payment_status_pg(tx.as_mut(), order_id.into_uuid(), now).await?;
             }
 
             // Fetch the updated payment

@@ -115,9 +115,9 @@ function makeManufacturingCommerce(overrides = {}) {
 // ============================================================================
 
 describe('manufacturingTools — module exports', () => {
-  it('exports an array of 12 tools', () => {
+  it('exports an array of 14 tools', () => {
     assert.ok(Array.isArray(manufacturingTools));
-    assert.equal(manufacturingTools.length, 12);
+    assert.equal(manufacturingTools.length, 14);
   });
 
   it('exports expected tool names', () => {
@@ -135,6 +135,8 @@ describe('manufacturingTools — module exports', () => {
       'start_work_order',
       'complete_work_order',
       'cancel_work_order',
+      'get_work_order_tasks',
+      'get_work_order_materials',
     ]);
   });
 

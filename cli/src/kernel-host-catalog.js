@@ -124,6 +124,10 @@ export async function prepareHostEffect(name, params, { kernel, toolDef, toolCon
   const args = checkedArgs(toolDef, { ...command.bindings, ...params });
   protectedOptions(name, args, command);
   const wallet = checkActor(name, args, toolContext);
+  if (name === 'kernel_create_approval' && args.requestedBy && args.requestedBy !== scope.principal)
+    throw new Error('Approval requester identity must match the operator-bound principal');
+  if (name === 'kernel_decide_approval' && args.decidedBy && args.decidedBy !== scope.principal)
+    throw new Error('Approval decision identity must match the operator-bound principal');
   if (name.startsWith('x402_')) {
     const agentId = toolContext.agentConfig?.agentId ?? scope.principal;
     if (
@@ -372,13 +376,12 @@ export async function prepareHostEffect(name, params, { kernel, toolDef, toolCon
         )
           summary = { provider: provider.publicBinding.id, reference: response.reference };
       } else {
-        result = await executeLocal(
-          name,
-          { ...actual, ...files.changes },
-          toolContext,
-          toolDef,
-          execution,
-        );
+        result = await executeLocal(name, { ...actual, ...files.changes }, toolContext, toolDef, {
+          ...execution,
+          principalId: scope.principal,
+          tenantId: scope.tenant,
+          storeId: scope.store,
+        });
         summary = localSummary(name, actual, result);
         if (summary && (name === 'export_full_data' || name === 'backup_database'))
           summary.artifact = {

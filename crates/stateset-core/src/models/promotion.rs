@@ -477,6 +477,9 @@ pub fn validate_coupon_redemption(
     if let Some(reason) = promotion.currency_mismatch(request) {
         return Err(CommerceError::ValidationError(reason));
     }
+    if let Some(reason) = promotion.check_customer_eligibility(request) {
+        return Err(CommerceError::ValidationError(reason.to_string()));
+    }
     if let Some(reason) = promotion.check_conditions(request)? {
         return Err(CommerceError::ValidationError(format!(
             "Promotion conditions not met: {reason}"
@@ -874,7 +877,7 @@ impl Promotion {
     /// Whether this promotion restricts which products it applies to
     /// (any applicability or exclusion list is non-empty).
     #[must_use]
-    pub fn has_product_scoping(&self) -> bool {
+    pub const fn has_product_scoping(&self) -> bool {
         !self.applicable_product_ids.is_empty()
             || !self.applicable_category_ids.is_empty()
             || !self.applicable_skus.is_empty()
@@ -942,17 +945,39 @@ impl Promotion {
         if now < self.starts_at {
             return Err("Promotion has not started yet".to_string());
         }
-        if let Some(ends_at) = self.ends_at {
-            if now > ends_at {
-                return Err("Promotion has expired".to_string());
-            }
+        if let Some(ends_at) = self.ends_at
+            && now > ends_at
+        {
+            return Err("Promotion has expired".to_string());
         }
-        if let Some(limit) = self.total_usage_limit {
-            if self.usage_count >= limit {
-                return Err("Promotion usage limit reached".to_string());
-            }
+        if let Some(limit) = self.total_usage_limit
+            && self.usage_count >= limit
+        {
+            return Err("Promotion usage limit reached".to_string());
         }
         Ok(())
+    }
+
+    /// Check customer eligibility targeting (`eligible_customer_ids` and
+    /// `eligible_customer_groups`). Fails closed when targeting is configured
+    /// and the request does not prove eligibility.
+    #[must_use]
+    pub fn check_customer_eligibility(
+        &self,
+        request: &ApplyPromotionsRequest,
+    ) -> Option<&'static str> {
+        if !self.eligible_customer_ids.is_empty()
+            && self.eligible_customer_groups.is_empty()
+            && !request.customer_id.is_some_and(|c| self.eligible_customer_ids.contains(&c))
+        {
+            return Some("Customer is not eligible for this promotion");
+        }
+        if !self.eligible_customer_groups.is_empty()
+            && !request.customer_id.is_some_and(|c| self.eligible_customer_ids.contains(&c))
+        {
+            return Some("Promotion is limited to customer groups that cannot be verified here");
+        }
+        None
     }
 
     /// Get human-readable discount description
@@ -1760,31 +1785,9 @@ pub fn evaluate_promotions(
             continue;
         }
 
-        // Customer targeting: when the promotion lists eligible customers
-        // (and no groups, which the request cannot resolve), only those
-        // customers — identified, not anonymous — may use it.
-        if !promo.eligible_customer_ids.is_empty()
-            && promo.eligible_customer_groups.is_empty()
-            && !request.customer_id.is_some_and(|c| promo.eligible_customer_ids.contains(&c))
-        {
-            reject(
-                "Customer is not eligible for this promotion".into(),
-                RejectionReason::CustomerNotEligible,
-            );
-            continue;
-        }
-
-        // Customer-group targeting cannot be resolved from a cart pricing
-        // request, so a group-restricted promotion fails CLOSED rather than
-        // applying to everyone. An explicitly listed eligible customer is
-        // verifiable and still gets through.
-        if !promo.eligible_customer_groups.is_empty()
-            && !request.customer_id.is_some_and(|c| promo.eligible_customer_ids.contains(&c))
-        {
-            reject(
-                "Promotion is limited to customer groups that cannot be verified here".into(),
-                RejectionReason::CustomerNotEligible,
-            );
+        // Customer targeting: fail closed for both ID lists and unverified customer groups.
+        if let Some(reason) = promo.check_customer_eligibility(request) {
+            reject(reason.to_string(), RejectionReason::CustomerNotEligible);
             continue;
         }
 
@@ -1811,8 +1814,16 @@ pub fn evaluate_promotions(
         }
 
         // Per-customer usage limit (record_usage re-checks this
-        // transactionally; here it produces a friendly rejection).
-        if let (Some(limit), Some(_)) = (promo.per_customer_limit, request.customer_id) {
+        // transactionally; here it produces a friendly rejection, and anonymous
+        // requests fail closed when a per-customer limit is configured).
+        if let Some(limit) = promo.per_customer_limit {
+            if request.customer_id.is_none() {
+                reject(
+                    "Customer identity is required for promotions with a per-customer limit".into(),
+                    RejectionReason::CustomerNotEligible,
+                );
+                continue;
+            }
             let used = customer_usage.get(&promo.id).copied().unwrap_or(0);
             if used >= i64::from(limit) {
                 reject(

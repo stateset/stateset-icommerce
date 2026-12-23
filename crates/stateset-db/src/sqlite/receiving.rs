@@ -1199,6 +1199,32 @@ impl SqliteReceivingRepository {
     }
 }
 
+/// Append the predicates of a [`PutAwayFilter`], shared by `list_put_aways`
+/// and `count_put_aways`. A put-away has no warehouse column of its own: it
+/// belongs to the warehouse of its receipt.
+fn push_put_away_filters(
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    filter: &PutAwayFilter,
+) {
+    if let Some(receipt_id) = filter.receipt_id {
+        sql.push_str(" AND receipt_id = ?");
+        params.push(Box::new(receipt_id.to_string()));
+    }
+    if let Some(warehouse_id) = filter.warehouse_id {
+        sql.push_str(" AND receipt_id IN (SELECT id FROM receipts WHERE warehouse_id = ?)");
+        params.push(Box::new(warehouse_id));
+    }
+    if let Some(status) = &filter.status {
+        sql.push_str(" AND status = ?");
+        params.push(Box::new(status.to_string()));
+    }
+    if let Some(assigned_to) = &filter.assigned_to {
+        sql.push_str(" AND assigned_to = ?");
+        params.push(Box::new(assigned_to.clone()));
+    }
+}
+
 impl ReceivingRepository for SqliteReceivingRepository {
     /// Create a receipt and its lines.
     ///
@@ -1522,27 +1548,10 @@ impl ReceivingRepository for SqliteReceivingRepository {
         let conn = self.conn()?;
         let mut sql = "SELECT * FROM put_aways WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        push_put_away_filters(&mut sql, &mut params_vec, &filter);
 
-        if let Some(receipt_id) = filter.receipt_id {
-            sql.push_str(" AND receipt_id = ?");
-            params_vec.push(Box::new(receipt_id.to_string()));
-        }
-
-        if let Some(status) = filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
-
-        if let Some(assigned_to) = filter.assigned_to {
-            sql.push_str(" AND assigned_to = ?");
-            params_vec.push(Box::new(assigned_to));
-        }
-
-        sql.push_str(" ORDER BY created_at");
-
-        if let Some(limit) = filter.limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
-        }
+        sql.push_str(" ORDER BY created_at, id");
+        crate::sqlite::append_uncapped_limit_offset(&mut sql, filter.limit, filter.offset);
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
@@ -1617,21 +1626,7 @@ impl ReceivingRepository for SqliteReceivingRepository {
         let conn = self.conn()?;
         let mut sql = "SELECT COUNT(*) FROM put_aways WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(receipt_id) = filter.receipt_id {
-            sql.push_str(" AND receipt_id = ?");
-            params_vec.push(Box::new(receipt_id.to_string()));
-        }
-
-        if let Some(status) = filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
-
-        if let Some(assigned_to) = filter.assigned_to {
-            sql.push_str(" AND assigned_to = ?");
-            params_vec.push(Box::new(assigned_to));
-        }
+        push_put_away_filters(&mut sql, &mut params_vec, &filter);
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params_vec.iter().map(std::convert::AsRef::as_ref).collect();

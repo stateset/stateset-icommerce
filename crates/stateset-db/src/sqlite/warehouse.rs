@@ -335,12 +335,12 @@ impl SqliteWarehouseRepository {
             ],
         )?;
 
-        if let Some(location) = input.location_id {
-            if warehouse_of_location_tx(tx, location)? != input.warehouse_id {
-                return Err(Self::smuggle(CommerceError::ValidationError(
-                    "Cycle count location belongs to another warehouse".into(),
-                )));
-            }
+        if let Some(location) = input.location_id
+            && warehouse_of_location_tx(tx, location)? != input.warehouse_id
+        {
+            return Err(Self::smuggle(CommerceError::ValidationError(
+                "Cycle count location belongs to another warehouse".into(),
+            )));
         }
         for line in &input.lines {
             let expected: String = tx.query_row(
@@ -890,6 +890,113 @@ impl SqliteWarehouseRepository {
     }
 }
 
+/// Append the SQL predicates of a [`LocationFilter`], shared by
+/// `list_locations` and `count_locations`.
+///
+/// Returns the capacity filter. The weight and volume columns are TEXT, which
+/// SQLite cannot compare numerically without a lossy `CAST`, so capacity is
+/// checked on the parsed row by [`location_has_capacity`].
+#[must_use = "a capacity filter that is not applied returns every location"]
+fn push_location_filters(
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    filter: &LocationFilter,
+) -> Option<bool> {
+    if let Some(warehouse_id) = filter.warehouse_id {
+        sql.push_str(" AND warehouse_id = ?");
+        params.push(Box::new(warehouse_id));
+    }
+    if let Some(loc_type) = &filter.location_type {
+        sql.push_str(" AND location_type = ?");
+        params.push(Box::new(loc_type.to_string()));
+    }
+    if let Some(zone) = &filter.zone {
+        sql.push_str(" AND zone = ?");
+        params.push(Box::new(zone.clone()));
+    }
+    if let Some(aisle) = &filter.aisle {
+        sql.push_str(" AND aisle = ?");
+        params.push(Box::new(aisle.clone()));
+    }
+    if let Some(pickable) = filter.is_pickable {
+        sql.push_str(" AND is_pickable = ?");
+        params.push(Box::new(i32::from(pickable)));
+    }
+    if let Some(receivable) = filter.is_receivable {
+        sql.push_str(" AND is_receivable = ?");
+        params.push(Box::new(i32::from(receivable)));
+    }
+    if let Some(active) = filter.is_active {
+        sql.push_str(" AND is_active = ?");
+        params.push(Box::new(i32::from(active)));
+    }
+    filter.has_capacity
+}
+
+/// A location has capacity unless a maximum it declares is already reached
+/// by its recorded load. An unrecorded load counts as zero and an undeclared
+/// maximum never fills. Mirrors the Postgres predicate in `push_location_filters`.
+fn location_has_capacity(location: &Location) -> bool {
+    let full = |current: Option<Decimal>, max: Option<Decimal>| {
+        max.is_some_and(|max| current.unwrap_or_default() >= max)
+    };
+    !full(location.current_weight_kg, location.max_weight_kg)
+        && !full(location.current_volume_m3, location.max_volume_m3)
+}
+
+/// `SELECT <select> FROM inventory_movements m ...` with the predicates of a
+/// [`MovementFilter`] and their parameters. `get_movements` and
+/// `count_movements` both build their query from this, so a filtered count
+/// always describes the filtered list.
+fn movement_query(
+    select: &'static str,
+    filter: &MovementFilter,
+) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+    let mut sql = format!("SELECT {select} FROM inventory_movements m");
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+
+    if filter.warehouse_id.is_some() {
+        sql.push_str(
+            " LEFT JOIN locations l_from ON m.from_location_id = l_from.id
+              LEFT JOIN locations l_to ON m.to_location_id = l_to.id",
+        );
+    }
+
+    sql.push_str(" WHERE 1=1");
+
+    if let Some(warehouse_id) = filter.warehouse_id {
+        sql.push_str(" AND (l_from.warehouse_id = ? OR l_to.warehouse_id = ?)");
+        params.push(Box::new(warehouse_id));
+        params.push(Box::new(warehouse_id));
+    }
+    if let Some(location_id) = filter.location_id {
+        sql.push_str(" AND (m.from_location_id = ? OR m.to_location_id = ?)");
+        params.push(Box::new(location_id));
+        params.push(Box::new(location_id));
+    }
+    if let Some(sku) = &filter.sku {
+        sql.push_str(" AND m.sku = ?");
+        params.push(Box::new(sku.clone()));
+    }
+    if let Some(lot_id) = filter.lot_id {
+        sql.push_str(" AND m.lot_id = ?");
+        params.push(Box::new(lot_id.to_string()));
+    }
+    if let Some(movement_type) = &filter.movement_type {
+        sql.push_str(" AND m.movement_type = ?");
+        params.push(Box::new(movement_type.to_string()));
+    }
+    if let Some(from_date) = filter.from_date {
+        sql.push_str(" AND m.created_at >= ?");
+        params.push(Box::new(from_date.to_rfc3339()));
+    }
+    if let Some(to_date) = filter.to_date {
+        sql.push_str(" AND m.created_at <= ?");
+        params.push(Box::new(to_date.to_rfc3339()));
+    }
+    (sql, params)
+}
+
 impl WarehouseRepository for SqliteWarehouseRepository {
     // ========================================================================
     // Warehouse Operations
@@ -1333,45 +1440,14 @@ impl WarehouseRepository for SqliteWarehouseRepository {
         let conn = self.conn()?;
         let mut sql = "SELECT * FROM locations WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(warehouse_id) = filter.warehouse_id {
-            sql.push_str(" AND warehouse_id = ?");
-            params_vec.push(Box::new(warehouse_id));
-        }
-
-        if let Some(loc_type) = filter.location_type {
-            sql.push_str(" AND location_type = ?");
-            params_vec.push(Box::new(loc_type.to_string()));
-        }
-
-        if let Some(zone) = filter.zone {
-            sql.push_str(" AND zone = ?");
-            params_vec.push(Box::new(zone));
-        }
-
-        if let Some(aisle) = filter.aisle {
-            sql.push_str(" AND aisle = ?");
-            params_vec.push(Box::new(aisle));
-        }
-
-        if let Some(pickable) = filter.is_pickable {
-            sql.push_str(" AND is_pickable = ?");
-            params_vec.push(Box::new(i32::from(pickable)));
-        }
-
-        if let Some(receivable) = filter.is_receivable {
-            sql.push_str(" AND is_receivable = ?");
-            params_vec.push(Box::new(i32::from(receivable)));
-        }
-
-        if let Some(active) = filter.is_active {
-            sql.push_str(" AND is_active = ?");
-            params_vec.push(Box::new(i32::from(active)));
-        }
+        let has_capacity = push_location_filters(&mut sql, &mut params_vec, &filter);
 
         sql.push_str(" ORDER BY code");
 
-        crate::sqlite::append_limit_offset(&mut sql, filter.limit, filter.offset);
+        // Capacity is checked on the parsed row, so the page is cut after it.
+        if has_capacity.is_none() {
+            crate::sqlite::append_limit_offset(&mut sql, filter.limit, filter.offset);
+        }
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
@@ -1381,7 +1457,14 @@ impl WarehouseRepository for SqliteWarehouseRepository {
 
         let mut locations = Vec::new();
         while let Some(row) = rows.next().map_err(map_db_error)? {
-            locations.push(Self::row_to_location(row).map_err(map_db_error)?);
+            let location = Self::row_to_location(row).map_err(map_db_error)?;
+            if has_capacity.is_none_or(|wanted| location_has_capacity(&location) == wanted) {
+                locations.push(location);
+            }
+        }
+        if has_capacity.is_some() {
+            let limit = crate::sqlite::effective_limit(filter.limit);
+            locations = crate::sqlite::page_of(locations, Some(limit), filter.offset);
         }
 
         Ok(locations)
@@ -1472,53 +1555,33 @@ impl WarehouseRepository for SqliteWarehouseRepository {
 
     fn count_locations(&self, filter: LocationFilter) -> Result<u64> {
         let conn = self.conn()?;
-        let mut sql = "SELECT COUNT(*) FROM locations WHERE 1=1".to_string();
+        let mut predicates = String::new();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(warehouse_id) = filter.warehouse_id {
-            sql.push_str(" AND warehouse_id = ?");
-            params_vec.push(Box::new(warehouse_id));
-        }
-
-        if let Some(loc_type) = filter.location_type {
-            sql.push_str(" AND location_type = ?");
-            params_vec.push(Box::new(loc_type.to_string()));
-        }
-
-        // Honor the same predicates as `list_locations`, so `count_locations(f)`
-        // always equals `list_locations(f).len()` (and matches Postgres).
-        if let Some(zone) = filter.zone {
-            sql.push_str(" AND zone = ?");
-            params_vec.push(Box::new(zone));
-        }
-
-        if let Some(aisle) = filter.aisle {
-            sql.push_str(" AND aisle = ?");
-            params_vec.push(Box::new(aisle));
-        }
-
-        if let Some(pickable) = filter.is_pickable {
-            sql.push_str(" AND is_pickable = ?");
-            params_vec.push(Box::new(i32::from(pickable)));
-        }
-
-        if let Some(receivable) = filter.is_receivable {
-            sql.push_str(" AND is_receivable = ?");
-            params_vec.push(Box::new(i32::from(receivable)));
-        }
-
-        if let Some(active) = filter.is_active {
-            sql.push_str(" AND is_active = ?");
-            params_vec.push(Box::new(i32::from(active)));
-        }
-
+        // The same predicates as `list_locations`, so `count_locations(f)`
+        // always describes `list_locations(f)` (and matches Postgres).
+        let has_capacity = push_location_filters(&mut predicates, &mut params_vec, &filter);
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params_vec.iter().map(std::convert::AsRef::as_ref).collect();
 
-        let count: i64 =
-            conn.query_row(&sql, params_refs.as_slice(), |row| row.get(0)).map_err(map_db_error)?;
+        let Some(wanted) = has_capacity else {
+            let sql = format!("SELECT COUNT(*) FROM locations WHERE 1=1{predicates}");
+            let count: i64 = conn
+                .query_row(&sql, params_refs.as_slice(), |row| row.get(0))
+                .map_err(map_db_error)?;
+            return Ok(count as u64);
+        };
 
-        Ok(count as u64)
+        let sql = format!("SELECT * FROM locations WHERE 1=1{predicates}");
+        let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
+        let mut rows = stmt.query(params_refs.as_slice()).map_err(map_db_error)?;
+        let mut count = 0_u64;
+        while let Some(row) = rows.next().map_err(map_db_error)? {
+            let location = Self::row_to_location(row).map_err(map_db_error)?;
+            if location_has_capacity(&location) == wanted {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     fn get_locations_for_warehouse(&self, warehouse_id: i32) -> Result<Vec<Location>> {
@@ -1834,54 +1897,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
 
     fn get_movements(&self, filter: MovementFilter) -> Result<Vec<LocationMovement>> {
         let conn = self.conn()?;
-        let mut sql = "SELECT m.* FROM inventory_movements m".to_string();
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if filter.warehouse_id.is_some() {
-            sql.push_str(
-                " LEFT JOIN locations l_from ON m.from_location_id = l_from.id
-                  LEFT JOIN locations l_to ON m.to_location_id = l_to.id",
-            );
-        }
-
-        sql.push_str(" WHERE 1=1");
-
-        if let Some(warehouse_id) = filter.warehouse_id {
-            sql.push_str(" AND (l_from.warehouse_id = ? OR l_to.warehouse_id = ?)");
-            params_vec.push(Box::new(warehouse_id));
-            params_vec.push(Box::new(warehouse_id));
-        }
-
-        if let Some(location_id) = filter.location_id {
-            sql.push_str(" AND (m.from_location_id = ? OR m.to_location_id = ?)");
-            params_vec.push(Box::new(location_id));
-            params_vec.push(Box::new(location_id));
-        }
-
-        if let Some(sku) = filter.sku {
-            sql.push_str(" AND m.sku = ?");
-            params_vec.push(Box::new(sku));
-        }
-
-        if let Some(lot_id) = filter.lot_id {
-            sql.push_str(" AND m.lot_id = ?");
-            params_vec.push(Box::new(lot_id.to_string()));
-        }
-
-        if let Some(movement_type) = filter.movement_type {
-            sql.push_str(" AND m.movement_type = ?");
-            params_vec.push(Box::new(movement_type.to_string()));
-        }
-
-        if let Some(from_date) = filter.from_date {
-            sql.push_str(" AND m.created_at >= ?");
-            params_vec.push(Box::new(from_date.to_rfc3339()));
-        }
-
-        if let Some(to_date) = filter.to_date {
-            sql.push_str(" AND m.created_at <= ?");
-            params_vec.push(Box::new(to_date.to_rfc3339()));
-        }
+        let (mut sql, params_vec) = movement_query("m.*", &filter);
 
         sql.push_str(" ORDER BY m.created_at DESC");
 
@@ -1903,28 +1919,7 @@ impl WarehouseRepository for SqliteWarehouseRepository {
 
     fn count_movements(&self, filter: MovementFilter) -> Result<u64> {
         let conn = self.conn()?;
-        let mut sql = "SELECT COUNT(*) FROM inventory_movements m".to_string();
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if filter.warehouse_id.is_some() {
-            sql.push_str(
-                " LEFT JOIN locations l_from ON m.from_location_id = l_from.id
-                  LEFT JOIN locations l_to ON m.to_location_id = l_to.id",
-            );
-        }
-
-        sql.push_str(" WHERE 1=1");
-
-        if let Some(warehouse_id) = filter.warehouse_id {
-            sql.push_str(" AND (l_from.warehouse_id = ? OR l_to.warehouse_id = ?)");
-            params_vec.push(Box::new(warehouse_id));
-            params_vec.push(Box::new(warehouse_id));
-        }
-
-        if let Some(movement_type) = filter.movement_type {
-            sql.push_str(" AND m.movement_type = ?");
-            params_vec.push(Box::new(movement_type.to_string()));
-        }
+        let (sql, params_vec) = movement_query("COUNT(*)", &filter);
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params_vec.iter().map(std::convert::AsRef::as_ref).collect();

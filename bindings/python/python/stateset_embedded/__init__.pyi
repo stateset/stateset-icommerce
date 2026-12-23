@@ -1,9 +1,11 @@
 """Type stubs for stateset_embedded"""
 
+from decimal import Decimal
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TypeVar, Union
 
 __version__: str
 FrameworkToolT = TypeVar("FrameworkToolT")
+DecimalLike = Union[Decimal, str, int, float]
 
 # ============================================================================
 # Commerce
@@ -13,6 +15,12 @@ class KernelAudit:
     """Native receipt audit. Portable artifacts use lossless JSON text."""
     def verify_chain(self) -> str: ...
     def checkpoint(self) -> str: ...
+    def signed_checkpoint_ed25519_hex(
+        self,
+        signer_id: str,
+        key_id: str,
+        ed25519_seed_hex: str,
+    ) -> str: ...
     def verify_checkpoint(self, checkpoint_json: str) -> bool: ...
     def export_bundle(self) -> str: ...
     @staticmethod
@@ -43,6 +51,122 @@ class KernelAudit:
         pq_seed_hex: str,
         expected_plain_hash_hex: str,
     ) -> str: ...
+
+class ApprovalRequest:
+    id: str
+    command_type: str
+    idempotency_key: str
+    requested_by: str
+    tenant_id: Optional[str]
+    store_id: Optional[str]
+    scope: str
+    reason: Optional[str]
+    amount_exact: Optional[str]
+    currency: Optional[str]
+    payload_summary_json: str
+    status: str
+    decided_by: Optional[str]
+    decision_note: Optional[str]
+    decided_at: Optional[str]
+    expires_at: Optional[str]
+    created_at: str
+    updated_at: str
+
+class Approvals:
+    """Operator API for the persistent multi-agent approval queue."""
+    def create(
+        self,
+        command_type: str,
+        idempotency_key: str,
+        requested_by: str,
+        scope: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        store_id: Optional[str] = None,
+        reason: Optional[str] = None,
+        amount: Optional[DecimalLike] = None,
+        currency: Optional[str] = None,
+        payload_summary_json: Optional[str] = None,
+        expires_at: Optional[str] = None,
+    ) -> ApprovalRequest: ...
+    def get(self, id: str) -> Optional[ApprovalRequest]: ...
+    def get_by_idempotency_key(self, idempotency_key: str) -> Optional[ApprovalRequest]: ...
+    def list(
+        self,
+        status: Optional[str] = None,
+        requested_by: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        store_id: Optional[str] = None,
+        command_type: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> List[ApprovalRequest]: ...
+    def approve(
+        self,
+        id: str,
+        decided_by: str,
+        note: Optional[str] = None,
+    ) -> ApprovalRequest: ...
+    def deny(
+        self,
+        id: str,
+        decided_by: str,
+        note: Optional[str] = None,
+    ) -> ApprovalRequest: ...
+    def expire_stale(self, now_rfc3339: Optional[str] = None) -> int: ...
+    def evidence_for(self, id: str) -> str: ...
+
+class KernelOutboxEvent:
+    id: str
+    event_type: str
+    aggregate_type: str
+    aggregate_id: str
+    payload_json: str
+    command_id: Optional[str]
+    idempotency_key: Optional[str]
+    principal_type: Optional[str]
+    principal_id: Optional[str]
+    correlation_id: Optional[str]
+    causation_id: Optional[str]
+    created_at: str
+    published_at: Optional[str]
+    attempts: int
+    last_error: Optional[str]
+    lease_owner: Optional[str]
+    lease_expires_at: Optional[str]
+    next_attempt_at: Optional[str]
+    dead_lettered_at: Optional[str]
+    tier: str
+
+class KernelOutboxHealth:
+    ready: int
+    leased: int
+    delayed: int
+    dead_lettered: int
+    published: int
+    pending_total: int
+
+class Outbox:
+    """Operator API for the durable transactional kernel_outbox."""
+    def pending(self, limit: int = 50) -> List[KernelOutboxEvent]: ...
+    def claim_pending(
+        self,
+        worker_id: str,
+        limit: int = 50,
+        lease_seconds: int = 60,
+    ) -> List[KernelOutboxEvent]: ...
+    def mark_published_by(self, id: str, lease_token: str) -> bool: ...
+    def record_failure_by(
+        self,
+        id: str,
+        lease_token: str,
+        error: str,
+        retry_after_seconds: int,
+        max_attempts: int,
+    ) -> bool: ...
+    def dead_letters(self, limit: int = 50) -> List[KernelOutboxEvent]: ...
+    def redrive_dead_letter(self, id: str, reset_attempts: bool = True) -> bool: ...
+    def delivery_health(self) -> KernelOutboxHealth: ...
+    def mark_published(self, id: str) -> None: ...
+    def record_failure(self, id: str, error: str) -> None: ...
 
 class RedSnapshot:
     requests: int
@@ -173,6 +297,16 @@ class Commerce:
     @property
     def kernel_audit(self) -> KernelAudit:
         """Read-only native receipt chain audit and portable export."""
+        ...
+
+    @property
+    def approvals(self) -> Approvals:
+        """Operator API for the persistent multi-agent approval queue."""
+        ...
+
+    @property
+    def outbox(self) -> Outbox:
+        """Operator API for the durable transactional kernel_outbox."""
         ...
 
     @property
@@ -1289,6 +1423,7 @@ class CreateOrderItemInput:
     name: str
     quantity: int
     unit_price: float
+    unit_price_exact: str
     product_id: Optional[str]
     variant_id: Optional[str]
 
@@ -1297,7 +1432,7 @@ class CreateOrderItemInput:
         sku: str,
         name: str,
         quantity: int,
-        unit_price: float,
+        unit_price: DecimalLike,
         product_id: Optional[str] = None,
         variant_id: Optional[str] = None,
     ) -> None: ...
@@ -1445,14 +1580,16 @@ class CreateProductVariantInput:
     sku: str
     name: Optional[str]
     price: float
+    price_exact: str
     compare_at_price: Optional[float]
+    compare_at_price_exact: Optional[str]
 
     def __init__(
         self,
         sku: str,
-        price: float,
+        price: DecimalLike,
         name: Optional[str] = None,
-        compare_at_price: Optional[float] = None,
+        compare_at_price: Optional[DecimalLike] = None,
     ) -> None: ...
 
 class Products:
@@ -1736,8 +1873,8 @@ class Inventory:
         sku: str,
         name: str,
         description: Optional[str] = None,
-        initial_quantity: Optional[float] = None,
-        reorder_point: Optional[float] = None,
+        initial_quantity: Optional[DecimalLike] = None,
+        reorder_point: Optional[DecimalLike] = None,
     ) -> InventoryItem:
         """Create a new inventory item."""
         ...
@@ -1746,14 +1883,14 @@ class Inventory:
         """Get stock level for a SKU."""
         ...
 
-    def adjust(self, sku: str, quantity: float, reason: str) -> None:
+    def adjust(self, sku: str, quantity: DecimalLike, reason: str) -> None:
         """Adjust inventory quantity."""
         ...
 
     def reserve(
         self,
         sku: str,
-        quantity: float,
+        quantity: DecimalLike,
         reference_type: str,
         reference_id: str,
         expires_in_seconds: Optional[int] = None,
@@ -2571,7 +2708,7 @@ class Payments:
 
     def create(
         self,
-        amount: float,
+        amount: DecimalLike,
         currency: Optional[str] = None,
         order_id: Optional[str] = None,
         customer_id: Optional[str] = None,
@@ -2602,7 +2739,7 @@ class Payments:
     def create_refund(
         self,
         payment_id: str,
-        amount: float,
+        amount: DecimalLike,
         reason: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> Refund: ...
@@ -3328,18 +3465,25 @@ class Cart:
 class AddCartItemInput:
     """Input for adding cart item."""
 
+    unit_price: float
+    unit_price_exact: str
+    original_price: Optional[float]
+    original_price_exact: Optional[str]
+    weight: Optional[float]
+    weight_exact: Optional[str]
+
     def __init__(
         self,
         sku: str,
         name: str,
         quantity: int,
-        unit_price: float,
+        unit_price: DecimalLike,
         product_id: Optional[str] = None,
         variant_id: Optional[str] = None,
         description: Optional[str] = None,
         image_url: Optional[str] = None,
-        original_price: Optional[float] = None,
-        weight: Optional[float] = None,
+        original_price: Optional[DecimalLike] = None,
+        weight: Optional[DecimalLike] = None,
         requires_shipping: Optional[bool] = None,
     ) -> None: ...
 
@@ -3661,9 +3805,10 @@ class SetExchangeRateInput:
     base_currency: str
     quote_currency: str
     rate: float
+    rate_exact: str
     source: Optional[str]
 
-    def __init__(self, base_currency: str, quote_currency: str, rate: float, source: Optional[str] = None) -> None: ...
+    def __init__(self, base_currency: str, quote_currency: str, rate: DecimalLike, source: Optional[str] = None) -> None: ...
 
 class CurrencyOperations:
     def get_rate(self, from_currency: str, to_currency: str) -> Optional[ExchangeRate]: ...
@@ -3672,13 +3817,13 @@ class CurrencyOperations:
 
     def list_rates(self, base_currency: Optional[str] = None, quote_currency: Optional[str] = None) -> List[ExchangeRate]: ...
 
-    def set_rate(self, base_currency: str, quote_currency: str, rate: float, source: Optional[str] = None) -> ExchangeRate: ...
+    def set_rate(self, base_currency: str, quote_currency: str, rate: DecimalLike, source: Optional[str] = None) -> ExchangeRate: ...
 
     def set_rates(self, rates: List[SetExchangeRateInput]) -> List[ExchangeRate]: ...
 
     def delete_rate(self, id: str) -> None: ...
 
-    def convert(self, from_currency: str, to_currency: str, amount: float) -> ConversionResult: ...
+    def convert(self, from_currency: str, to_currency: str, amount: DecimalLike) -> ConversionResult: ...
 
     def convert_amount(self, amount: str, from_currency: str, to_currency: str) -> str: ...
 
@@ -3702,7 +3847,7 @@ class CurrencyOperations:
 
     def enabled_currencies(self) -> List[str]: ...
 
-    def format(self, amount: float, currency_code: str) -> str: ...
+    def format(self, amount: DecimalLike, currency_code: str) -> str: ...
 
 # ============================================================================
 # Vector Search

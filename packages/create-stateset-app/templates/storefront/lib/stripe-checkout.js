@@ -174,7 +174,7 @@ export async function prepareCardOrder(
 }
 
 export async function startStripeCheckout(options) {
-  const { commerce, stripe, origin, input } = options;
+  const { commerce, stripe, origin, input, env = process.env } = options;
   const { order, email, fingerprint, amount, terms, recurring } = await prepareCardOrder(options);
   const expiresAt = Math.floor(Date.parse(order.createdAt) / 1000) + 3600;
   const metadata = { order_id: order.id, cart_id: input.cartId, storefront_quote: fingerprint };

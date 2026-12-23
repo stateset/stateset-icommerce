@@ -273,8 +273,9 @@ If --apply is not set, write operations show a preview instead of executing.`,
 Provide insights into sales performance, customer behavior, inventory health, and predict future trends.
 
 ## Time Periods
-- today, last7days, last30days (default)
-- this_month, last_month, this_year, all_time
+- today, yesterday, last7days, last30days (default)
+- this_month, last_month, this_quarter, last_quarter, this_year, last_year, all_time
+- last7days and last30days end now; today and the this_* periods run from the start of the calendar period to now; yesterday and the last_* calendar periods are the whole period before the current one (UTC)
 
 ## Available Tools
 

@@ -172,7 +172,7 @@ pub struct PqFinalityVerdict {
 ///
 /// # Errors
 ///
-/// Returns [`CryptoError::InvalidKeyLength`] if `merkle_root_sha384` or
+/// Returns [`CryptoError::SignatureError`] if `merkle_root_sha384` or
 /// `previous_checkpoint_sha384` is not 48 bytes.
 pub fn compute_pq_finality_digest_sha384(
     checkpoint: &PqFinalityCheckpoint,
@@ -183,13 +183,13 @@ pub fn compute_pq_finality_digest_sha384(
             checkpoint.merkle_root_sha384.len()
         )));
     }
-    if let Some(prev) = &checkpoint.previous_checkpoint_sha384 {
-        if prev.len() != 48 {
-            return Err(CryptoError::SignatureError(format!(
-                "previous_checkpoint_sha384 must be 48 bytes, got {}",
-                prev.len()
-            )));
-        }
+    if let Some(prev) = &checkpoint.previous_checkpoint_sha384
+        && prev.len() != 48
+    {
+        return Err(CryptoError::SignatureError(format!(
+            "previous_checkpoint_sha384 must be 48 bytes, got {}",
+            prev.len()
+        )));
     }
 
     let mut hasher = Sha384::new();
@@ -267,7 +267,7 @@ pub fn attest_pq_finality_lms(
 ///
 /// # Errors
 ///
-/// Returns [`CryptoError::InvalidKeyLength`] if the checkpoint SHA-384 fields are malformed.
+/// Returns [`CryptoError::SignatureError`] if the checkpoint SHA-384 fields are malformed.
 pub fn verify_pq_finality_checkpoint(
     checkpoint: &PqFinalityCheckpoint,
     policy: &PqFinalityPolicy,

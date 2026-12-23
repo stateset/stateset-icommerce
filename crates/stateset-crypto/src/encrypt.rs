@@ -9,7 +9,7 @@ use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, Key, KeyInit, Nonce};
 use base64::Engine;
 use hkdf::Hkdf;
-use rand::RngCore;
+use rand::Rng;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use x25519_dalek::{EphemeralSecret, PublicKey, StaticSecret};
@@ -73,7 +73,7 @@ pub fn encrypt_payload(
     }
     validate_unique_recipient_kids(recipient_keys.iter().map(|recipient| recipient.kid))?;
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     // Generate random values
@@ -516,7 +516,7 @@ fn wrap_dek(
     info: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), CryptoError> {
     // Generate ephemeral X25519 key pair
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let ephemeral_secret = EphemeralSecret::random_from_rng(&mut rng);
     let ephemeral_public = PublicKey::from(&ephemeral_secret);
     let enc = ephemeral_public.as_bytes().to_vec();
@@ -597,7 +597,7 @@ fn unwrap_dek(
 /// Returns (`private_key`, `public_key`) as 32-byte arrays.
 #[must_use]
 pub fn generate_x25519_keypair() -> ([u8; 32], [u8; 32]) {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let secret = StaticSecret::random_from_rng(&mut rng);
     let public = PublicKey::from(&secret);
     (secret.to_bytes(), *public.as_bytes())

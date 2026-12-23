@@ -113,11 +113,12 @@ impl BearerAuthBinding {
 #[derive(Clone, Debug)]
 struct BearerAuthConfig {
     bindings: Arc<[BearerAuthBinding]>,
+    require_tenant_header: bool,
 }
 
 impl BearerAuthConfig {
-    fn new(bindings: Vec<BearerAuthBinding>) -> Self {
-        Self { bindings: Arc::<[BearerAuthBinding]>::from(bindings) }
+    fn new(bindings: Vec<BearerAuthBinding>, require_tenant_header: bool) -> Self {
+        Self { bindings: Arc::<[BearerAuthBinding]>::from(bindings), require_tenant_header }
     }
 }
 
@@ -311,13 +312,12 @@ async fn require_bearer_auth(
             .and_then(|value| value.to_str().ok())
             .map(str::trim)
             .filter(|value| !value.is_empty())
+            && !constant_time_eq(provided_actor_id, bound_actor_id)
         {
-            if !constant_time_eq(provided_actor_id, bound_actor_id) {
-                return HttpError::Forbidden(
-                    "actor is not authorized for supplied bearer token".to_string(),
-                )
-                .into_response();
-            }
+            return HttpError::Forbidden(
+                "actor is not authorized for supplied bearer token".to_string(),
+            )
+            .into_response();
         }
 
         let actor_header_value = match HeaderValue::from_str(bound_actor_id) {
@@ -340,18 +340,21 @@ async fn require_bearer_auth(
 
     match tenant_id {
         Some(value) if is_valid_tenant_id(value) => {
-            if let Some(bound_tenant_id) = binding.bound_tenant_id.as_deref() {
-                if !constant_time_eq(value, bound_tenant_id) {
-                    return HttpError::Forbidden(
-                        "tenant is not authorized for supplied bearer token".to_string(),
-                    )
-                    .into_response();
-                }
+            if let Some(bound_tenant_id) = binding.bound_tenant_id.as_deref()
+                && !constant_time_eq(value, bound_tenant_id)
+            {
+                return HttpError::Forbidden(
+                    "tenant is not authorized for supplied bearer token".to_string(),
+                )
+                .into_response();
             }
             next.run(request).await
         }
         Some(_) => HttpError::BadRequest("invalid x-tenant-id header".to_string()).into_response(),
-        None => HttpError::BadRequest("missing x-tenant-id header".to_string()).into_response(),
+        None if auth.require_tenant_header || binding.bound_tenant_id.is_some() => {
+            HttpError::BadRequest("missing x-tenant-id header".to_string()).into_response()
+        }
+        None => next.run(request).await,
     }
 }
 
@@ -578,12 +581,11 @@ impl KeyedRateLimiter {
     fn evict(buckets: &mut HashMap<IpAddr, TokenBucket>) {
         let before = buckets.len();
         buckets.retain(|_, bucket| !bucket.is_idle());
-        if buckets.len() == before {
-            if let Some(oldest) =
+        if buckets.len() == before
+            && let Some(oldest) =
                 buckets.iter().min_by_key(|(_, b)| b.last_refill).map(|(ip, _)| *ip)
-            {
-                buckets.remove(&oldest);
-            }
+        {
+            buckets.remove(&oldest);
         }
     }
 
@@ -646,10 +648,8 @@ fn forwarded_client_ip(request: &Request<Body>) -> Option<IpAddr> {
 fn rate_limit_key(request: &Request<Body>, trust_proxy_headers: bool) -> IpAddr {
     static FALLBACK_WARNED: std::sync::Once = std::sync::Once::new();
 
-    if trust_proxy_headers {
-        if let Some(ip) = forwarded_client_ip(request) {
-            return ip;
-        }
+    if trust_proxy_headers && let Some(ip) = forwarded_client_ip(request) {
+        return ip;
     }
     if let Some(ci) = request.extensions().get::<axum::extract::ConnectInfo<SocketAddr>>() {
         return ci.0.ip();
@@ -855,7 +855,8 @@ async fn http_cache(request: Request<Body>, next: Next) -> Response {
 /// 5. **Bearer auth** — constant-time token comparison + optional tenant binding
 /// 6. **CORS** — explicit origin allowlist from `STATESET_HTTP_ALLOWED_ORIGINS`
 /// 7. **Request ID** — `X-Request-ID` propagation for distributed tracing
-pub(crate) fn apply_middleware(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_middleware_with_tenant_requirement(
     router: Router,
     with_cors: bool,
     with_request_id: bool,
@@ -863,6 +864,7 @@ pub(crate) fn apply_middleware(
     authz_config: Option<AuthzConfig>,
     misconfigured_auth_message: Option<String>,
     rate_limit_config: Option<RateLimitConfig>,
+    require_tenant_header: bool,
 ) -> Router {
     let mut router = router.layer(TraceLayer::new_for_http());
 
@@ -879,8 +881,10 @@ pub(crate) fn apply_middleware(
     }
 
     if let Some(bindings) = auth_config.filter(|bindings| !bindings.is_empty()) {
-        router =
-            router.layer(from_fn_with_state(BearerAuthConfig::new(bindings), require_bearer_auth));
+        router = router.layer(from_fn_with_state(
+            BearerAuthConfig::new(bindings, require_tenant_header),
+            require_bearer_auth,
+        ));
     }
 
     if let Some(message) = misconfigured_auth_message {
@@ -902,6 +906,28 @@ pub(crate) fn apply_middleware(
     // Security response headers (outermost so 2xx, 304, 4xx, and 5xx responses
     // all carry MIME-sniffing, framing, and referrer protection).
     router.layer(from_fn(security_headers))
+}
+
+#[cfg(test)]
+pub(crate) fn apply_middleware(
+    router: Router,
+    with_cors: bool,
+    with_request_id: bool,
+    auth_config: Option<Vec<BearerAuthBinding>>,
+    authz_config: Option<AuthzConfig>,
+    misconfigured_auth_message: Option<String>,
+    rate_limit_config: Option<RateLimitConfig>,
+) -> Router {
+    apply_middleware_with_tenant_requirement(
+        router,
+        with_cors,
+        with_request_id,
+        auth_config,
+        authz_config,
+        misconfigured_auth_message,
+        rate_limit_config,
+        true,
+    )
 }
 
 #[cfg(test)]
@@ -1011,7 +1037,7 @@ mod tests {
         assert!(rendered.contains("[REDACTED]"));
         assert!(rendered.contains("tenant-1"));
 
-        let config = BearerAuthConfig::new(vec![binding]);
+        let config = BearerAuthConfig::new(vec![binding], true);
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("super-secret-token-value"), "token leaked: {rendered}");
     }

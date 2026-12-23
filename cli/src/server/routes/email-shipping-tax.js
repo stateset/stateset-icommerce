@@ -14,6 +14,7 @@ export async function handleEmailShippingTaxRoutes(req, res, pathname, method, c
     eventBus,
     emailService,
     requireAuth,
+    checkCommerceWriteGuards,
     readJsonBody,
     sendJson,
     parseIntParam,
@@ -110,6 +111,9 @@ export async function handleEmailShippingTaxRoutes(req, res, pathname, method, c
     }
     const body = await readJsonBody(req);
     const apply = Boolean(body.apply);
+    if (apply && typeof checkCommerceWriteGuards === 'function' && !checkCommerceWriteGuards(res)) {
+      return true;
+    }
     const minAgeMinutes =
       body.minAgeMinutes !== undefined ? Math.max(0, Number(body.minAgeMinutes) || 0) : 30;
     const cooldownHours =

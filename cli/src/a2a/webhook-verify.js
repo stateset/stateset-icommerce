@@ -231,6 +231,32 @@ export function createWebhookVerifier(secret, options = {}) {
       return { valid: false, error: 'Failed to parse request body as JSON' };
     }
 
+    // 4. Bind unsigned transport headers to the HMAC-signed payload fields so
+    //    stale deliveries cannot be replayed with a forged timestamp header and
+    //    event routing cannot be spoofed via X-StateSet-Event.
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      if (
+        hdrs.timestamp &&
+        typeof payload.timestamp === 'string' &&
+        payload.timestamp !== hdrs.timestamp
+      ) {
+        return {
+          valid: false,
+          error: 'Timestamp header does not match signed payload timestamp',
+        };
+      }
+      if (
+        hdrs.event &&
+        typeof payload.event_type === 'string' &&
+        payload.event_type !== hdrs.event
+      ) {
+        return {
+          valid: false,
+          error: 'Event header does not match signed payload event_type',
+        };
+      }
+    }
+
     return {
       valid: true,
       event: hdrs.event,

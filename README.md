@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85%2B-orange.svg" alt="Rust" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.89%2B-orange.svg" alt="Rust" /></a>
   <a href="https://github.com/stateset/stateset-icommerce/actions/workflows/ci.yml"><img src="https://github.com/stateset/stateset-icommerce/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://crates.io/crates/stateset-sdk"><img src="https://img.shields.io/crates/v/stateset-sdk.svg?label=crates.io" alt="crates.io" /></a>
   <a href="https://www.npmjs.com/package/@stateset/embedded"><img src="https://img.shields.io/npm/v/@stateset/embedded.svg?label=npm" alt="npm" /></a>
@@ -229,7 +229,7 @@ What ships built in (zero external infrastructure):
 
 Details: **[Self-Hosted iCommerce Server Guide →](docs/src/icommerce-server.md)**
 
-### 3. Scaffold a working Next.js storefront
+### 3. Scaffold a working Next.js storefront, B2B wholesale portal, or subscriptions app
 
 ```bash
 npm create stateset-app@latest my-store
@@ -239,8 +239,10 @@ npm run seed          # 10 products, stock, a demo catalog in ./store.db
 npm run dev           # http://localhost:3000
 ```
 
-The generator and seed step are covered end to end by the
-[Storefront Golden Path](.github/workflows/storefront-golden-path.yml) CI job.
+`create-stateset-app` v2 ships **storefront**, **B2B wholesale**, and
+**subscriptions** starter templates alongside a production deploy kit and
+hot SQLite backup scripts. The generator and seed step are covered end to end
+by the [Storefront Golden Path](.github/workflows/storefront-golden-path.yml) CI job.
 
 ### 4. Run the airplane-mode embedded proof (from source)
 
@@ -266,13 +268,13 @@ Details: [`examples/offline-agent/`](examples/offline-agent/README.md) ·
 | Channel               | Command                                  |
 | --------------------- | ---------------------------------------- |
 | **crates.io**         | `cargo add stateset-sdk --features full` |
-| **npm**               | `npm install @stateset/embedded@2.7.0`   |
-| **PyPI**              | `pip install stateset-embedded==2.7.0`   |
-| **CLI + MCP servers** | `npm install -g @stateset/cli@2.7.0`     |
+| **npm**               | `npm install @stateset/embedded@2.8.0`   |
+| **PyPI**              | `pip install stateset-embedded==2.8.0`   |
+| **CLI + MCP servers** | `npm install -g @stateset/cli@2.8.0`     |
 
 The Ruby and WASM bindings have published packages that are not kept current:
 RubyGems `stateset_embedded` is at 0.1.9 and npm `@stateset/embedded-wasm` at
-0.7.22, both far behind 2.7.0. PHP, Java, Kotlin, Swift, .NET, and Go have no
+0.7.22, both far behind 2.8.0. PHP, Java, Kotlin, Swift, .NET, and Go have no
 published package at all — build those from source, and see
 [`docs/src/api/`](docs/src/api/) for each binding's API and install snippet.
 
@@ -354,12 +356,33 @@ failure, and prove what happened?"
 
 ### Kernel-executed commerce
 
-**In 2.7.0, the Trust Kernel covers 525/525 MCP tools that can change state.**
-An agent can post a journal entry, approve a supplier bill, apply a customer payment,
-adjust stock, renew a subscription, or receive a purchase order under an explicit
-grant. The catalog covers 355 native writes, 167 host commands, and two tools that
-execute plans or replay governed steps. [Mutation catalog](kernel/mutation-boundary.json) ·
-[2.7.0 release notes](docs/releases/2.7.0.md)
+**In 2.8.0, the Trust Kernel covers 525/525 MCP tools that can change state**
+(361 native command types, 168 host commands, and 2 governed composite tools),
+backed by a **Unified Durable Outbox** (`Commerce::outbox()` with lease tokens,
+exponential backoff, dead-letter redrive, and Prometheus lag gauges), a
+**Persistent Multi-Agent Approval Queue** (SQLite, PostgreSQL, HTTP, Slack/Teams/HMAC
+escalation webhooks, and an interactive Admin `/governance` control panel), and
+**live Shippo, Avalara AvaTax, and TaxJar host-effect adapters**.
+[Mutation catalog](kernel/mutation-boundary.json) ·
+[2.8.0 release notes](docs/releases/2.8.0.md)
+
+What's new in **2.8.0**:
+
+- **Unified Durable Outbox & Control Plane:** backend-neutral `Commerce::outbox()`
+  across SQLite and PostgreSQL, admin dead-letter inspection & redrive APIs
+  (`/api/v1/kernel/outbox/*`), and live `stateset_kernel_outbox_*` Prometheus gauges.
+- **Persistent Multi-Agent Approvals & Escalations:** durable approval requests
+  with non-self-approval enforcement, minted `ApprovalEvidence`, Slack/Teams/HMAC
+  webhook escalations, and a preview-first Admin approval & outbox panel.
+- **Complete Exact-Decimal Parity:** lossless base-10 decimal string / `Decimal`
+  inputs across all Node, Python, and embedded agent toolkit surfaces — plus
+  unconstrained `NUMERIC` / `NUMERIC(28, 4)` PostgreSQL money columns and full
+  SQLite/PostgreSQL list-filter parity.
+- **Production Hardening:** multi-tenant single-flight cold starts & LRU stress
+  hardening in `stateset-http`, live Admin SSE audit streaming & exact-decimal
+  ledger reconciliation, Ed25519 + CNSA 2.0 `ML-DSA-87` WASM connector signing
+  with KRLs, `jiff` timestamp primitives, and bundled SQLite `3.54.1`
+  (`CVE-2026-119375`) + `curve25519-dalek` `5.1` (`RUSTSEC-2026-0620`).
 
 On a local `stateset-mcp` endpoint or StateSet Server’s `/mcp`, the profile selects
 which tools the agent can see. Strict mode checks each write against the
@@ -411,7 +434,7 @@ JSON-schema tools rather than stdio MCP, use the embedded toolkit:
 | `stateset_embedded.openai` / `.langchain` / `.crewai` / `.autogen` | Python equivalents                                                       |
 
 Install the Python framework extras in one step with
-`pip install "stateset-embedded[agents]==2.7.0"`.
+`pip install "stateset-embedded[agents]==2.8.0"`.
 
 The toolkit also exposes payment-aware helpers (`getPayableToolCatalog()`,
 `executePaidTool()`, `discoverRemotePaymentService()`) and contract/replay
@@ -494,7 +517,7 @@ npm --prefix bindings/node run check
 ```
 
 The authoritative remote gate is CI on `master`. CI also verifies the workspace
-MSRV on Rust 1.85 and runs the binding and admin surfaces on the same pinned
+MSRV on Rust 1.89 and runs the binding and admin surfaces on the same pinned
 Node 20.20.0.
 
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) ·
@@ -537,7 +560,7 @@ Security: [SECURITY.md](SECURITY.md)
   payments, security, policy, adapters, operations, and the API reference.
   Build it locally with `mdbook serve docs`.
 - **[Tool catalog](cli/docs/TOOLS.md)** — generated, authoritative list of the
-  MCP/CLI tool surface (994 domain tools across 89 domains, plus 15 agentic runtime tools).
+  MCP/CLI tool surface (1066 domain tools across 89 domains, plus 15 agentic runtime tools).
 - **[API reference per binding](docs/src/api/)** — Rust, Node, Python, Go,
   Java, Kotlin, Swift, .NET, Ruby, PHP, WASM.
 - **[Examples](examples/README.md)** — runnable end-to-end programs.

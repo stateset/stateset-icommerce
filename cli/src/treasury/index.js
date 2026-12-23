@@ -329,38 +329,41 @@ export async function buyTokens(options, context) {
   }
 
   const price = resolveTokenPriceUsd(toToken, { priceUsd });
-  if (!price) {
+  if (!price || !Number.isFinite(price) || price <= 0) {
     throw new Error(
-      `Missing USD price for ${toToken.symbol}. Provide --price or set price in registry.`,
+      `Missing or invalid USD price for ${toToken.symbol}. Provide a positive --price or set price in registry.`,
     );
   }
 
-  const amountIn = typeof amount === 'string' ? Number(amount) : amount;
+  const rawAmountStr = typeof amount === 'string' ? amount.trim() : String(amount);
+  const amountIn = Number(rawAmountStr);
   if (!Number.isFinite(amountIn) || amountIn <= 0) {
     throw new Error('Amount must be a positive number');
   }
 
-  const amountInSmallest = toSmallestUnit(amountIn, fromToken.decimals);
-  const balance = store.getBalance({
-    agentId,
-    chainId,
-    tokenSymbol: fromToken.symbol,
-    tokenDecimals: fromToken.decimals,
-  });
-
-  if (balance.balanceSmallest < amountInSmallest) {
-    throw new Error(
-      `Insufficient ${fromToken.symbol} balance. Available: ${formatSmallest(balance.balanceSmallest, fromToken.decimals)}`,
-    );
+  const rawSlippage = slippagePct === undefined || slippagePct === null ? 0 : Number(slippagePct);
+  if (!Number.isFinite(rawSlippage) || rawSlippage < 0 || rawSlippage >= 100) {
+    throw new Error('Slippage percentage must be a finite number in [0, 100)');
   }
+  const slippage = rawSlippage;
 
-  const slippage = Number.isFinite(slippagePct) ? slippagePct : 0;
-  const tokensOut = (amountIn / price) * (1 - slippage / 100);
-  if (!Number.isFinite(tokensOut) || tokensOut <= 0) {
+  const amountInSmallest = toSmallestUnit(rawAmountStr, fromToken.decimals);
+  // Exact BigInt swap math: tokensOutSmallest = floor(amountInSmallest * (100 - slippage) * 10^toDec / (price * 100 * 10^fromDec))
+  // Scale price and slippage at 1e8 precision using exact integer conversion.
+  const PRICE_SCALE = 8;
+  const priceScaled = toSmallestUnit(String(price), PRICE_SCALE);
+  const keepPctScaled = toSmallestUnit((100 - slippage).toFixed(6), 6);
+  const numerator =
+    amountInSmallest * keepPctScaled * 10n ** BigInt(toToken.decimals + PRICE_SCALE);
+  const denominator = priceScaled * 100n * 10n ** BigInt(fromToken.decimals + 6);
+  if (denominator <= 0n) {
+    throw new Error('Calculated token output is invalid');
+  }
+  const tokensOutSmallest = numerator / denominator;
+  if (tokensOutSmallest <= 0n) {
     throw new Error('Calculated token output is invalid');
   }
 
-  const tokensOutSmallest = toSmallestUnit(tokensOut, toToken.decimals);
   const swapId = randomUUID();
 
   const outEntry = {
@@ -411,8 +414,27 @@ export async function buyTokens(options, context) {
     },
   };
 
-  store.record(outEntry);
-  store.record(inEntry);
+  const runAtomicSwap = () => {
+    const balance = store.getBalance({
+      agentId,
+      chainId,
+      tokenSymbol: fromToken.symbol,
+      tokenDecimals: fromToken.decimals,
+    });
+    if (balance.balanceSmallest < amountInSmallest) {
+      throw new Error(
+        `Insufficient ${fromToken.symbol} balance. Available: ${formatSmallest(balance.balanceSmallest, fromToken.decimals)}`,
+      );
+    }
+    store.record(outEntry);
+    store.record(inEntry);
+  };
+
+  if (typeof store.transaction === 'function') {
+    store.transaction(runAtomicSwap);
+  } else {
+    runAtomicSwap();
+  }
 
   return {
     swapId,
@@ -532,7 +554,7 @@ export async function syncOnChainBalance(options, context) {
     tokenSymbol,
     configDir = '.stateset',
     source = 'sync',
-    apply = true,
+    apply = false,
   } = options;
 
   if (!isEvmChain(chainId) && !isSolanaChain(chainId)) {

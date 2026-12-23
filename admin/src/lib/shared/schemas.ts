@@ -159,7 +159,11 @@ export const safeIdSchema = z
   .string()
   .min(1, 'ID is required')
   .max(200, 'ID too long')
-  .regex(/^[a-zA-Z0-9_.-]+$/, 'ID contains invalid characters');
+  .regex(/^[a-zA-Z0-9_.-]+$/, 'ID contains invalid characters')
+  .refine(
+    (val) => val !== '.' && val !== '..' && !val.includes('..'),
+    'ID cannot contain path traversal segments',
+  );
 
 // ============================================================================
 // Validation Helpers

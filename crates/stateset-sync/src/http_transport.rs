@@ -114,13 +114,17 @@ impl SequencerHttpTransport {
         store_id: impl Into<String>,
     ) -> Result<Self, SyncError> {
         let _ = cnsa2_tls_provider().install_default();
-        Self::with_client(
-            Client::new(),
-            base_url,
-            agent_id.into(),
-            tenant_id.into(),
-            store_id.into(),
-        )
+        let client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| {
+                SyncError::InvalidConfig(format!(
+                    "failed to construct HTTP transport client: {error}"
+                ))
+            })?;
+        Self::with_client(client, base_url, agent_id.into(), tenant_id.into(), store_id.into())
     }
 
     /// Create a transport using the identifiers in [`SyncConfig`].

@@ -155,6 +155,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
@@ -200,6 +201,13 @@ describe('governance server actions', () => {
   describe('with an authenticated admin session', () => {
     beforeEach(() => {
       cookieStore.set(ADMIN_SESSION_COOKIE, { value: 'valid-admin-cookie' });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({ authenticated: true, user: { id: 'admin-1', role: 'admin' } }),
+        }),
+      );
     });
 
     it('loads overview, exports bundle, verifies offline, and bounds commitment limits', async () => {

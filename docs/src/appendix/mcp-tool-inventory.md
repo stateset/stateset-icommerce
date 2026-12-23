@@ -13,20 +13,20 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1099 |
+| Total tools | 1106 |
 | MCP servers | 3 |
 | Policy domains | 91 |
-| Read tools | 565 |
-| Write tools | 411 |
+| Read tools | 569 |
+| Write tools | 412 |
 | Delete tools | 20 |
-| Admin tools | 103 |
+| Admin tools | 105 |
 | Unknown permission | 0 |
 
 ## MCP Server Counts
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1081 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1088 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -47,7 +47,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | agent_runtime | 29 |
 | agentic | 15 |
 | analytics | 14 |
-| audit | 9 |
+| audit | 16 |
 | backorders | 20 |
 | carts | 30 |
 | catalog | 6 |
@@ -130,10 +130,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Permission | Tools |
 | --- | --- |
-| admin | 103 |
+| admin | 105 |
 | delete | 20 |
-| read | 565 |
-| write | 411 |
+| read | 569 |
+| write | 412 |
 
 ## Tool Registry
 
@@ -847,6 +847,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `initialize_chart_of_accounts` | `stateset-commerce` | `general_ledger` | `admin` |
 | `inspect_batch` | `stateset-commerce` | `proofs` | `read` |
 | `install_wasm_connector` | `stateset-commerce` | `connectors` | `write` |
+| `kernel_create_approval` | `stateset-commerce` | `audit` | `write` |
+| `kernel_decide_approval` | `stateset-commerce` | `audit` | `admin` |
+| `kernel_get_approval` | `stateset-commerce` | `audit` | `read` |
+| `kernel_list_approvals` | `stateset-commerce` | `audit` | `read` |
 | `link_payment_obligation_bill` | `stateset-commerce` | `payment-obligations` | `admin` |
 | `list_active_lots` | `stateset-commerce` | `lots` | `read` |
 | `list_active_quality_holds` | `stateset-commerce` | `quality` | `read` |
@@ -1012,6 +1016,9 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `match_agent_to_products` | `stateset-commerce` | `catalog` | `read` |
 | `match_product_to_agents` | `stateset-commerce` | `catalog` | `read` |
 | `open_gl_period` | `stateset-commerce` | `general_ledger` | `admin` |
+| `outbox_delivery_health` | `stateset-commerce` | `audit` | `read` |
+| `outbox_list_dead_letters` | `stateset-commerce` | `audit` | `read` |
+| `outbox_redrive_dead_letter` | `stateset-commerce` | `audit` | `admin` |
 | `pair_print_station` | `stateset-commerce` | `print-stations` | `write` |
 | `pause_subscription` | `stateset-commerce` | `subscriptions` | `write` |
 | `pick_up_next_print_job` | `stateset-commerce` | `print-stations` | `write` |

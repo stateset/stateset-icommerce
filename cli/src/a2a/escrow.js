@@ -506,6 +506,90 @@ export function createEscrowService(store) {
   }
 
   /**
+   * Settle a disputed escrow according to a dispute resolution decision.
+   *
+   * Regular releaseEscrow() and refundEscrow() intentionally reject disputed
+   * escrows so neither party can bypass arbitration. This method is the
+   * dedicated arbitration settlement transition for `disputed` escrows.
+   *
+   * @param {string} escrowId - Disputed escrow ID
+   * @param {Object} params - Resolution parameters
+   * @param {'full_refund'|'partial_refund'|'split'|'release_to_seller'} params.resolutionType
+   * @param {string|number|null} [params.buyerAmount]
+   * @param {string|number|null} [params.sellerAmount]
+   * @param {string|null} [params.note]
+   * @param {string|null} [params.resolvedBy]
+   * @returns {Promise<Object>} Settled escrow result
+   */
+  async function resolveDisputedEscrow(
+    escrowId,
+    {
+      resolutionType,
+      buyerAmount = null,
+      sellerAmount = null,
+      note = null,
+      resolvedBy = null,
+    } = {},
+  ) {
+    const escrow = await store.getEscrow(escrowId);
+    if (!escrow) {
+      throw new Error('Escrow not found');
+    }
+    if (escrow.status !== 'disputed') {
+      throw new Error(`Cannot settle dispute for escrow in status: ${escrow.status}`);
+    }
+
+    const allowedResolutions = ['full_refund', 'partial_refund', 'split', 'release_to_seller'];
+    if (!allowedResolutions.includes(resolutionType)) {
+      throw new Error(
+        `Unsupported dispute resolution type for escrow settlement: ${resolutionType}`,
+      );
+    }
+
+    const targetStatus = resolutionType === 'release_to_seller' ? 'released' : 'refunded';
+    const now = new Date().toISOString();
+    let existingMetadata = {};
+    if (escrow.metadata) {
+      try {
+        existingMetadata =
+          typeof escrow.metadata === 'string' ? JSON.parse(escrow.metadata) : escrow.metadata;
+      } catch {
+        existingMetadata = {};
+      }
+    }
+    const updatedMetadata = {
+      ...existingMetadata,
+      disputeResolution: {
+        resolutionType,
+        buyerAmount: buyerAmount !== null && buyerAmount !== undefined ? String(buyerAmount) : null,
+        sellerAmount:
+          sellerAmount !== null && sellerAmount !== undefined ? String(sellerAmount) : null,
+        note,
+        resolvedBy,
+        resolvedAt: now,
+      },
+    };
+
+    const updates = {
+      status: targetStatus,
+      metadata: JSON.stringify(updatedMetadata),
+      updated_at: now,
+    };
+    if (targetStatus === 'released') {
+      updates.released_at = now;
+    }
+
+    await store.updateEscrow(escrowId, updates);
+    const updated = await store.getEscrow(escrowId);
+
+    return {
+      success: true,
+      resolutionType,
+      escrow: formatEscrow(updated),
+    };
+  }
+
+  /**
    * Check whether all release conditions are met for an escrow
    *
    * Evaluates each condition:
@@ -782,6 +866,7 @@ export function createEscrowService(store) {
     releaseEscrow,
     refundEscrow,
     disputeEscrow,
+    resolveDisputedEscrow,
 
     // Condition management
     checkConditions,

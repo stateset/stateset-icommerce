@@ -298,7 +298,7 @@ describe('server VES multi-store & offline POS sync', () => {
         kernel: null,
         toolProfile: 'core',
         mcpNodeHandler: () => {},
-        meta: { serverName: 'Doctor Test', version: '2.7.0', startedAt: new Date().toISOString() },
+        meta: { serverName: 'Doctor Test', version: '2.8.0', startedAt: new Date().toISOString() },
         store: {
           checkIntegrity: () => ({ ok: true, detail: 'ok' }),
           listPrincipals: () => [{ id: 'p-1' }],

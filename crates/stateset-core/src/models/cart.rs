@@ -16,7 +16,7 @@ use crate::errors::Result;
 use crate::validation::{Validate, ValidationBuilder};
 
 /// Cart/Checkout Session aggregate
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cart {
     pub id: CartId,
     pub cart_number: String,
@@ -79,6 +79,28 @@ pub struct Cart {
     pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for Cart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cart")
+            .field("id", &self.id)
+            .field("cart_number", &self.cart_number)
+            .field("customer_id", &self.customer_id)
+            .field("status", &self.status)
+            .field("currency", &self.currency)
+            .field("items", &self.items)
+            .field("subtotal", &self.subtotal)
+            .field("tax_amount", &self.tax_amount)
+            .field("shipping_amount", &self.shipping_amount)
+            .field("discount_amount", &self.discount_amount)
+            .field("grand_total", &self.grand_total)
+            .field("payment_method", &self.payment_method)
+            .field("payment_token", &self.payment_token.as_ref().map(|_| "[REDACTED]"))
+            .field("payment_status", &self.payment_status)
+            .field("order_id", &self.order_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Cart line item
@@ -459,11 +481,21 @@ pub struct SetCartShipping {
 }
 
 /// Input for setting payment on cart
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SetCartPayment {
     pub payment_method: String,
     pub payment_token: Option<String>,
     pub billing_address: Option<CartAddress>,
+}
+
+impl std::fmt::Debug for SetCartPayment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetCartPayment")
+            .field("payment_method", &self.payment_method)
+            .field("payment_token", &self.payment_token.as_ref().map(|_| "[REDACTED]"))
+            .field("billing_address", &self.billing_address)
+            .finish()
+    }
 }
 
 /// Input for applying discount/coupon
@@ -585,26 +617,26 @@ impl Cart {
 
     /// Validate a quote's snapshot commitment without mutating commerce state.
     pub fn verify_checkout_fingerprint(&self, expected: Option<&str>) -> Result<()> {
-        if let Some(expected) = expected {
-            if expected != self.checkout_fingerprint()? {
-                return Err(crate::CommerceError::Conflict(
-                    "quoted cart fingerprint does not match current cart".into(),
-                ));
-            }
+        if let Some(expected) = expected
+            && expected != self.checkout_fingerprint()?
+        {
+            return Err(crate::CommerceError::Conflict(
+                "quoted cart fingerprint does not match current cart".into(),
+            ));
         }
         Ok(())
     }
 
     /// Check if cart has items
     #[must_use]
-    pub fn has_items(&self) -> bool {
+    pub const fn has_items(&self) -> bool {
         !self.items.is_empty()
     }
 
-    /// Get total item count
+    /// Get total item count (saturating on overflow)
     #[must_use]
     pub fn item_count(&self) -> i32 {
-        self.items.iter().map(|i| i.quantity).sum()
+        self.items.iter().fold(0i32, |acc, i| acc.saturating_add(i.quantity))
     }
 
     /// Check if cart requires shipping
@@ -735,15 +767,20 @@ impl Cart {
         crate::validation::validate_money_scale(self.currency, amount)
     }
 
-    /// Recalculate totals from items
+    /// Recalculate totals from items, rounded to the cart currency's minor unit
+    /// and floored at zero so discounts cannot produce a negative grand total.
     pub fn recalculate_totals(&mut self) {
+        let dp = u32::from(self.currency.decimal_places());
         self.subtotal = self
             .items
             .iter()
             .map(|i| (i.unit_price * Decimal::from(i.quantity)) - i.discount_amount)
-            .sum();
-        self.grand_total =
-            self.subtotal + self.tax_amount + self.shipping_amount - self.discount_amount;
+            .sum::<Decimal>()
+            .round_dp(dp);
+        self.grand_total = (self.subtotal + self.tax_amount + self.shipping_amount
+            - self.discount_amount)
+            .round_dp(dp)
+            .max(Decimal::ZERO);
     }
 }
 

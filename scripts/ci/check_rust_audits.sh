@@ -14,10 +14,22 @@ if [[ ! -s "$audit_tmp/locks" ]]; then
   exit 1
 fi
 
-# These optional dependencies have no applicable compiled usage. Every
-# manifest's complete normal/build graph is checked below before accepting
-# the exceptions; standalone bindings must satisfy the same rule.
-# rsa: RUSTSEC-2023-0071; rkyv 0.7: RUSTSEC-2026-0235.
+# Advisory exceptions. Each one names a single advisory ID, so any other
+# advisory for the same crate still fails the audit.
+#
+# Not compiled: Cargo writes this optional dependency into the lockfile, but
+# no feature or target builds it. Every manifest's complete normal/build graph
+# is checked below before the exception is accepted; standalone bindings must
+# satisfy the same rule.
+#   rkyv 0.7: RUSTSEC-2026-0235 (optional in rust_decimal).
+#
+# Unmaintained, with no patched release: the crate is compiled. The advisory
+# reports no vulnerability and no release clears it, so the only remedy is to
+# replace the crate.
+#   chrono: RUSTSEC-2026-0543. Its maintainer stopped work on it and points to
+#   jiff. `DateTime<Utc>` is in the public API of every model, both database
+#   drivers and every binding, so the replacement is a breaking change.
+#   deny.toml carries the same exception.
 status=0
 fetch_args=()
 while IFS= read -r -d '' lockfile; do
@@ -29,7 +41,7 @@ while IFS= read -r -d '' lockfile; do
   fi
   echo "Auditing $lockfile"
   if ! cargo audit --file "$lockfile" --deny warnings \
-      --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0235 "${fetch_args[@]}"; then
+      --ignore RUSTSEC-2026-0235 --ignore RUSTSEC-2026-0543 "${fetch_args[@]}"; then
     status=1
   fi
   # All lockfiles in this run use the same fetched advisory database. A
@@ -39,7 +51,7 @@ while IFS= read -r -d '' lockfile; do
       --target all --edges normal,build --prefix none --format '{p}' > "$audit_tmp/graph"; then
     echo "::error file=$manifest::Unable to verify advisory exceptions in the build graph." >&2
     status=1
-  elif grep -E '^(rsa|rkyv) ' "$audit_tmp/graph"; then
+  elif grep -E '^rkyv ' "$audit_tmp/graph"; then
     echo "::error file=$manifest::An advisory-ignored package is compiled; remove its exception and remediate it." >&2
     status=1
   fi

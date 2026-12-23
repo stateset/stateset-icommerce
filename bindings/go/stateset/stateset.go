@@ -109,6 +109,8 @@ type Commerce struct {
 	workOrders               *WorkOrdersAPI
 	currency                 *CurrencyAPI
 	kernelAudit              *KernelAuditAPI
+	approvals                *ApprovalsAPI
+	outbox                   *OutboxAPI
 	giftCards                *GiftCardsAPI
 	storeCredits             *StoreCreditsAPI
 	promotions               *PromotionsAPI
@@ -192,6 +194,8 @@ func New(dbPath string) (*Commerce, error) {
 	c.workOrders = &WorkOrdersAPI{commerce: c}
 	c.currency = &CurrencyAPI{commerce: c}
 	c.kernelAudit = &KernelAuditAPI{commerce: c}
+	c.approvals = &ApprovalsAPI{commerce: c}
+	c.outbox = &OutboxAPI{commerce: c}
 	c.giftCards = &GiftCardsAPI{commerce: c}
 	c.storeCredits = &StoreCreditsAPI{commerce: c}
 	c.promotions = &PromotionsAPI{commerce: c}
@@ -339,6 +343,16 @@ func (c *Commerce) Currency() *CurrencyAPI {
 // KernelAudit returns the read-only KernelAudit API
 func (c *Commerce) KernelAudit() *KernelAuditAPI {
 	return c.kernelAudit
+}
+
+// Approvals returns the persistent multi-agent Approvals operator API
+func (c *Commerce) Approvals() *ApprovalsAPI {
+	return c.approvals
+}
+
+// Outbox returns the durable transactional Outbox operator API
+func (c *Commerce) Outbox() *OutboxAPI {
+	return c.outbox
 }
 
 // GiftCards returns the Gift Cards API

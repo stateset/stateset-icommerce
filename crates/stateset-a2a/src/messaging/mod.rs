@@ -120,23 +120,52 @@ pub struct Conversation {
 /// Maximum backoff interval (in seconds) for retry scheduling.
 const MAX_BACKOFF_SECS: i64 = 16;
 
+/// Default upper bound on queued messages to prevent unbounded memory growth.
+const DEFAULT_MAX_QUEUE_SIZE: usize = 10_000;
+
 /// In-memory outbound message queue with retry scheduling.
 #[derive(Debug)]
 pub struct MessageQueue {
     /// Internal FIFO storage.
     queue: VecDeque<A2AMessage>,
+    /// Maximum number of retained messages.
+    max_size: usize,
 }
 
 impl MessageQueue {
-    /// Create an empty queue.
+    /// Create an empty queue with the default capacity limit.
     #[must_use]
     pub const fn new() -> Self {
-        Self { queue: VecDeque::new() }
+        Self { queue: VecDeque::new(), max_size: DEFAULT_MAX_QUEUE_SIZE }
+    }
+
+    /// Create an empty queue with an explicit capacity limit (minimum 1).
+    #[must_use]
+    pub const fn with_max_size(max_size: usize) -> Self {
+        let cap = if max_size == 0 { 1 } else { max_size };
+        Self { queue: VecDeque::new(), max_size: cap }
+    }
+
+    /// Remove acknowledged and expired messages from the queue, returning how many were pruned.
+    pub fn prune_terminal(&mut self) -> usize {
+        let before = self.queue.len();
+        self.queue
+            .retain(|m| !matches!(m.status, MessageStatus::Acknowledged | MessageStatus::Expired));
+        before - self.queue.len()
     }
 
     /// Add a message to the queue and return its id.
+    ///
+    /// When the queue reaches capacity, terminal (`Acknowledged` / `Expired`)
+    /// messages are pruned first; if still at capacity, the oldest entry is evicted.
     pub fn enqueue(&mut self, message: A2AMessage) -> Uuid {
         let id = message.id;
+        if self.queue.len() >= self.max_size {
+            self.prune_terminal();
+        }
+        while self.queue.len() >= self.max_size {
+            self.queue.pop_front();
+        }
         self.queue.push_back(message);
         id
     }
@@ -152,6 +181,10 @@ impl MessageQueue {
             .iter_mut()
             .find(|m| m.id == message_id)
             .ok_or(A2AError::NotFound { entity: "message" })?;
+
+        if msg.status == MessageStatus::Expired {
+            return Err(A2AError::validation("cannot acknowledge an expired message"));
+        }
 
         msg.status = MessageStatus::Acknowledged;
         msg.acknowledged_at = Some(Utc::now());
@@ -174,7 +207,13 @@ impl MessageQueue {
             .find(|m| m.id == message_id)
             .ok_or(A2AError::NotFound { entity: "message" })?;
 
-        msg.attempts += 1;
+        if matches!(msg.status, MessageStatus::Acknowledged | MessageStatus::Expired) {
+            return Err(A2AError::validation(
+                "cannot mark an acknowledged or expired message as failed",
+            ));
+        }
+
+        msg.attempts = msg.attempts.saturating_add(1);
         msg.error = Some(error);
 
         if msg.attempts >= msg.max_attempts {
@@ -328,5 +367,18 @@ mod tests {
         // Cap check: attempt 6 should NOT exceed 16 s.
         assert!(delta(t6) <= 18_000, "attempt 6 should be capped at ~16 s");
         assert!(delta(t6) >= 15_800, "attempt 6 should still be ~16 s");
+    }
+
+    #[test]
+    fn queue_prunes_terminal_and_enforces_capacity() {
+        let mut q = MessageQueue::with_max_size(2);
+        let id1 = q.enqueue(make_message());
+        let id2 = q.enqueue(make_message());
+        q.acknowledge(id1).unwrap();
+        let id3 = q.enqueue(make_message());
+        assert_eq!(q.queue.len(), 2);
+        assert!(q.queue.iter().any(|m| m.id == id2));
+        assert!(q.queue.iter().any(|m| m.id == id3));
+        assert!(!q.queue.iter().any(|m| m.id == id1));
     }
 }

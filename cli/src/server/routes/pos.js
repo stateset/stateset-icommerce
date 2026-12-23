@@ -34,6 +34,14 @@ import {
 } from '../pos-shifts.js';
 import { renderBarcodeLabelSheetHtml, renderPosRefundReceiptHtml } from '../barcode-labels.js';
 
+function safeDecodeParam(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export async function handlePosRoutes(req, res, pathname, method, ctx) {
   const {
     store,
@@ -188,7 +196,12 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
     const auth = requireAuth(req, res, 'operator');
     if (!auth) return true;
     if (!checkCommerceWriteGuards(res)) return true;
-    const shiftId = decodeURIComponent(posShiftCashEventMatch[1]).trim();
+    const decodedShiftId = safeDecodeParam(posShiftCashEventMatch[1]);
+    if (decodedShiftId === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in shift ID.' });
+      return true;
+    }
+    const shiftId = decodedShiftId.trim();
     const body = await readJsonBody(req);
     const evType = String(body.type || '')
       .trim()
@@ -227,7 +240,12 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
     const auth = requireAuth(req, res, 'operator');
     if (!auth) return true;
     if (!checkCommerceWriteGuards(res)) return true;
-    const shiftId = decodeURIComponent(posShiftCloseMatch[1]).trim();
+    const decodedShiftId = safeDecodeParam(posShiftCloseMatch[1]);
+    if (decodedShiftId === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in shift ID.' });
+      return true;
+    }
+    const shiftId = decodedShiftId.trim();
     const body = await readJsonBody(req);
     try {
       const closed = store.closePosShift(shiftId, {
@@ -264,7 +282,12 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
   if (method === 'GET' && posShiftZReportMatch) {
     const auth = requireAuth(req, res, 'viewer');
     if (!auth) return true;
-    const shiftId = decodeURIComponent(posShiftZReportMatch[1]).trim();
+    const decodedShiftId = safeDecodeParam(posShiftZReportMatch[1]);
+    if (decodedShiftId === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in shift ID.' });
+      return true;
+    }
+    const shiftId = decodedShiftId.trim();
     const report = store.getPosShiftZReport(shiftId);
     if (!report) {
       sendJson(res, 404, { error: `POS shift not found: ${shiftId}` });
@@ -358,7 +381,12 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
   if (method === 'GET' && posRefundReceiptMatch) {
     const auth = requireAuth(req, res, 'viewer');
     if (!auth) return true;
-    const refundId = decodeURIComponent(posRefundReceiptMatch[1]).trim();
+    const decodedRefundId = safeDecodeParam(posRefundReceiptMatch[1]);
+    if (decodedRefundId === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in refund ID.' });
+      return true;
+    }
+    const refundId = decodedRefundId.trim();
     const refund = store.getPosRefund(refundId);
     if (!refund) {
       sendJson(res, 404, { error: `POS refund not found: ${refundId}` });
@@ -396,7 +424,12 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       sendJson(res, 503, { error: 'Commerce store unavailable.' });
       return true;
     }
-    const ref = decodeURIComponent(posOrderRefundMatch[1]).trim();
+    const decodedRef = safeDecodeParam(posOrderRefundMatch[1]);
+    if (decodedRef === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in order reference.' });
+      return true;
+    }
+    const ref = decodedRef.trim();
     const body = await readJsonBody(req);
     let order = await commerce.orders.get(ref).catch(() => null);
     if (!order && typeof commerce.orders.getByNumber === 'function') {
@@ -466,18 +499,75 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       }
 
       const restock = body.restock !== false;
-      const refundItems =
-        Array.isArray(body.items) && body.items.length > 0
-          ? body.items.map((it) => ({
-              sku: String(it.sku || '').trim(),
-              name: String(it.name || it.sku || '').trim(),
-              quantity: Math.max(1, Number.parseInt(String(it.quantity || 1), 10) || 1),
-            }))
-          : (Array.isArray(order.items) ? order.items : []).map((it) => ({
-              sku: String(it.sku || '').trim(),
-              name: String(it.name || it.sku || '').trim(),
-              quantity: Math.max(1, Number.parseInt(String(it.quantity || 1), 10) || 1),
-            }));
+      const orderItemsList = Array.isArray(order.items) ? order.items : [];
+      const orderQtyBySku = new Map();
+      const orderNameBySku = new Map();
+      for (const it of orderItemsList) {
+        const sku = String(it?.sku || '').trim();
+        const qty = Number.parseInt(String(it?.quantity || 0), 10) || 0;
+        if (!sku || qty <= 0) continue;
+        orderQtyBySku.set(sku, (orderQtyBySku.get(sku) || 0) + qty);
+        if (!orderNameBySku.has(sku)) {
+          orderNameBySku.set(sku, String(it?.name || sku).trim());
+        }
+      }
+      const alreadyRestockedBySku =
+        typeof store.sumRestockedPosRefundQtyBySku === 'function'
+          ? store.sumRestockedPosRefundQtyBySku(order.id)
+          : new Map();
+
+      let refundItems = [];
+      if (Array.isArray(body.items) && body.items.length > 0) {
+        const requestedBySku = new Map();
+        for (const it of body.items) {
+          const sku = String(it?.sku || '').trim();
+          const qty = Number.parseInt(String(it?.quantity ?? 0), 10);
+          if (!sku || !Number.isInteger(qty) || qty <= 0) {
+            sendJson(res, 400, {
+              error: 'Each refund item must include a valid sku and positive integer quantity.',
+            });
+            return true;
+          }
+          if (orderQtyBySku.size > 0 && !orderQtyBySku.has(sku)) {
+            sendJson(res, 400, {
+              error: `Item SKU "${sku}" does not belong to order ${orderRef}.`,
+            });
+            return true;
+          }
+          const cumulative = (requestedBySku.get(sku) || 0) + qty;
+          const orderedQty = orderQtyBySku.get(sku);
+          if (orderedQty !== undefined) {
+            const maxAllowed = restock
+              ? Math.max(0, orderedQty - (alreadyRestockedBySku.get(sku) || 0))
+              : orderedQty;
+            if (cumulative > maxAllowed) {
+              sendJson(res, 400, {
+                error: `Refund quantity ${cumulative} for SKU "${sku}" exceeds remaining refundable/restockable quantity (${maxAllowed}).`,
+              });
+              return true;
+            }
+          }
+          requestedBySku.set(sku, cumulative);
+        }
+        refundItems = Array.from(requestedBySku.entries()).map(([sku, quantity]) => ({
+          sku,
+          name: orderNameBySku.get(sku) || sku,
+          quantity,
+        }));
+      } else {
+        for (const [sku, orderedQty] of orderQtyBySku.entries()) {
+          const remainingQty = restock
+            ? Math.max(0, orderedQty - (alreadyRestockedBySku.get(sku) || 0))
+            : orderedQty;
+          if (remainingQty > 0) {
+            refundItems.push({
+              sku,
+              name: orderNameBySku.get(sku) || sku,
+              quantity: remainingQty,
+            });
+          }
+        }
+      }
 
       const restockedItems = [];
       if (restock && typeof commerce.inventory?.adjust === 'function') {
@@ -489,6 +579,35 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
           } catch {
             // Non-blocking if SKU has no tracked inventory record.
           }
+        }
+      }
+
+      // Sync refund into the core commerce payments ledger when a completed payment exists.
+      let ledgerRefund = null;
+      if (
+        commerce.payments &&
+        typeof commerce.payments.list === 'function' &&
+        typeof commerce.payments.createRefundExact === 'function'
+      ) {
+        try {
+          const orderPayments = await safeCommerceList(() =>
+            commerce.payments.list({ orderId: order.id }),
+          );
+          const paid = orderPayments.find((p) => {
+            const st = String(p?.status || '').toLowerCase();
+            return st === 'completed' || st === 'captured' || st === 'paid';
+          });
+          if (paid?.id) {
+            ledgerRefund = await commerce.payments.createRefundExact({
+              paymentId: paid.id,
+              amount: refundAmountStr,
+              reason: body.reason
+                ? String(body.reason).trim().slice(0, 200)
+                : `POS refund ${orderRef}`,
+            });
+          }
+        } catch {
+          // Best-effort payment ledger reconciliation.
         }
       }
 
@@ -542,6 +661,7 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
         refund_method: refundMethod,
         amount: refundAmountStr,
         currency,
+        items: restockedItems,
         restocked_count: restockedItems.length,
         refund_digest: refund.refundDigest,
         cashier: auth.principal.name,
@@ -550,6 +670,7 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       sendJson(res, 201, {
         success: true,
         refund,
+        ledgerRefund,
         restockedItems,
         shiftId: attachedShiftId,
         zReport: shiftZReport,
@@ -581,7 +702,12 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
     const auth = requireAuth(req, res, 'operator');
     if (!auth) return true;
     if (!checkCommerceWriteGuards(res)) return true;
-    const ref = decodeURIComponent(posPickupCompleteMatch[1]).trim();
+    const decodedRef = safeDecodeParam(posPickupCompleteMatch[1]);
+    if (decodedRef === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in order reference.' });
+      return true;
+    }
+    const ref = decodedRef.trim();
     const body = await readJsonBody(req);
     const pickupCode = body.pickupCode ?? body.code ?? '';
     try {
@@ -666,7 +792,12 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       sendJson(res, 503, { error: 'Commerce store unavailable.' });
       return true;
     }
-    const ref = decodeURIComponent(posReceiptMatch[1]).trim();
+    const decodedRef = safeDecodeParam(posReceiptMatch[1]);
+    if (decodedRef === null) {
+      sendJson(res, 400, { error: 'Malformed URL encoding in order reference.' });
+      return true;
+    }
+    const ref = decodedRef.trim();
     const reqUrl = new URL(req.url || '/', 'http://localhost');
     let order = await commerce.orders.get(ref).catch(() => null);
     if (!order && typeof commerce.orders.getByNumber === 'function') {
@@ -851,30 +982,48 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
     }
     const body = await readJsonBody(req);
 
-    // Offline POS queue replay safety via Idempotency-Key
+    // Offline POS queue replay safety via atomic Idempotency-Key claim
     const rawIdemKey = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim();
     const posIdemKey = rawIdemKey ? `pos:${rawIdemKey.slice(0, 120)}` : null;
     const reqHash = posIdemKey
       ? crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex')
       : null;
+    let posIdemClaimed = false;
+    let posIdemSaved = false;
     if (posIdemKey) {
-      const cached = store.getStorefrontIdempotency(posIdemKey);
-      if (cached) {
-        if (cached.requestHash !== reqHash) {
+      const claim = store.claimStorefrontIdempotency(posIdemKey, reqHash);
+      if (!claim.claimed && claim.existing) {
+        if (claim.existing.requestHash !== reqHash) {
           sendJson(res, 409, {
             error: 'Idempotency-Key was already used with a different POS payload.',
           });
           return true;
         }
-        sendJson(res, cached.statusCode, cached.payload, { 'X-Idempotent-Replay': 'true' });
+        if (claim.existing.inFlight) {
+          sendJson(res, 409, {
+            error: 'A POS checkout with this Idempotency-Key is already in progress.',
+          });
+          return true;
+        }
+        sendJson(res, claim.existing.statusCode, claim.existing.payload, {
+          'X-Idempotent-Replay': 'true',
+        });
         return true;
       }
+      posIdemClaimed = claim.claimed;
     }
+    const releasePosClaimIfUnsaved = () => {
+      if (posIdemClaimed && !posIdemSaved && posIdemKey) {
+        store.releaseStorefrontIdempotency(posIdemKey, reqHash);
+        posIdemClaimed = false;
+      }
+    };
 
     const paymentMethodRaw = String(body.paymentMethod || 'cash')
       .trim()
       .toLowerCase();
     if (!POS_PAYMENT_METHODS.includes(paymentMethodRaw)) {
+      releasePosClaimIfUnsaved();
       sendJson(res, 400, {
         error: `paymentMethod must be one of: ${POS_PAYMENT_METHODS.join(', ')}.`,
       });
@@ -893,6 +1042,7 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
         inPerson: true,
       });
       if (resolved.outOfStock.length > 0) {
+        releasePosClaimIfUnsaved();
         sendJson(res, 409, {
           error: 'Insufficient inventory for one or more scanned items.',
           outOfStock: resolved.outOfStock,
@@ -910,6 +1060,7 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
           resolved.quote.currency,
         );
         if (!splitTender.sufficient) {
+          releasePosClaimIfUnsaved();
           sendJson(res, 400, {
             error: `Insufficient split tender (short by ${splitTender.shortfall} ${splitTender.currency}).`,
             splitTender,
@@ -923,6 +1074,7 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
             : resolved.quote.amountDue;
         cash = calculateCashChange(resolved.quote.amountDue, tenderedStr, resolved.quote.currency);
         if (!cash.sufficient) {
+          releasePosClaimIfUnsaved();
           sendJson(res, 400, {
             error: `Insufficient cash tendered (short by ${cash.shortfall} ${cash.currency}).`,
             cash,
@@ -980,13 +1132,33 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
               customerId: customer.id,
               items: orderItems,
               currency: resolved.quote.currency,
+              stockPolicy: 'reject_if_insufficient',
             })
           : await commerce.orders.create({
               customerId: customer.id,
               items: orderItems.map((it) => ({ ...it, unitPrice: Number(it.unitPrice) })),
               currency: resolved.quote.currency,
+              stockPolicy: 'reject_if_insufficient',
             });
       const orderRef = order.orderNumber || order.id;
+
+      if (
+        resolved.promotion?.id &&
+        parseDecimalToScaled(resolved.quote.discountAmount || '0', 'discount') > 0n &&
+        typeof commerce.promotions?.recordUsage === 'function'
+      ) {
+        await commerce.promotions
+          .recordUsage(
+            resolved.promotion.id,
+            resolved.coupon?.id || null,
+            customer.id,
+            order.id,
+            null,
+            resolved.quote.discountAmount,
+            resolved.quote.currency,
+          )
+          .catch(() => undefined);
+      }
 
       let giftCardRedemption = null;
       if (
@@ -1156,6 +1328,7 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
         register_id: registerId,
         shift_id: attachedShiftId,
         payment_method: paymentMethodRaw,
+        items: resolved.quote.items.map((it) => ({ sku: it.sku, quantity: it.quantity })),
         total: resolved.quote.total,
         currency: resolved.quote.currency,
         change_due: cash?.changeDue || splitTender?.changeDue || '0.00',
@@ -1166,6 +1339,7 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
         order_id: order.id,
         order_number: orderRef,
         source: 'pos',
+        items: resolved.quote.items.map((it) => ({ sku: it.sku, quantity: it.quantity })),
         total: resolved.quote.total,
         currency: resolved.quote.currency,
         actor: auth.principal.name,
@@ -1199,11 +1373,17 @@ export async function handlePosRoutes(req, res, pathname, method, ctx) {
       };
       if (posIdemKey) {
         store.saveStorefrontIdempotency(posIdemKey, reqHash, 201, responsePayload);
+        posIdemSaved = true;
       }
       sendJson(res, 201, responsePayload);
     } catch (err) {
-      sendJson(res, err.statusCode || 400, {
-        error: err instanceof Error ? err.message : String(err),
+      releasePosClaimIfUnsaved();
+      const message = err instanceof Error ? err.message : String(err);
+      const status =
+        err?.statusCode ||
+        (/insufficient.*(stock|inventory)|out of stock/i.test(message) ? 409 : 400);
+      sendJson(res, status, {
+        error: message,
       });
     }
     return true;

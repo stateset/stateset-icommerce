@@ -42,16 +42,17 @@ pub(super) fn post(tx: &rusqlite::Connection, movement: &StockMove<'_>, now: &st
             receipt = Some((decimal(&amount)?, currency));
         }
     }
-    if receipt.is_none() && movement.to.is_some() {
-        if let Some(lot) = movement.lot_id {
-            let cost = tx.query_row(
-                "SELECT CAST(cost_per_unit AS TEXT) FROM lots WHERE id = ?1",
-                rusqlite::params![(lot).to_string()],
-                |r| r.get::<_, Option<String>>(0),
-            )?;
-            if let Some(cost) = cost {
-                receipt = Some((decimal(&cost)?, None));
-            }
+    if receipt.is_none()
+        && movement.to.is_some()
+        && let Some(lot) = movement.lot_id
+    {
+        let cost = tx.query_row(
+            "SELECT CAST(cost_per_unit AS TEXT) FROM lots WHERE id = ?1",
+            rusqlite::params![(lot).to_string()],
+            |r| r.get::<_, Option<String>>(0),
+        )?;
+        if let Some(cost) = cost {
+            receipt = Some((decimal(&cost)?, None));
         }
     }
     if item.is_none() && receipt.is_none() && movement.reference_type != Some("work_order_output") {
@@ -588,25 +589,24 @@ pub(super) fn revalue(
         "UPDATE item_costs SET average_cost = ?1 WHERE sku = ?2",
         rusqlite::params![(new_cost).to_string(), sku],
     )?;
-    if let Some(config) = Ledger::get_auto_posting_config_with_conn(tx)? {
-        if let Some(lines) = crate::ledger_posting::inventory_lines(&config, "revaluation", delta)
+    if let Some(config) = Ledger::get_auto_posting_config_with_conn(tx)?
+        && let Some(lines) = crate::ledger_posting::inventory_lines(&config, "revaluation", delta)
             .map_err(super::bins::smuggle)?
-        {
-            Ledger::create_posted_entry_with_conn(
-                tx,
-                &CreateJournalEntry {
-                    entry_date: date.parse().map_err(|_| invalid("Invalid adjustment date"))?,
-                    entry_type: None,
-                    description: format!("Inventory cost adjustment {id}"),
-                    lines,
-                    source_document_type: Some("cost_transaction".into()),
-                    source_document_id: Some(id),
-                    auto_post: Some(true),
-                    fx: None,
-                },
-                "system",
-            )?;
-        }
+    {
+        Ledger::create_posted_entry_with_conn(
+            tx,
+            &CreateJournalEntry {
+                entry_date: date.parse().map_err(|_| invalid("Invalid adjustment date"))?,
+                entry_type: None,
+                description: format!("Inventory cost adjustment {id}"),
+                lines,
+                source_document_type: Some("cost_transaction".into()),
+                source_document_id: Some(id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )?;
     }
     Ok(())
 }

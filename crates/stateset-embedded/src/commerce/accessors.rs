@@ -1,15 +1,27 @@
 use super::Commerce;
 
 use crate::{
-    AccountsPayable, AccountsReceivable, Analytics, Backorders, Bom, Carts, CostAccounting, Credit,
-    CurrencyOps, CustomObjects, Customers, Erc8004, Fraud, Fulfillment, GeneralLedger, GiftCards,
-    Inventory, Invoices, Lots, Loyalty, Orders, Payments, Products, Promotions, PurchaseOrders,
-    Quality, Receiving, Returns, Reviews, SearchConfigs, Segments, Serials, Shipments,
-    ShippingZones, StoreCredits, Subscriptions, Tax, WarehouseOps, Warranties, Wishlists,
-    WorkOrders, X402,
+    AccountsPayable, AccountsReceivable, Analytics, Approvals, Backorders, Bom, Carts,
+    CostAccounting, Credit, CurrencyOps, CustomObjects, Customers, Erc8004, Fraud, Fulfillment,
+    GeneralLedger, GiftCards, Inventory, Invoices, Lots, Loyalty, Orders, Outbox, Payments,
+    Products, Promotions, PurchaseOrders, Quality, Receiving, Returns, Reviews, SearchConfigs,
+    Segments, Serials, Shipments, ShippingZones, StoreCredits, Subscriptions, Tax, WarehouseOps,
+    Warranties, Wishlists, WorkOrders, X402,
 };
 
 impl Commerce {
+    /// Access the backend-neutral durable transactional outbox (`kernel_outbox`).
+    #[must_use]
+    pub fn outbox(&self) -> Outbox {
+        Outbox::new(self.db.clone())
+    }
+
+    /// Access the persistent multi-agent approval queue (`kernel_approval_requests`).
+    #[must_use]
+    pub fn approvals(&self) -> Approvals {
+        Approvals::new(self.db.clone())
+    }
+
     /// Access order operations.
     ///
     /// # Example

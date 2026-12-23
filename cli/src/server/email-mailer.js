@@ -11,7 +11,10 @@
  */
 
 import crypto from 'node:crypto';
-import { validateOutboundWebhookUrl } from './outbound-webhooks.js';
+import {
+  assertOutboundUrlSafeAtDispatch,
+  validateOutboundWebhookUrl,
+} from './outbound-webhooks.js';
 import { currencyMinorDecimals, formatScaledDecimal, parseDecimalToScaled } from './storefront.js';
 
 export const EMAIL_PROVIDERS = Object.freeze([
@@ -763,8 +766,13 @@ export class TransactionalEmailService {
             const sig = crypto.createHmac('sha256', cfg.apiKey).update(bodyStr).digest('hex');
             headers['X-StateSet-Email-Signature'] = `sha256=${sig}`;
           }
-          const res = await this.fetchImpl(urlCheck.url, {
+          const safeUrl = await assertOutboundUrlSafeAtDispatch(urlCheck.url, {
+            allowHttpLoopback: true,
+            skipDns: this.fetchImpl !== fetch,
+          });
+          const res = await this.fetchImpl(safeUrl, {
             method: 'POST',
+            redirect: 'error',
             signal: controller.signal,
             headers,
             body: bodyStr,

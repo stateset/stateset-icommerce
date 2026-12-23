@@ -101,7 +101,7 @@ impl TrustTier {
             Self::Enterprise => TierRequirements {
                 min_transactions: 100,
                 min_avg_score: dec!(4.5),
-                max_unresolved_disputes: None,
+                max_unresolved_disputes: Some(0),
                 max_dispute_rate: Some(dec!(0.02)),
             },
         }
@@ -134,15 +134,15 @@ impl TrustTier {
             if average_score < reqs.min_avg_score {
                 continue;
             }
-            if let Some(max_disputes) = reqs.max_unresolved_disputes {
-                if unresolved_disputes > max_disputes {
-                    continue;
-                }
+            if let Some(max_disputes) = reqs.max_unresolved_disputes
+                && unresolved_disputes > max_disputes
+            {
+                continue;
             }
-            if let Some(max_rate) = reqs.max_dispute_rate {
-                if dispute_rate >= max_rate {
-                    continue;
-                }
+            if let Some(max_rate) = reqs.max_dispute_rate
+                && dispute_rate >= max_rate
+            {
+                continue;
             }
             return tier;
         }
@@ -289,6 +289,13 @@ mod tests {
         let r = TrustTier::Enterprise.requirements();
         assert_eq!(r.min_transactions, 100);
         assert_eq!(r.min_avg_score, dec!(4.5));
+        assert_eq!(r.max_unresolved_disputes, Some(0));
         assert_eq!(r.max_dispute_rate, Some(dec!(0.02)));
+    }
+
+    #[test]
+    fn compute_tier_enterprise_blocked_by_unresolved_disputes() {
+        // Unresolved disputes block both Enterprise and Verified, keeping tier monotonic.
+        assert_eq!(TrustTier::compute_tier(100, dec!(4.8), 1, dec!(0.005)), TrustTier::Standard);
     }
 }

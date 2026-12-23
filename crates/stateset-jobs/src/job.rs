@@ -85,7 +85,31 @@ fn validate_cron(expr: &str) -> Result<(), JobError> {
         validate_cron_field(parts[i], label, *min, *max)?;
     }
 
+    // Reject impossible calendar combinations (e.g. Feb 30/31, Apr 31) when
+    // day-of-week is wildcard (AND semantics).
+    if field_is_wildcard(parts[4]) && !cron_has_possible_calendar_date(parts[2], parts[3]) {
+        return Err(JobError::InvalidSchedule(format!(
+            "impossible calendar date in cron expression: {expr}"
+        )));
+    }
+
     Ok(())
+}
+
+fn cron_has_possible_calendar_date(dom_field: &str, month_field: &str) -> bool {
+    const MAX_DAYS_IN_MONTH: [u32; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    for month in 1..=12u32 {
+        if !cron_field_matches(month_field, month, 1) {
+            continue;
+        }
+        let max_day = MAX_DAYS_IN_MONTH[(month - 1) as usize];
+        for day in 1..=max_day {
+            if cron_field_matches(dom_field, day, 1) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn validate_cron_field(field: &str, label: &str, min: u32, max: u32) -> Result<(), JobError> {
@@ -105,8 +129,9 @@ fn validate_cron_token(token: &str, label: &str, min: u32, max: u32) -> Result<(
 
     if let Some(step_str) = token.strip_prefix("*/") {
         let step: u32 = step_str.parse().map_err(|_| err(format!("invalid step '{step_str}'")))?;
-        if step == 0 {
-            return Err(err("step must be > 0".to_owned()));
+        let span = max - min + 1;
+        if step == 0 || step > span {
+            return Err(err(format!("step must be in 1..={span}")));
         }
         return Ok(());
     }
@@ -158,15 +183,15 @@ fn next_cron_occurrence(expr: &str, from: DateTime<Utc>) -> Option<DateTime<Utc>
 }
 
 fn cron_matches(parts: &[&str], dt: DateTime<Utc>) -> bool {
-    cron_field_matches(parts[0], dt.minute())
-        && cron_field_matches(parts[1], dt.hour())
-        && cron_field_matches(parts[3], dt.month())
+    cron_field_matches(parts[0], dt.minute(), 0)
+        && cron_field_matches(parts[1], dt.hour(), 0)
+        && cron_field_matches(parts[3], dt.month(), 1)
         && cron_day_matches(parts[2], parts[4], dt)
 }
 
 fn cron_day_matches(day_of_month: &str, day_of_week: &str, dt: DateTime<Utc>) -> bool {
-    let dom_matches = cron_field_matches(day_of_month, dt.day());
-    let dow_matches = cron_field_matches(day_of_week, dt.weekday().num_days_from_sunday());
+    let dom_matches = cron_field_matches(day_of_month, dt.day(), 1);
+    let dow_matches = cron_field_matches(day_of_week, dt.weekday().num_days_from_sunday(), 0);
 
     if field_is_wildcard(day_of_month) || field_is_wildcard(day_of_week) {
         dom_matches && dow_matches
@@ -179,18 +204,18 @@ fn field_is_wildcard(field: &str) -> bool {
     field.trim() == "*"
 }
 
-fn cron_field_matches(field: &str, value: u32) -> bool {
+fn cron_field_matches(field: &str, value: u32, min: u32) -> bool {
     if field == "*" {
         return true;
     }
 
-    field.split(',').any(|token| cron_token_matches(token.trim(), value))
+    field.split(',').any(|token| cron_token_matches(token.trim(), value, min))
 }
 
-fn cron_token_matches(token: &str, value: u32) -> bool {
+fn cron_token_matches(token: &str, value: u32, min: u32) -> bool {
     if let Some(step_str) = token.strip_prefix("*/") {
         if let Ok(step) = step_str.parse::<u32>() {
-            return step != 0 && value % step == 0;
+            return step != 0 && value >= min && (value - min).is_multiple_of(step);
         }
         return false;
     }

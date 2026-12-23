@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     str::FromStr,
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -27,7 +27,7 @@ pub(crate) const DEFAULT_MAX_TENANT_DBS: usize = 256;
 #[derive(Debug)]
 struct TenantCacheEntry {
     commerce: Arc<Commerce>,
-    last_access_tick: u64,
+    last_access_tick: AtomicU64,
 }
 
 /// Snapshot of per-tenant cache behavior used by health endpoints.
@@ -291,6 +291,9 @@ pub struct AppState {
     tenant_db_dir: Option<Arc<PathBuf>>,
     ignore_tenant_header: bool,
     tenant_cache: Arc<RwLock<HashMap<String, TenantCacheEntry>>>,
+    /// Per-tenant single-flight cold-start guards so concurrent first requests
+    /// for the same tenant open and migrate its database exactly once.
+    tenant_init_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     tenant_access_clock: Arc<AtomicU64>,
     tenant_cache_hits: Arc<AtomicU64>,
     tenant_cache_misses: Arc<AtomicU64>,
@@ -475,6 +478,7 @@ impl AppState {
             tenant_db_dir: tenant_db_dir.map(Arc::new),
             ignore_tenant_header: false,
             tenant_cache: Arc::new(RwLock::new(HashMap::new())),
+            tenant_init_locks: Arc::new(Mutex::new(HashMap::new())),
             tenant_access_clock: Arc::new(AtomicU64::new(0)),
             tenant_cache_hits: Arc::new(AtomicU64::new(0)),
             tenant_cache_misses: Arc::new(AtomicU64::new(0)),
@@ -954,14 +958,11 @@ impl AppState {
         }
     }
 
-    /// Resolve the [`Commerce`] engine for a tenant.
-    ///
-    /// When per-tenant routing is disabled, requests without a tenant id get
-    /// the default engine. Requests that *do* carry a tenant id are rejected
-    /// (the backend cannot isolate them), unless
-    /// [`Self::with_ignore_tenant_header`] was configured.
-    pub fn commerce_for_tenant(&self, tenant_id: Option<&str>) -> Result<Arc<Commerce>, HttpError> {
-        let Some(base_dir) = self.tenant_db_dir.as_deref() else {
+    fn validate_tenant_routing_input(
+        &self,
+        tenant_id: Option<&str>,
+    ) -> Result<Option<String>, HttpError> {
+        if self.tenant_db_dir.is_none() {
             let carries_tenant = tenant_id.map(str::trim).is_some_and(|value| !value.is_empty());
             if carries_tenant && !self.ignore_tenant_header {
                 return Err(HttpError::BadRequest(
@@ -970,8 +971,8 @@ impl AppState {
                         .to_string(),
                 ));
             }
-            return Ok(Arc::clone(&self.commerce));
-        };
+            return Ok(None);
+        }
 
         let tenant_id = tenant_id
             .map(str::trim)
@@ -982,17 +983,70 @@ impl AppState {
             return Err(HttpError::BadRequest("invalid x-tenant-id header".to_string()));
         }
 
-        let access_tick = self.next_tenant_access_tick();
-        let mut cache = self.tenant_cache.write().map_err(|_| {
-            HttpError::InternalError("tenant cache lock poisoned while writing".to_string())
+        Ok(Some(tenant_id.to_string()))
+    }
+
+    fn try_cached_commerce(&self, tenant_id: &str) -> Result<Option<Arc<Commerce>>, HttpError> {
+        let cache = self.tenant_cache.read().map_err(|_| {
+            HttpError::InternalError("tenant cache lock poisoned while reading".to_string())
         })?;
-        if let Some(existing) = cache.get_mut(tenant_id) {
-            existing.last_access_tick = access_tick;
+        if let Some(existing) = cache.get(tenant_id) {
+            let access_tick = self.next_tenant_access_tick();
+            existing.last_access_tick.store(access_tick, Ordering::Relaxed);
             self.tenant_cache_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::clone(&existing.commerce));
+            return Ok(Some(Arc::clone(&existing.commerce)));
         }
+        Ok(None)
+    }
+
+    fn per_tenant_init_lock(&self, tenant_id: &str) -> Result<Arc<Mutex<()>>, HttpError> {
+        let mut locks = self
+            .tenant_init_locks
+            .lock()
+            .map_err(|_| HttpError::InternalError("tenant init lock map poisoned".to_string()))?;
+        // Opportunistically prune idle init locks so high-cardinality ephemeral
+        // tenant workloads cannot accumulate unbounded map entries.
+        let prune_threshold = self.max_tenant_dbs.saturating_mul(2).max(64);
+        if locks.len() > prune_threshold {
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        Ok(Arc::clone(
+            locks.entry(tenant_id.to_string()).or_insert_with(|| Arc::new(Mutex::new(()))),
+        ))
+    }
+
+    /// Resolve the [`Commerce`] engine for a tenant.
+    ///
+    /// When per-tenant routing is disabled, requests without a tenant id get
+    /// the default engine. Requests that *do* carry a tenant id are rejected
+    /// (the backend cannot isolate them), unless
+    /// [`Self::with_ignore_tenant_header`] was configured.
+    pub fn commerce_for_tenant(&self, tenant_id: Option<&str>) -> Result<Arc<Commerce>, HttpError> {
+        let Some(tenant_id) = self.validate_tenant_routing_input(tenant_id)? else {
+            return Ok(Arc::clone(&self.commerce));
+        };
+        let Some(base_dir) = self.tenant_db_dir.as_deref() else {
+            return Ok(Arc::clone(&self.commerce));
+        };
+
+        // Fast path: shared read lock with atomic LRU tick update — zero writer contention!
+        if let Some(cached) = self.try_cached_commerce(&tenant_id)? {
+            return Ok(cached);
+        }
+
+        // Single-flight cold-start lock per tenant so concurrent first requests
+        // never double-open or race migrations on the same SQLite database file.
+        let init_lock = self.per_tenant_init_lock(&tenant_id)?;
+        let _init_guard = init_lock.lock().map_err(|_| {
+            HttpError::InternalError("tenant init lock poisoned while opening store".to_string())
+        })?;
+
+        // Re-check cache after acquiring the per-tenant cold-start guard.
+        if let Some(cached) = self.try_cached_commerce(&tenant_id)? {
+            return Ok(cached);
+        }
+
         self.tenant_cache_misses.fetch_add(1, Ordering::Relaxed);
-        drop(cache);
 
         std::fs::create_dir_all(base_dir).map_err(|error| {
             HttpError::InternalError(format!(
@@ -1027,17 +1081,17 @@ impl AppState {
             HttpError::InternalError("tenant cache lock poisoned while writing".to_string())
         })?;
         let access_tick = self.next_tenant_access_tick();
-        if let Some(existing) = cache.get_mut(tenant_id) {
-            existing.last_access_tick = access_tick;
+        if let Some(existing) = cache.get(&tenant_id) {
+            existing.last_access_tick.store(access_tick, Ordering::Relaxed);
             self.tenant_cache_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Arc::clone(&existing.commerce));
         }
         if cache.len() >= self.max_tenant_dbs {
             self.evict_lru_idle_tenant(&mut cache)?;
         }
-        let entry = cache.entry(tenant_id.to_string()).or_insert_with(|| TenantCacheEntry {
+        let entry = cache.entry(tenant_id).or_insert_with(|| TenantCacheEntry {
             commerce: Arc::clone(&created),
-            last_access_tick: access_tick,
+            last_access_tick: AtomicU64::new(access_tick),
         });
         Ok(Arc::clone(&entry.commerce))
     }
@@ -1045,16 +1099,11 @@ impl AppState {
     /// Resolve the tenant [`Commerce`] engine and run a synchronous closure
     /// against it on a blocking-friendly thread, off the async worker pool.
     ///
-    /// The repository layer is synchronous: with the default SQLite backend the
-    /// calls are CPU/disk-bound and would otherwise stall a Tokio worker thread,
-    /// and the optional Postgres backend bridges to async via a blocking
-    /// `block_on` shim that *cannot* run inside an async runtime. Routing the
-    /// closure through [`tokio::task::spawn_blocking`] keeps the async executor
-    /// responsive under load and keeps the Postgres path valid.
-    ///
-    /// Tenant resolution happens before the closure is dispatched so that
-    /// routing errors (missing/invalid `x-tenant-id`) surface synchronously with
-    /// their normal status codes.
+    /// Tenant routing validation runs synchronously so missing/invalid
+    /// `x-tenant-id` errors fail immediately without spawning a task. Cache
+    /// hits return on the read-lock fast path; cold-start database opening and
+    /// migrations execute inside [`tokio::task::spawn_blocking`] so async
+    /// Tokio worker threads never block on filesystem or SQLite I/O.
     pub(crate) async fn run_blocking<F, T>(
         &self,
         tenant_id: Option<&str>,
@@ -1064,8 +1113,25 @@ impl AppState {
         F: FnOnce(&Commerce) -> Result<T, HttpError> + Send + 'static,
         T: Send + 'static,
     {
-        let commerce = self.commerce_for_tenant(tenant_id)?;
-        tokio::task::spawn_blocking(move || f(&commerce)).await.map_err(|join_error| {
+        let validated_tenant = self.validate_tenant_routing_input(tenant_id)?;
+        let cached = match validated_tenant.as_deref() {
+            None => Some(Arc::clone(&self.commerce)),
+            Some(tid) => self.try_cached_commerce(tid)?,
+        };
+        if let Some(commerce) = cached {
+            return tokio::task::spawn_blocking(move || f(&commerce)).await.map_err(
+                |join_error| {
+                    HttpError::InternalError(format!("blocking commerce task failed: {join_error}"))
+                },
+            )?;
+        }
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let commerce = state.commerce_for_tenant(validated_tenant.as_deref())?;
+            f(&commerce)
+        })
+        .await
+        .map_err(|join_error| {
             HttpError::InternalError(format!("blocking commerce task failed: {join_error}"))
         })?
     }
@@ -1097,8 +1163,10 @@ impl AppState {
         let Some((tenant_id, _)) = cache
             .iter()
             .filter(|(_, entry)| Arc::strong_count(&entry.commerce) == 1)
-            .min_by_key(|(_, entry)| entry.last_access_tick)
-            .map(|(tenant_id, entry)| (tenant_id.clone(), entry.last_access_tick))
+            .min_by_key(|(_, entry)| entry.last_access_tick.load(Ordering::Relaxed))
+            .map(|(tenant_id, entry)| {
+                (tenant_id.clone(), entry.last_access_tick.load(Ordering::Relaxed))
+            })
         else {
             self.tenant_cache_rejections.fetch_add(1, Ordering::Relaxed);
             return Err(HttpError::TooManyRequests(format!(
@@ -1107,7 +1175,9 @@ impl AppState {
             )));
         };
 
-        cache.remove(&tenant_id);
+        if let Some(evicted) = cache.remove(&tenant_id) {
+            self.event_replay.remove_for(&evicted.commerce);
+        }
         self.tenant_cache_evictions.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }

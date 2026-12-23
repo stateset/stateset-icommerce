@@ -918,6 +918,62 @@ impl SqliteLotRepository {
     }
 }
 
+/// The `WHERE` conditions of a [`LotFilter`] and their parameters. `list` and
+/// `count` both build their query from this, so a filtered count always
+/// describes the filtered list.
+fn lot_filter_conditions(filter: &LotFilter) -> (Vec<&'static str>, Vec<Box<dyn rusqlite::ToSql>>) {
+    let mut conditions = vec!["1=1"];
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
+
+    if let Some(sku) = &filter.sku {
+        conditions.push("sku = ?");
+        params.push(Box::new(sku.clone()));
+    }
+    if let Some(lot_number) = &filter.lot_number {
+        conditions.push("lot_number = ?");
+        params.push(Box::new(lot_number.clone()));
+    }
+    if let Some(status) = &filter.status {
+        conditions.push("status = ?");
+        params.push(Box::new(status.to_string()));
+    }
+    if let Some(supplier_id) = &filter.supplier_id {
+        conditions.push("supplier_id = ?");
+        params.push(Box::new(supplier_id.to_string()));
+    }
+    if let Some(work_order_id) = &filter.work_order_id {
+        conditions.push("work_order_id = ?");
+        params.push(Box::new(work_order_id.to_string()));
+    }
+    if let Some(purchase_order_id) = &filter.purchase_order_id {
+        conditions.push("purchase_order_id = ?");
+        params.push(Box::new(purchase_order_id.to_string()));
+    }
+    // `expiration_date` is written with `to_rfc3339()` in UTC, so comparing
+    // the strings compares the instants. A lot with no expiry never matches.
+    if let Some(expiring_before) = &filter.expiring_before {
+        conditions.push("expiration_date IS NOT NULL AND expiration_date < ?");
+        params.push(Box::new(expiring_before.to_rfc3339()));
+    }
+    if let Some(expiring_after) = &filter.expiring_after {
+        conditions.push("expiration_date IS NOT NULL AND expiration_date > ?");
+        params.push(Box::new(expiring_after.to_rfc3339()));
+    }
+    // Quantities are TEXT. `quantity_remaining > 0` would compare strings and
+    // call '0.00' greater than '0'; the sign survives a cast to REAL exactly.
+    if filter.has_quantity == Some(true) {
+        conditions.push("CAST(quantity_remaining AS REAL) > 0");
+    }
+    if let Some(location_id) = filter.location_id {
+        conditions.push(
+            "id IN (SELECT lot_id FROM lot_locations \
+             WHERE location_id = ? AND CAST(quantity AS REAL) > 0)",
+        );
+        params.push(Box::new(location_id));
+    }
+    (conditions, params)
+}
+
 impl LotRepository for SqliteLotRepository {
     fn create(&self, input: CreateLot) -> Result<Lot> {
         let mut conn = self.conn()?;
@@ -1045,28 +1101,7 @@ impl LotRepository for SqliteLotRepository {
     fn list(&self, filter: LotFilter) -> Result<Vec<Lot>> {
         let conn = self.conn()?;
 
-        let mut conditions = vec!["1=1"];
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
-
-        if let Some(sku) = &filter.sku {
-            conditions.push("sku = ?");
-            params.push(Box::new(sku.clone()));
-        }
-        if let Some(lot_number) = &filter.lot_number {
-            conditions.push("lot_number = ?");
-            params.push(Box::new(lot_number.clone()));
-        }
-        if let Some(status) = &filter.status {
-            conditions.push("status = ?");
-            params.push(Box::new(status.to_string()));
-        }
-        if let Some(supplier_id) = &filter.supplier_id {
-            conditions.push("supplier_id = ?");
-            params.push(Box::new(supplier_id.to_string()));
-        }
-        if filter.has_quantity == Some(true) {
-            conditions.push("quantity_remaining > 0");
-        }
+        let (conditions, mut params) = lot_filter_conditions(&filter);
 
         let limit = filter.limit.unwrap_or(100);
         let offset = filter.offset.unwrap_or(0);
@@ -2447,17 +2482,7 @@ impl LotRepository for SqliteLotRepository {
     fn count(&self, filter: LotFilter) -> Result<u64> {
         let conn = self.conn()?;
 
-        let mut conditions = vec!["1=1"];
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
-
-        if let Some(sku) = &filter.sku {
-            conditions.push("sku = ?");
-            params.push(Box::new(sku.clone()));
-        }
-        if let Some(status) = &filter.status {
-            conditions.push("status = ?");
-            params.push(Box::new(status.to_string()));
-        }
+        let (conditions, params) = lot_filter_conditions(&filter);
 
         let sql = format!("SELECT COUNT(*) FROM lots WHERE {}", conditions.join(" AND "));
 

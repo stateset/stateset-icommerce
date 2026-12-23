@@ -163,8 +163,11 @@ pub struct SetExchangeRateInput {
     pub(crate) base_currency: String,
     #[pyo3(get, set)]
     pub(crate) quote_currency: String,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub(crate) rate: f64,
+    #[pyo3(get)]
+    pub(crate) rate_exact: String,
+    pub(crate) rate_decimal: Decimal,
     #[pyo3(get, set)]
     pub(crate) source: Option<String>,
 }
@@ -176,10 +179,27 @@ impl SetExchangeRateInput {
     fn new(
         base_currency: String,
         quote_currency: String,
-        rate: f64,
+        rate: &Bound<'_, PyAny>,
         source: Option<String>,
-    ) -> Self {
-        Self { base_currency, quote_currency, rate, source }
+    ) -> PyResult<Self> {
+        let rate_decimal = parse_decimal_any(rate, "rate")?;
+        Ok(Self {
+            base_currency,
+            quote_currency,
+            rate: to_f64_result(rate_decimal, "rate")?,
+            rate_exact: rate_decimal.to_string(),
+            rate_decimal,
+            source,
+        })
+    }
+
+    #[setter]
+    fn set_rate(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let dec = parse_decimal_any(value, "rate")?;
+        self.rate = to_f64_result(dec, "rate")?;
+        self.rate_exact = dec.to_string();
+        self.rate_decimal = dec;
+        Ok(())
     }
 }
 
@@ -264,7 +284,7 @@ impl CurrencyOperations {
         &self,
         base_currency: String,
         quote_currency: String,
-        rate: f64,
+        rate: &Bound<'_, PyAny>,
         source: Option<String>,
     ) -> PyResult<ExchangeRate> {
         let commerce = self
@@ -272,8 +292,7 @@ impl CurrencyOperations {
             .lock()
             .map_err(|e| PyRuntimeError::new_err(format!("Lock error: {}", e)))?;
 
-        let rate_dec = Decimal::from_f64(rate)
-            .ok_or_else(|| PyValueError::new_err("Invalid exchange rate"))?;
+        let rate_dec = parse_decimal_any(rate, "exchange rate")?;
 
         let rate = commerce
             .currency()
@@ -297,13 +316,10 @@ impl CurrencyOperations {
 
         let mut inputs = Vec::with_capacity(rates.len());
         for r in rates {
-            let rate_dec = Decimal::from_f64(r.rate)
-                .ok_or_else(|| PyValueError::new_err("Invalid exchange rate"))?;
-
             inputs.push(stateset_core::SetExchangeRate {
                 base_currency: parse_currency(&r.base_currency)?,
                 quote_currency: parse_currency(&r.quote_currency)?,
-                rate: rate_dec,
+                rate: r.rate_decimal,
                 source: r.source,
             });
         }
@@ -338,15 +354,14 @@ impl CurrencyOperations {
         &self,
         from_currency: String,
         to_currency: String,
-        amount: f64,
+        amount: &Bound<'_, PyAny>,
     ) -> PyResult<ConversionResult> {
         let commerce = self
             .commerce
             .lock()
             .map_err(|e| PyRuntimeError::new_err(format!("Lock error: {}", e)))?;
 
-        let amount_dec =
-            Decimal::from_f64(amount).ok_or_else(|| PyValueError::new_err("Invalid amount"))?;
+        let amount_dec = parse_decimal_any(amount, "amount")?;
 
         let result = commerce
             .currency()
@@ -498,14 +513,13 @@ impl CurrencyOperations {
         Ok(parse_currency(&currency_code)?.decimal_places())
     }
 
-    fn format(&self, amount: f64, currency_code: String) -> PyResult<String> {
+    fn format(&self, amount: &Bound<'_, PyAny>, currency_code: String) -> PyResult<String> {
         let commerce = self
             .commerce
             .lock()
             .map_err(|e| PyRuntimeError::new_err(format!("Lock error: {}", e)))?;
 
-        let amount_dec =
-            Decimal::from_f64(amount).ok_or_else(|| PyValueError::new_err("Invalid amount"))?;
+        let amount_dec = parse_decimal_any(amount, "amount")?;
 
         Ok(commerce.currency().format(amount_dec, parse_currency(&currency_code)?))
     }

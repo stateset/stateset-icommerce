@@ -161,6 +161,7 @@ pub struct IdempotencyLayer {
     write_count: Arc<AtomicU64>,
     /// Reject guarded money-moving creates that omit `Idempotency-Key` (428).
     require_keys: bool,
+    max_body_bytes: usize,
     ttl: Duration,
 }
 
@@ -169,6 +170,7 @@ impl std::fmt::Debug for IdempotencyLayer {
         f.debug_struct("IdempotencyLayer")
             .field("durable", &(self.durable.is_some() || self.routing_state.is_some()))
             .field("require_keys", &self.require_keys)
+            .field("max_body_bytes", &self.max_body_bytes)
             .field("ttl", &self.ttl)
             .finish_non_exhaustive()
     }
@@ -193,6 +195,7 @@ impl IdempotencyLayer {
             routing_state: None,
             write_count: Arc::new(AtomicU64::new(0)),
             require_keys: false,
+            max_body_bytes: MAX_BODY_BYTES,
             ttl,
         }
     }
@@ -221,6 +224,13 @@ impl IdempotencyLayer {
         self
     }
 
+    /// Configure the maximum request body size buffered for idempotency hashing.
+    #[must_use]
+    pub const fn with_max_body_bytes(mut self, max_body_bytes: usize) -> Self {
+        self.max_body_bytes = if max_body_bytes == 0 { 1 } else { max_body_bytes };
+        self
+    }
+
     /// Earliest `created_at` still considered live at `now`.
     fn expiry_cutoff(&self, now: DateTime<Utc>) -> DateTime<Utc> {
         chrono::Duration::from_std(self.ttl)
@@ -236,7 +246,7 @@ impl IdempotencyLayer {
             // Cancelled waiters can leave weak entries behind. Sweep stale
             // entries periodically without scanning all active keys on every
             // request during a concurrency spike.
-            if registry.len() >= 1024 && registry.len() % 512 == 0 {
+            if registry.len() >= 1024 && registry.len().is_multiple_of(512) {
                 registry.retain(|_, lock| lock.strong_count() > 0);
             }
             if let Some(existing) = registry.get(key).and_then(Weak::upgrade) {
@@ -489,9 +499,9 @@ async fn durable_put(
     let Some(commerce) = layer.durable.clone() else {
         return Ok(());
     };
-    let sweep_cutoff =
-        ((layer.write_count.fetch_add(1, Ordering::Relaxed) + 1) % SWEEP_EVERY_N_WRITES == 0)
-            .then(|| layer.expiry_cutoff(Utc::now()));
+    let sweep_cutoff = (layer.write_count.fetch_add(1, Ordering::Relaxed) + 1)
+        .is_multiple_of(SWEEP_EVERY_N_WRITES)
+        .then(|| layer.expiry_cutoff(Utc::now()));
     tokio::task::spawn_blocking(move || {
         let db = commerce.database();
         let repo =
@@ -499,10 +509,10 @@ async fn durable_put(
         if !repo.complete(&record).map_err(|e| e.to_string())? {
             return Err("idempotency reservation was not completed".into());
         }
-        if let Some(cutoff) = sweep_cutoff {
-            if let Err(error) = repo.purge_expired(cutoff) {
-                tracing::warn!(%error, "idempotency expiry sweep failed");
-            }
+        if let Some(cutoff) = sweep_cutoff
+            && let Err(error) = repo.purge_expired(cutoff)
+        {
+            tracing::warn!(%error, "idempotency expiry sweep failed");
         }
         Ok(())
     })
@@ -586,7 +596,7 @@ pub(crate) async fn idempotency(
 
     // Buffer the request body so we can hash it and replay the handler with it.
     let (parts, body) = request.into_parts();
-    let body_bytes = match to_bytes(body, MAX_BODY_BYTES).await {
+    let body_bytes = match to_bytes(body, layer.max_body_bytes).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return HttpError::BadRequest("request body too large for idempotency".to_string())

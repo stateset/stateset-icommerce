@@ -32,8 +32,29 @@ const INTERVAL_DAYS = {
   annual: 365,
 };
 
+function addMonthsUtcClamped(fromDate, months) {
+  const year = fromDate.getUTCFullYear();
+  const monthIndex = fromDate.getUTCMonth() + months;
+  const targetYear = year + Math.floor(monthIndex / 12);
+  const targetMonth = ((monthIndex % 12) + 12) % 12;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(fromDate.getUTCDate(), maxDay);
+  return new Date(
+    Date.UTC(
+      targetYear,
+      targetMonth,
+      clampedDay,
+      fromDate.getUTCHours(),
+      fromDate.getUTCMinutes(),
+      fromDate.getUTCSeconds(),
+      fromDate.getUTCMilliseconds(),
+    ),
+  );
+}
+
 /**
  * Compute the next billing date from a given date and interval.
+ * Uses UTC arithmetic with month-end clamping (e.g., Jan 31 + 1 month -> Feb 28/29).
  * @param {Date} fromDate
  * @param {string} interval
  * @returns {string} ISO 8601 date string
@@ -42,24 +63,20 @@ function computeNextBillingDate(fromDate, interval) {
   const date = new Date(fromDate);
   switch (interval) {
     case 'weekly':
-      date.setDate(date.getDate() + 7);
-      break;
+      date.setUTCDate(date.getUTCDate() + 7);
+      return date.toISOString();
     case 'biweekly':
-      date.setDate(date.getDate() + 14);
-      break;
+      date.setUTCDate(date.getUTCDate() + 14);
+      return date.toISOString();
     case 'monthly':
-      date.setMonth(date.getMonth() + 1);
-      break;
+      return addMonthsUtcClamped(date, 1).toISOString();
     case 'quarterly':
-      date.setMonth(date.getMonth() + 3);
-      break;
+      return addMonthsUtcClamped(date, 3).toISOString();
     case 'annual':
-      date.setFullYear(date.getFullYear() + 1);
-      break;
+      return addMonthsUtcClamped(date, 12).toISOString();
     default:
       throw new Error(`Invalid billing interval: ${interval}`);
   }
-  return date.toISOString();
 }
 
 /**
@@ -149,183 +166,204 @@ export function createBillingExecutor(store, a2aService, notificationService, op
       const dueSubscriptions = await store.getDueSubscriptions(nowIso);
 
       for (const sub of dueSubscriptions) {
-        // 2a. Cancel if cancel_at_period_end and period has ended
-        if (
-          sub.cancel_at_period_end &&
-          sub.current_period_end &&
-          new Date(sub.current_period_end) <= now
-        ) {
-          await store.updateSubscription(sub.id, {
-            status: 'cancelled',
-            cancelled_at: nowIso,
-            cancel_at_period_end: false,
-          });
-          cancelled++;
-          emitter.emit('subscription_cancelled', {
-            subscriptionId: sub.id,
-            reason: 'cancel_at_period_end',
-          });
-          continue;
-        }
-
-        // 2b. Check past-due cycle count — auto-cancel if exceeded
-        if (sub.past_due_since) {
-          const pastDueCycles = countPastDueCycles(sub.past_due_since, sub.billing_interval);
-          const maxCycles = sub.max_past_due_cycles || 3;
-          if (pastDueCycles >= maxCycles) {
+        let subFailedRecorded = false;
+        try {
+          // 2a. Cancel if cancel_at_period_end and period has ended
+          if (
+            sub.cancel_at_period_end &&
+            sub.current_period_end &&
+            new Date(sub.current_period_end) <= now
+          ) {
             await store.updateSubscription(sub.id, {
               status: 'cancelled',
               cancelled_at: nowIso,
+              cancel_at_period_end: false,
             });
             cancelled++;
             emitter.emit('subscription_cancelled', {
               subscriptionId: sub.id,
-              reason: 'max_past_due_cycles_exceeded',
-              pastDueCycles,
+              reason: 'cancel_at_period_end',
+            });
+            continue;
+          }
+
+          // 2b. Check past-due cycle count — auto-cancel if exceeded
+          if (sub.past_due_since) {
+            const pastDueCycles = countPastDueCycles(sub.past_due_since, sub.billing_interval);
+            const maxCycles = sub.max_past_due_cycles || 3;
+            if (pastDueCycles >= maxCycles) {
+              await store.updateSubscription(sub.id, {
+                status: 'cancelled',
+                cancelled_at: nowIso,
+              });
+              cancelled++;
+              emitter.emit('subscription_cancelled', {
+                subscriptionId: sub.id,
+                reason: 'max_past_due_cycles_exceeded',
+                pastDueCycles,
+              });
+
+              // Send final cancellation notification
+              if (notificationService) {
+                try {
+                  await notificationService.sendNotification({
+                    recipientAddress: sub.subscriber_address,
+                    eventType: 'subscription.cancelled',
+                    payload: {
+                      subscriptionId: sub.id,
+                      planName: sub.plan_name,
+                      reason: 'Payment failed after maximum retry attempts',
+                      pastDueCycles,
+                    },
+                  });
+                } catch {
+                  // Best effort
+                }
+              }
+              continue;
+            }
+          }
+
+          // 2b-bis. Refuse billing quarantined legacy money records until reconciled
+          if (sub.money_status && sub.money_status !== 'exact') {
+            failed++;
+            subFailedRecorded = true;
+            emitter.emit('billing_failed', {
+              subscriptionId: sub.id,
+              error: 'Subscription money requires reconciliation',
+            });
+            continue;
+          }
+
+          // 2c. Execute the actual payment
+          let paymentSucceeded = false;
+          let paymentId = null;
+          let lastError = null;
+
+          for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+              const payResult = await a2aService.pay({
+                to: sub.provider_address,
+                amount: sub.amount_decimal,
+                asset: sub.asset || getDefaultAssetForNetwork(sub.network || DEFAULT_NETWORK),
+                network: sub.network || DEFAULT_NETWORK,
+                memo: `Subscription billing: ${sub.plan_name} (${sub.billing_interval})`,
+                idempotencyKey: `sub-${sub.id}-${sub.next_billing_date ?? sub.current_period_end ?? nowIso}`,
+              });
+
+              if (
+                payResult &&
+                payResult.success !== false &&
+                (!options.requireConfirmation || payResult.payment?.id)
+              ) {
+                paymentSucceeded = true;
+                paymentId = payResult.payment?.id || randomUUID();
+                break;
+              } else {
+                lastError = payResult?.error || 'Payment returned unsuccessful';
+              }
+            } catch (err) {
+              if (options.requireConfirmation) throw err;
+              lastError = err.message;
+              // Wait before retry with exponential backoff
+              if (attempt < maxRetries) {
+                await new Promise((r) =>
+                  setTimeout(r, Math.min(1000 * Math.pow(2, attempt), 10000)),
+                );
+              }
+            }
+          }
+
+          if (paymentSucceeded) {
+            // Success — advance billing window using exact BigInt base-unit arithmetic
+            const exact = addSubscriptionBillingExact(sub);
+            const preserveNumeric =
+              typeof sub.amount === 'number' &&
+              typeof sub.amount_decimal === 'number' &&
+              exact.totalBilledUnits <= BigInt(Number.MAX_SAFE_INTEGER);
+            const newTotalBilled = preserveNumeric
+              ? Number(exact.totalBilledUnits)
+              : exact.total_billed;
+            const newTotalBilledDecimal = preserveNumeric
+              ? Number(exact.total_billed_decimal)
+              : exact.total_billed_decimal;
+            const newBillingCount = (sub.billing_count || 0) + 1;
+            const nextBilling = computeNextBillingDate(now, sub.billing_interval);
+
+            await store.updateSubscription(sub.id, {
+              status: 'active',
+              total_billed: newTotalBilled,
+              total_billed_decimal: newTotalBilledDecimal,
+              billing_count: newBillingCount,
+              last_payment_id: paymentId,
+              current_period_start: nowIso,
+              current_period_end: nextBilling,
+              next_billing_date: nextBilling,
+              past_due_since: null, // Clear past-due on success
             });
 
-            // Send final cancellation notification
+            billed++;
+            emitter.emit('billing_succeeded', {
+              subscriptionId: sub.id,
+              paymentId,
+              amount: sub.amount_decimal,
+            });
+          } else {
+            // Failed — mark past_due and send dunning notification
+            failed++;
+            subFailedRecorded = true;
+
+            const updates = { status: 'past_due' };
+            if (!sub.past_due_since) {
+              updates.past_due_since = nowIso;
+            }
+            // Advance next_billing_date so we don't re-process immediately
+            updates.next_billing_date = computeNextBillingDate(now, sub.billing_interval);
+
+            if (Object.keys(updates).length > 0) {
+              await store.updateSubscription(sub.id, updates);
+            }
+
+            emitter.emit('billing_failed', {
+              subscriptionId: sub.id,
+              error: lastError,
+              pastDueSince: sub.past_due_since || nowIso,
+            });
+
+            // Send dunning notification
             if (notificationService) {
               try {
                 await notificationService.sendNotification({
                   recipientAddress: sub.subscriber_address,
-                  eventType: 'subscription.cancelled',
+                  eventType: 'subscription.payment_failed',
                   payload: {
                     subscriptionId: sub.id,
                     planName: sub.plan_name,
-                    reason: 'Payment failed after maximum retry attempts',
-                    pastDueCycles,
+                    amount: sub.amount_decimal,
+                    asset: sub.asset,
+                    error: lastError,
+                    pastDueSince: sub.past_due_since || nowIso,
                   },
                 });
+                dunningsSent++;
               } catch {
                 // Best effort
               }
             }
-            continue;
           }
-        }
-
-        // 2b-bis. Refuse billing quarantined legacy money records until reconciled
-        if (sub.money_status && sub.money_status !== 'exact') {
-          failed++;
+        } catch (subErr) {
+          if (options.requireConfirmation) throw subErr;
+          if (!subFailedRecorded) {
+            failed++;
+          }
+          console.warn(
+            `[billing-executor] Failed to process subscription ${sub.id}:`,
+            subErr.message,
+          );
           emitter.emit('billing_failed', {
             subscriptionId: sub.id,
-            error: 'Subscription money requires reconciliation',
+            error: subErr.message || String(subErr),
           });
-          continue;
-        }
-
-        // 2c. Execute the actual payment
-        let paymentSucceeded = false;
-        let paymentId = null;
-        let lastError = null;
-
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-          try {
-            const payResult = await a2aService.pay({
-              to: sub.provider_address,
-              amount: sub.amount_decimal,
-              asset: sub.asset || getDefaultAssetForNetwork(sub.network || DEFAULT_NETWORK),
-              network: sub.network || DEFAULT_NETWORK,
-              memo: `Subscription billing: ${sub.plan_name} (${sub.billing_interval})`,
-              idempotencyKey: `sub-${sub.id}-${sub.next_billing_date ?? sub.current_period_end ?? nowIso}`,
-            });
-
-            if (
-              payResult &&
-              payResult.success !== false &&
-              (!options.requireConfirmation || payResult.payment?.id)
-            ) {
-              paymentSucceeded = true;
-              paymentId = payResult.payment?.id || randomUUID();
-              break;
-            } else {
-              lastError = payResult?.error || 'Payment returned unsuccessful';
-            }
-          } catch (err) {
-            if (options.requireConfirmation) throw err;
-            lastError = err.message;
-            // Wait before retry with exponential backoff
-            if (attempt < maxRetries) {
-              await new Promise((r) => setTimeout(r, Math.min(1000 * Math.pow(2, attempt), 10000)));
-            }
-          }
-        }
-
-        if (paymentSucceeded) {
-          // Success — advance billing window using exact BigInt base-unit arithmetic
-          const exact = addSubscriptionBillingExact(sub);
-          const preserveNumeric =
-            typeof sub.amount === 'number' &&
-            typeof sub.amount_decimal === 'number' &&
-            exact.totalBilledUnits <= BigInt(Number.MAX_SAFE_INTEGER);
-          const newTotalBilled = preserveNumeric
-            ? Number(exact.totalBilledUnits)
-            : exact.total_billed;
-          const newTotalBilledDecimal = preserveNumeric
-            ? Number(exact.total_billed_decimal)
-            : exact.total_billed_decimal;
-          const newBillingCount = (sub.billing_count || 0) + 1;
-          const nextBilling = computeNextBillingDate(now, sub.billing_interval);
-
-          await store.updateSubscription(sub.id, {
-            total_billed: newTotalBilled,
-            total_billed_decimal: newTotalBilledDecimal,
-            billing_count: newBillingCount,
-            last_payment_id: paymentId,
-            current_period_start: nowIso,
-            current_period_end: nextBilling,
-            next_billing_date: nextBilling,
-            past_due_since: null, // Clear past-due on success
-          });
-
-          billed++;
-          emitter.emit('billing_succeeded', {
-            subscriptionId: sub.id,
-            paymentId,
-            amount: sub.amount_decimal,
-          });
-        } else {
-          // Failed — mark past_due and send dunning notification
-          failed++;
-
-          const updates = {};
-          if (!sub.past_due_since) {
-            updates.past_due_since = nowIso;
-          }
-          // Advance next_billing_date so we don't re-process immediately
-          updates.next_billing_date = computeNextBillingDate(now, sub.billing_interval);
-
-          if (Object.keys(updates).length > 0) {
-            await store.updateSubscription(sub.id, updates);
-          }
-
-          emitter.emit('billing_failed', {
-            subscriptionId: sub.id,
-            error: lastError,
-            pastDueSince: sub.past_due_since || nowIso,
-          });
-
-          // Send dunning notification
-          if (notificationService) {
-            try {
-              await notificationService.sendNotification({
-                recipientAddress: sub.subscriber_address,
-                eventType: 'subscription.payment_failed',
-                payload: {
-                  subscriptionId: sub.id,
-                  planName: sub.plan_name,
-                  amount: sub.amount_decimal,
-                  asset: sub.asset,
-                  error: lastError,
-                  pastDueSince: sub.past_due_since || nowIso,
-                },
-              });
-              dunningsSent++;
-            } catch {
-              // Best effort
-            }
-          }
         }
       }
     } finally {

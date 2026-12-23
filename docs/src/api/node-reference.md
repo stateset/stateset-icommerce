@@ -15,6 +15,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
 - [Sub-APIs](#sub-apis)
   - [`commerce.customers`](#commercecustomers) — `Customers`
   - [`commerce.kernelAudit`](#commercekernelaudit) — `KernelAudit`
+  - [`commerce.approvals`](#commerceapprovals) — `Approvals`
+  - [`commerce.outbox`](#commerceoutbox) — `Outbox`
   - [`commerce.orders`](#commerceorders) — `Orders`
   - [`commerce.products`](#commerceproducts) — `Products`
   - [`commerce.customObjects`](#commercecustomobjects) — `CustomObjects`
@@ -179,6 +181,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`ApplyPromotionsInput`](#applypromotionsinput)
   - [`ApplyPromotionsOutput`](#applypromotionsoutput)
   - [`ApplyVendorCreditInput`](#applyvendorcreditinput)
+  - [`ApprovalFilterInput`](#approvalfilterinput)
+  - [`ApprovalRequestOutput`](#approvalrequestoutput)
   - [`ArAgingFilterInput`](#aragingfilterinput)
   - [`ArAgingSummaryOutput`](#aragingsummaryoutput)
   - [`ArPaymentApplicationOutput`](#arpaymentapplicationoutput)
@@ -303,6 +307,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreateAgentValidationRequestInput`](#createagentvalidationrequestinput)
   - [`CreateAgentValidationResponseInput`](#createagentvalidationresponseinput)
   - [`CreateApPaymentRunInput`](#createappaymentruninput)
+  - [`CreateApprovalRequestInput`](#createapprovalrequestinput)
   - [`CreateBackorderInput`](#createbackorderinput)
   - [`CreateBillInput`](#createbillinput)
   - [`CreateBillItemInput`](#createbilliteminput)
@@ -619,6 +624,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`KernelNativeCommandType`](#kernelnativecommandtype)
   - [`KernelOrderPaymentStatus`](#kernelorderpaymentstatus)
   - [`KernelOrderStatus`](#kernelorderstatus)
+  - [`KernelOutboxEventOutput`](#kerneloutboxeventoutput)
+  - [`KernelOutboxHealthOutput`](#kerneloutboxhealthoutput)
   - [`KernelPaymentMethodType`](#kernelpaymentmethodtype)
   - [`KernelPolicy`](#kernelpolicy)
   - [`KernelPolicyDecision`](#kernelpolicydecision)
@@ -1287,6 +1294,8 @@ JavaScript-friendly Commerce instance
 |---|---|---|
 | [`commerce.customers`](#commercecustomers) | `Customers` | Get the customers API |
 | [`commerce.kernelAudit`](#commercekernelaudit) | `KernelAudit` | Read-only native receipt audit access and portable bundle export. |
+| [`commerce.approvals`](#commerceapprovals) | `Approvals` | Operator API for the persistent multi-agent approval queue. |
+| [`commerce.outbox`](#commerceoutbox) | `Outbox` | Operator API for the durable transactional `kernel_outbox`. |
 | [`commerce.orders`](#commerceorders) | `Orders` | Get the orders API |
 | [`commerce.products`](#commerceproducts) | `Products` | Get the products API |
 | [`commerce.customObjects`](#commercecustomobjects) | `CustomObjects` | Get the custom objects API (custom states / metaobjects) |
@@ -1504,6 +1513,10 @@ Class `KernelAudit`.
   offline under an explicit security policy (`legacy_compatible`, `post_quantum_required`,
   or `cnsa2_strict`).
 
+- **`signedCheckpointEd25519Hex(signerId: string, keyId: string, ed25519SeedHex: string): Promise<string>`**
+
+  Mint a kernel audit checkpoint signed with an Ed25519 64-char hex seed.
+
 - **`signedCheckpointMldsa87Sha384(signerId: string, keyId: string, mldsa87SeedHex: string): Promise<string>`**
 
   Mint a kernel audit checkpoint signed with pure CNSA 2.0 Level 5 `mldsa87-sha384`.
@@ -1532,6 +1545,102 @@ Class `KernelAudit`.
 - **`listPqFinalityCheckpoints(limit?: number | undefined | null): Promise<string>`**
 
   List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+
+### commerce.approvals
+
+Class `Approvals`.
+
+- **`create(input: CreateApprovalRequestInput): Promise<ApprovalRequestOutput>`**
+
+  Enqueue a new persistent approval request.
+
+  Types: [`CreateApprovalRequestInput`](#createapprovalrequestinput), [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`get(id: string): Promise<ApprovalRequestOutput | null>`**
+
+  Fetch one approval request by UUID.
+
+  Types: [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`getByIdempotencyKey(idempotencyKey: string): Promise<ApprovalRequestOutput | null>`**
+
+  Fetch one approval request by its command idempotency key.
+
+  Types: [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`list(filter?: ApprovalFilterInput | undefined | null): Promise<Array<ApprovalRequestOutput>>`**
+
+  List persisted approval requests matching optional filters.
+
+  Types: [`ApprovalFilterInput`](#approvalfilterinput), [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`approve(id: string, decidedBy: string, note?: string | undefined | null): Promise<ApprovalRequestOutput>`**
+
+  Approve a pending, unexpired request (rejects self-approval fail-closed).
+
+  Types: [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`deny(id: string, decidedBy: string, note?: string | undefined | null): Promise<ApprovalRequestOutput>`**
+
+  Deny a pending, unexpired request (rejects self-denial fail-closed).
+
+  Types: [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`expireStale(nowRfc3339?: string | undefined | null): Promise<number>`**
+
+  Expire all pending approval requests whose `expires_at <= now`.
+
+- **`evidenceFor(id: string): Promise<string>`**
+
+  Mint `ApprovalEvidence` JSON for an approved, unexpired request.
+
+### commerce.outbox
+
+Class `Outbox`.
+
+- **`pending(limit?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>`**
+
+  Return unpublished, deliverable outbox events in deterministic order.
+
+  Types: [`KernelOutboxEventOutput`](#kerneloutboxeventoutput)
+
+- **`claimPending(workerId: string, limit?: number | undefined | null, leaseSeconds?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>`**
+
+  Atomically claim deliverable events with a lease owned by an opaque `leaseOwner` token.
+
+  Types: [`KernelOutboxEventOutput`](#kerneloutboxeventoutput)
+
+- **`markPublishedBy(id: string, leaseToken: string): Promise<boolean>`**
+
+  Acknowledge a leased outbox event using its opaque `leaseOwner` token.
+
+- **`recordFailureBy(id: string, leaseToken: string, error: string, retryAfterSeconds: number, maxAttempts: number): Promise<boolean>`**
+
+  Release a failed lease, schedule a backoff retry, or dead-letter after `maxAttempts`.
+
+- **`deadLetters(limit?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>`**
+
+  Inspect dead-lettered outbox events in deterministic order.
+
+  Types: [`KernelOutboxEventOutput`](#kerneloutboxeventoutput)
+
+- **`redriveDeadLetter(id: string, resetAttempts?: boolean | undefined | null): Promise<boolean>`**
+
+  Return a dead-lettered event to the ready queue.
+
+- **`deliveryHealth(): Promise<KernelOutboxHealthOutput>`**
+
+  Return live counts of ready, leased, delayed, dead-lettered, and published events.
+
+  Types: [`KernelOutboxHealthOutput`](#kerneloutboxhealthoutput)
+
+- **`markPublished(id: string): Promise<void>`**
+
+  Acknowledge an unleased, never-scheduled event. Prefer `claimPending` + `markPublishedBy` in workers.
+
+- **`recordFailure(id: string, error: string): Promise<void>`**
+
+  Record a failure on an unleased, never-scheduled event.
 
 ### commerce.orders
 
@@ -1751,9 +1860,9 @@ Class `Inventory`.
 
   Types: [`StockLevelOutput`](#stockleveloutput)
 
-- **`adjust(sku: string, quantity: number, reason: string): Promise<void>`**
+- **`adjust(sku: string, quantity: string | number, reason: string): Promise<void>`**
 
-- **`reserve(sku: string, quantity: number, referenceType: string, referenceId: string, expiresInSeconds?: number | undefined | null): Promise<ReservationOutput>`**
+- **`reserve(sku: string, quantity: string | number, referenceType: string, referenceId: string, expiresInSeconds?: number | undefined | null): Promise<ReservationOutput>`**
 
   Types: [`ReservationOutput`](#reservationoutput)
 
@@ -3186,7 +3295,7 @@ Class `WorkOrders`.
 
   Types: [`WorkOrderOutput`](#workorderoutput)
 
-- **`complete(id: string, quantityCompleted: number): Promise<WorkOrderOutput>`**
+- **`complete(id: string, quantityCompleted: string | number): Promise<WorkOrderOutput>`**
 
   Types: [`WorkOrderOutput`](#workorderoutput)
 
@@ -3513,7 +3622,7 @@ Analytics and forecasting API
 
   Types: [`InventoryHealthOutput`](#inventoryhealthoutput)
 
-- **`lowStockItems(threshold?: number | undefined | null): Promise<Array<LowStockItemOutput>>`**
+- **`lowStockItems(threshold?: string | number | undefined | null): Promise<Array<LowStockItemOutput>>`**
 
   Get low stock items
 
@@ -3645,9 +3754,9 @@ Currency and exchange rate operations API
   formatting or validating money needs the number rather than assuming
   two: JPY, KRW and VND have none, BTC and ETH have eight.
 
-- **`format(amount: number, currencyCode: string): Promise<string>`**
+- **`format(amount: string | number, currencyCode: string): Promise<string>`**
 
-  Format an amount with currency symbol
+  Format an amount with currency symbol (accepts exact decimal string or finite number)
 
 - **`convertAmount(amount: string, from: string, to: string): Promise<string>`**
 
@@ -3982,9 +4091,15 @@ Class `Tax`.
 
   Types: [`TaxCalculationInput`](#taxcalculationinput), [`TaxCalculationOutput`](#taxcalculationoutput)
 
-- **`calculateForItem(unitPrice: number, quantity: number, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<number>`**
+- **`calculateForItem(unitPrice: string | number, quantity: string | number, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<number>`**
 
-  Calculate tax for a single item
+  Calculate tax for a single item (accepts exact decimal strings or finite numbers)
+
+  Types: [`TaxAddressInput`](#taxaddressinput)
+
+- **`calculateForItemExact(unitPrice: string, quantity: string, category: string | undefined | null, shippingAddress: TaxAddressInput): Promise<string>`**
+
+  Calculate tax for a single item without any floating-point conversion, returning an exact decimal string.
 
   Types: [`TaxAddressInput`](#taxaddressinput)
 
@@ -8480,6 +8595,7 @@ Exact-money cart item input. Monetary values are base-10 strings.
 | `originalPrice?` | `number` |  |
 | `originalPriceExact?` | `string` | Exact base-10 original price. Takes precedence over `original_price` when present. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `weight?` | `number` |  |
+| `weightExact?` | `string` | Exact base-10 item weight. Takes precedence over `weight` when present. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `requiresShipping?` | `boolean` |  |
 
 ### AddCartonInput
@@ -8863,7 +8979,7 @@ One of: `'today'`, `'yesterday'`, `'last7days'`, `'last_7_days'`, `'last30days'`
 
 | Field | Type | Description |
 |---|---|---|
-| `period?` | `AnalyticsPeriod` | Reporting window. Defaults to the last 30 days. Types: [`AnalyticsPeriod`](#analyticsperiod) |
+| `period?` | `AnalyticsPeriod` | Reporting window. Defaults to the last 30 days. `last_7_days` and `last_30_days` end now. `today`, `this_month`, `this_quarter` and `this_year` run from the start of the calendar period to now. `yesterday`, `last_month`, `last_quarter` and `last_year` are the whole calendar period before the current one. Days are UTC days. Types: [`AnalyticsPeriod`](#analyticsperiod) |
 | `granularity?` | `AnalyticsGranularity` | Bucket size for period breakdowns. Defaults to `day`. Types: [`AnalyticsGranularity`](#analyticsgranularity) |
 | `limit?` | `number` | Maximum results |
 
@@ -8960,8 +9076,10 @@ Input for applying promotions
 | `customerId?` | `string` |  |
 | `couponCodes?` | `Array<string>` |  |
 | `lineItems` | `Array<PromotionLineItemInput>` | Types: [`PromotionLineItemInput`](#promotionlineiteminput) |
-| `subtotal` | `number` |  |
-| `shippingAmount?` | `number` |  |
+| `subtotal?` | `number` | Legacy float subtotal. Prefer `subtotalExact` for money. |
+| `subtotalExact?` | `string` | Exact base-10 subtotal; takes precedence over `subtotal`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `shippingAmount?` | `number` | Legacy float shipping amount. Prefer `shippingAmountExact` for money. |
+| `shippingAmountExact?` | `string` | Exact base-10 shipping amount; takes precedence over `shippingAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `shippingCountry?` | `string` |  |
 | `shippingState?` | `string` |  |
 | `currency?` | `string` |  |
@@ -8996,6 +9114,40 @@ Result of applying promotions
 | `targetType` | `VendorCreditTargetType` | bill or payment_obligation Types: [`VendorCreditTargetType`](#vendorcredittargettype) |
 | `targetId` | `string` |  |
 | `amount` | `string` | Exact decimal string |
+
+### ApprovalFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `string` |  |
+| `requestedBy?` | `string` |  |
+| `tenantId?` | `string` |  |
+| `storeId?` | `string` |  |
+| `commandType?` | `string` |  |
+| `limit?` | `number` |  |
+
+### ApprovalRequestOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `commandType` | `string` |  |
+| `idempotencyKey` | `string` |  |
+| `requestedBy` | `string` |  |
+| `tenantId?` | `string` |  |
+| `storeId?` | `string` |  |
+| `scope` | `string` |  |
+| `reason?` | `string` |  |
+| `amountExact?` | `string` | _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `currency?` | `string` |  |
+| `payloadSummaryJson` | `string` |  |
+| `status` | `string` |  |
+| `decidedBy?` | `string` |  |
+| `decisionNote?` | `string` |  |
+| `decidedAt?` | `string` |  |
+| `expiresAt?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
 
 ### ArAgingFilterInput
 
@@ -10349,7 +10501,8 @@ One of: `'SYSTEM'`, `'SKU'`.
 |---|---|---|
 | `from` | `string` | Source currency code |
 | `to` | `string` | Target currency code |
-| `amount` | `number` | Amount to convert |
+| `amount?` | `number` | Legacy float amount. Prefer `amountExact` for exact decimal money. |
+| `amountExact?` | `string` | Exact base-10 decimal amount. Takes precedence over `amount` when present. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### CostAdjustmentFilterInput
 
@@ -10626,6 +10779,22 @@ One of: `'active'`, `'disabled'`, `'exhausted'`, `'expired'`.
 | `paymentMethod` | `string` |  |
 | `billIds` | `Array<string>` |  |
 | `notes?` | `string` |  |
+
+### CreateApprovalRequestInput
+
+| Field | Type | Description |
+|---|---|---|
+| `commandType` | `string` |  |
+| `idempotencyKey` | `string` |  |
+| `requestedBy` | `string` |  |
+| `tenantId?` | `string` |  |
+| `storeId?` | `string` |  |
+| `scope?` | `string` |  |
+| `reason?` | `string` |  |
+| `amountExact?` | `string` | Exact base-10 monetary amount string (e.g. "149.99"). _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `currency?` | `string` | ISO-4217 currency code (defaults to "USD" when `amountExact` is set). |
+| `payloadSummaryJson?` | `string` | Optional JSON object summarizing the gated command payload. |
+| `expiresAt?` | `string` | Optional RFC 3339 expiry timestamp. |
 
 ### CreateBackorderInput
 
@@ -11076,8 +11245,11 @@ A line to inspect.
 | `sku` | `string` |  |
 | `name` | `string` |  |
 | `description?` | `string` |  |
-| `initialQuantity?` | `number` |  |
-| `reorderPoint?` | `number` |  |
+| `unitOfMeasure?` | `string` |  |
+| `initialQuantity?` | `string \| number` |  |
+| `locationId?` | `number` |  |
+| `reorderPoint?` | `string \| number` |  |
+| `safetyStock?` | `string \| number` |  |
 
 ### CreateInvoiceInput
 
@@ -11444,9 +11616,11 @@ Input for creating a promotion
 | `buyQuantity?` | `number` | Buy X quantity (for BOGO) |
 | `getQuantity?` | `number` | Get Y quantity (for BOGO) |
 | `getDiscountPercent?` | `number` | Discount on "get" items (1.0 = free, 0.5 = 50% off) |
+| `getDiscountPercentExact?` | `string` | Exact base-10 discount percent on "get" items. Takes precedence over `getDiscountPercent`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `tiers?` | `string` | Tiered discount rules as JSON |
 | `bundleProductIds?` | `Array<string>` | Bundle product IDs as JSON array |
 | `bundleDiscount?` | `number` | Bundle discount |
+| `bundleDiscountExact?` | `string` | Exact base-10 bundle discount. Takes precedence over `bundleDiscount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `startsAt?` | `string` | Start date (RFC3339) |
 | `endsAt?` | `string` | End date (RFC3339) |
 | `totalUsageLimit?` | `number` | Total usage limit |
@@ -11478,7 +11652,8 @@ Input for creating a promotion
 |---|---|---|
 | `sku` | `string` |  |
 | `name` | `string` |  |
-| `quantity` | `number` |  |
+| `quantity?` | `number` | Legacy float quantity. Prefer `quantityExact` for exact decimal quantities. |
+| `quantityExact?` | `string` | Exact base-10 quantity; takes precedence over `quantity`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `unitCost?` | `number` | Legacy float input. Prefer `unitCostExact` for money. |
 | `unitCostExact?` | `string` | Exact base-10 unit cost; takes precedence over `unitCost`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
@@ -11680,6 +11855,7 @@ Exact-money refund input for agent and financial integrations.
 | `trackingNumber?` | `string` |  |
 | `recipientEmail?` | `string` |  |
 | `recipientPhone?` | `string` |  |
+| `estimatedDelivery?` | `string` | When the shipment is expected to arrive, as an RFC 3339 timestamp. On-time delivery is measured against it. |
 | `items?` | `Array<CreateShipmentItemInput>` | Order-linked manifest items, validated atomically with shipment creation. Types: [`CreateShipmentItemInput`](#createshipmentiteminput) |
 
 ### CreateShipmentItemInput
@@ -11690,7 +11866,8 @@ Exact-money refund input for agent and financial integrations.
 | `productId?` | `string` |  |
 | `sku` | `string` |  |
 | `name` | `string` |  |
-| `quantity` | `number` | Positive integer, at most 2147483647; fractional values are refused. |
+| `quantity?` | `number` | Positive integer, at most 2147483647; fractional values are refused. |
+| `quantityExact?` | `string` | Exact integer quantity string; takes precedence over `quantity`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### CreateShippingZoneInput
 
@@ -11723,6 +11900,7 @@ Exact-money refund input for agent and financial integrations.
 | `paymentMethodId?` | `string` |  |
 | `skipTrial?` | `boolean` |  |
 | `price?` | `number` |  |
+| `priceExact?` | `string` | Exact base-10 subscription price; takes precedence over `price`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `couponCode?` | `string` |  |
 | `startDate?` | `string` |  |
 
@@ -11745,7 +11923,9 @@ Exact-money refund input for agent and financial integrations.
 | `minCycles?` | `number` |  |
 | `maxCycles?` | `number` |  |
 | `discountPercent?` | `number` |  |
+| `discountPercentExact?` | `string` | Exact base-10 discount percent; takes precedence over `discountPercent`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `discountAmount?` | `number` |  |
+| `discountAmountExact?` | `string` | Exact base-10 discount amount; takes precedence over `discountAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### CreateSupplierInput
 
@@ -11783,8 +11963,11 @@ Exact-money refund input for agent and financial integrations.
 | `isCompound?` | `boolean` |  |
 | `priority?` | `number` |  |
 | `thresholdMin?` | `number` |  |
+| `thresholdMinExact?` | `string` | Exact base-10 threshold minimum; takes precedence over `thresholdMin`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `thresholdMax?` | `number` |  |
+| `thresholdMaxExact?` | `string` | Exact base-10 threshold maximum; takes precedence over `thresholdMax`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `fixedAmount?` | `number` |  |
+| `fixedAmountExact?` | `string` | Exact base-10 fixed tax amount; takes precedence over `fixedAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `effectiveFrom` | `string` |  |
 | `effectiveTo?` | `string` |  |
 
@@ -11948,6 +12131,8 @@ Exact-money refund input for agent and financial integrations.
 | `bomId?` | `string` |  |
 | `quantityToBuild?` | `number` |  |
 | `priority?` | `WorkOrderPriority` | Anything other than a recognised priority uses the engine default (`normal`). Types: [`WorkOrderPriority`](#workorderpriority) |
+| `scheduledStart?` | `string` | Planned start, as an RFC 3339 timestamp. |
+| `scheduledEnd?` | `string` | Planned end, as an RFC 3339 timestamp. |
 | `notes?` | `string` |  |
 
 ### CreateWorkOrderTaskInput
@@ -13123,12 +13308,12 @@ One of: `'velocity_spike'`, `'address_mismatch'`, `'high_value_first_order'`, `'
 
 | Field | Type | Description |
 |---|---|---|
-| `avgTimeToShipHours?` | `number` |  |
-| `avgTimeToDeliverHours?` | `number` |  |
-| `onTimeShippingPercent?` | `number` |  |
-| `onTimeDeliveryPercent?` | `number` |  |
-| `shippedToday` | `number` |  |
-| `awaitingShipment` | `number` |  |
+| `avgTimeToShipHours?` | `number` | Mean hours from an order being placed to its shipment being handed to the carrier, over the shipments shipped in the period. Absent when nothing shipped in the period. |
+| `avgTimeToDeliverHours?` | `number` | Mean hours from a shipment being handed to the carrier to its delivery, over the shipments delivered in the period. Absent when nothing was delivered in the period. |
+| `onTimeShippingPercent?` | `number` | Always absent: nothing records the date an order was promised to ship by. |
+| `onTimeDeliveryPercent?` | `number` | Of the shipments delivered in the period that carried an estimated delivery time, the percentage delivered at or before it. Absent when there were none. |
+| `shippedToday` | `number` | Orders now in `shipped` status that were last updated today (UTC), whatever period was asked for. |
+| `awaitingShipment` | `number` | Orders now in `confirmed` or `processing` status, whatever period was asked for. |
 
 ### FulfillmentStatus
 
@@ -14316,10 +14501,10 @@ Types: [`KernelCommandEnvelope`](#kernelcommandenvelope), [`KernelHostCommandTyp
 ### KernelHostCommandType
 
 ```ts
-type KernelHostCommandType = 'host.a2a_accept_quote' | 'host.a2a_add_rule' | 'host.a2a_batch_pay' | 'host.a2a_batch_request_quotes' | 'host.a2a_billing_start' | 'host.a2a_billing_stop' | 'host.a2a_billing_tick' | 'host.a2a_cancel_agent_subscription' | 'host.a2a_cancel_scheduled' | 'host.a2a_configure_webhooks' | 'host.a2a_counter_quote' | 'host.a2a_create_agent_subscription' | 'host.a2a_create_conditional_payment' | 'host.a2a_create_split_payment' | 'host.a2a_decline_quote' | 'host.a2a_delegate_task' | 'host.a2a_dispute_resolver_start' | 'host.a2a_dispute_resolver_tick' | 'host.a2a_escrow_process_all' | 'host.a2a_execute_split_payment' | 'host.a2a_fulfill_quote' | 'host.a2a_list_webhook_dlq' | 'host.a2a_marketplace_auto_award' | 'host.a2a_marketplace_maintenance' | 'host.a2a_notification_retry_all' | 'host.a2a_pause_agent_subscription' | 'host.a2a_pay' | 'host.a2a_pay_request' | 'host.a2a_process_subscription_billing' | 'host.a2a_provide_quote' | 'host.a2a_purge_dlq' | 'host.a2a_quarantine_failed_webhooks' | 'host.a2a_rate_agent' | 'host.a2a_register_service' | 'host.a2a_remember_interaction' | 'host.a2a_replay_dlq_entry' | 'host.a2a_replay_notification' | 'host.a2a_request_payment' | 'host.a2a_request_quote' | 'host.a2a_respond_to_feedback' | 'host.a2a_respond_to_task' | 'host.a2a_resume_agent_subscription' | 'host.a2a_revise_quote' | 'host.a2a_saga_cancel' | 'host.a2a_saga_execute' | 'host.a2a_save_checkpoint' | 'host.a2a_scatter' | 'host.a2a_schedule_action' | 'host.a2a_send_message' | 'host.a2a_send_notification' | 'host.a2a_settle_conditional_payment' | 'host.a2a_sla_enforce' | 'host.a2a_sla_enforce_all' | 'host.a2a_submit_response' | 'host.a2a_subscribe_events' | 'host.agent_attach_sla' | 'host.agent_award_rfq' | 'host.agent_broadcast_rfq' | 'host.agent_create_escrow_deal' | 'host.agent_create_runtime' | 'host.agent_create_split_deal' | 'host.agent_create_workflow' | 'host.agent_destroy_runtime' | 'host.agent_enable_settlement' | 'host.agent_execute_workflow' | 'host.agent_instant_checkout' | 'host.agent_key_generate' | 'host.agent_key_rotate' | 'host.agent_rate_counterparty' | 'host.agent_receipt_dispute' | 'host.agent_receipt_purchase' | 'host.agent_receipt_refund' | 'host.agent_receipt_release' | 'host.agent_receipt_request_payout' | 'host.agent_receipt_resolve' | 'host.agent_receipt_sweep_yield' | 'host.agent_register_service' | 'host.agent_reset_all_breakers' | 'host.agent_reset_breaker' | 'host.agent_set_dynamic_pricing' | 'host.agent_set_spending_limits' | 'host.agent_set_strategy' | 'host.agent_start_loop' | 'host.agent_stop_loop' | 'host.agent_subscribe_to_service' | 'host.agent_tick' | 'host.agent_trip_all_breakers' | 'host.agent_trip_breaker' | 'host.audit_anchor_pq_finality' | 'host.audit_export' | 'host.audit_retention' | 'host.backup_database' | 'host.cancel_payment_intent' | 'host.capture_payment_intent' | 'host.certify_wasm_connector' | 'host.checkout_with_crypto' | 'host.commit_tax_transaction' | 'host.configure_adyen_webhooks' | 'host.configure_checkout_com_webhooks' | 'host.configure_stripe_webhooks' | 'host.configure_woocommerce_webhooks' | 'host.create_payment_intent' | 'host.create_payment_link' | 'host.create_payment_settlement_batch' | 'host.create_shipping_label' | 'host.create_stablecoin_payment' | 'host.delegate_to_agent' | 'host.delete_gdpr_data' | 'host.erc8004_link_wallet' | 'host.erc8004_register_identity' | 'host.execute_wasm_connector' | 'host.export_audit_trail' | 'host.export_full_data' | 'host.export_gdpr_data' | 'host.express_checkout' | 'host.generate_1099k' | 'host.handle_fulfillment_exception' | 'host.import_csv' | 'host.import_full_data' | 'host.import_json' | 'host.import_shopify_data' | 'host.import_shopify_shadow_data' | 'host.import_woocommerce_data' | 'host.ingest_payment_provider_webhook' | 'host.ingest_shipping_provider_webhook' | 'host.ingest_tax_provider_webhook' | 'host.install_wasm_connector' | 'host.load_policy_file' | 'host.publish_product_catalog' | 'host.publish_wasm_connector' | 'host.refund_payment_intent' | 'host.register_agent_card' | 'host.register_policy_template' | 'host.restore_database' | 'host.revoke_payment_link' | 'host.sign_wasm_connector_attestation' | 'host.soc2_evidence' | 'host.sync_full' | 'host.sync_pull' | 'host.sync_push' | 'host.sync_rebase' | 'host.sync_resolve' | 'host.sync_retry_failed' | 'host.treasury_buy' | 'host.treasury_deposit' | 'host.treasury_register_token' | 'host.uninstall_wasm_connector' | 'host.vector_clear' | 'host.vector_clear_all' | 'host.vector_index_all_customers' | 'host.vector_index_all_inventory' | 'host.vector_index_all_orders' | 'host.vector_index_all_products' | 'host.vector_index_customer' | 'host.vector_index_inventory' | 'host.vector_index_order' | 'host.vector_index_product' | 'host.vector_reindex_all' | 'host.verify_agent' | 'host.void_shipping_label' | 'host.void_tax_transaction' | 'host.x402_create_payment_intent' | 'host.x402_credit_debit' | 'host.x402_credit_deposit' | 'host.x402_execute_agent_payment' | 'host.x402_record_incoming_settlement' | 'host.x402_settle_intent_onchain' | 'host.x402_sign_intent'
+type KernelHostCommandType = 'host.a2a_accept_quote' | 'host.a2a_add_rule' | 'host.a2a_batch_pay' | 'host.a2a_batch_request_quotes' | 'host.a2a_billing_start' | 'host.a2a_billing_stop' | 'host.a2a_billing_tick' | 'host.a2a_cancel_agent_subscription' | 'host.a2a_cancel_scheduled' | 'host.a2a_configure_webhooks' | 'host.a2a_counter_quote' | 'host.a2a_create_agent_subscription' | 'host.a2a_create_conditional_payment' | 'host.a2a_create_split_payment' | 'host.a2a_decline_quote' | 'host.a2a_delegate_task' | 'host.a2a_dispute_resolver_start' | 'host.a2a_dispute_resolver_tick' | 'host.a2a_escrow_process_all' | 'host.a2a_execute_split_payment' | 'host.a2a_fulfill_quote' | 'host.a2a_list_webhook_dlq' | 'host.a2a_marketplace_auto_award' | 'host.a2a_marketplace_maintenance' | 'host.a2a_notification_retry_all' | 'host.a2a_pause_agent_subscription' | 'host.a2a_pay' | 'host.a2a_pay_request' | 'host.a2a_process_subscription_billing' | 'host.a2a_provide_quote' | 'host.a2a_purge_dlq' | 'host.a2a_quarantine_failed_webhooks' | 'host.a2a_rate_agent' | 'host.a2a_register_service' | 'host.a2a_remember_interaction' | 'host.a2a_replay_dlq_entry' | 'host.a2a_replay_notification' | 'host.a2a_request_payment' | 'host.a2a_request_quote' | 'host.a2a_respond_to_feedback' | 'host.a2a_respond_to_task' | 'host.a2a_resume_agent_subscription' | 'host.a2a_revise_quote' | 'host.a2a_saga_cancel' | 'host.a2a_saga_execute' | 'host.a2a_save_checkpoint' | 'host.a2a_scatter' | 'host.a2a_schedule_action' | 'host.a2a_send_message' | 'host.a2a_send_notification' | 'host.a2a_settle_conditional_payment' | 'host.a2a_sla_enforce' | 'host.a2a_sla_enforce_all' | 'host.a2a_submit_response' | 'host.a2a_subscribe_events' | 'host.agent_attach_sla' | 'host.agent_award_rfq' | 'host.agent_broadcast_rfq' | 'host.agent_create_escrow_deal' | 'host.agent_create_runtime' | 'host.agent_create_split_deal' | 'host.agent_create_workflow' | 'host.agent_destroy_runtime' | 'host.agent_enable_settlement' | 'host.agent_execute_workflow' | 'host.agent_instant_checkout' | 'host.agent_key_generate' | 'host.agent_key_rotate' | 'host.agent_rate_counterparty' | 'host.agent_receipt_dispute' | 'host.agent_receipt_purchase' | 'host.agent_receipt_refund' | 'host.agent_receipt_release' | 'host.agent_receipt_request_payout' | 'host.agent_receipt_resolve' | 'host.agent_receipt_sweep_yield' | 'host.agent_register_service' | 'host.agent_reset_all_breakers' | 'host.agent_reset_breaker' | 'host.agent_set_dynamic_pricing' | 'host.agent_set_spending_limits' | 'host.agent_set_strategy' | 'host.agent_start_loop' | 'host.agent_stop_loop' | 'host.agent_subscribe_to_service' | 'host.agent_tick' | 'host.agent_trip_all_breakers' | 'host.agent_trip_breaker' | 'host.audit_anchor_pq_finality' | 'host.audit_export' | 'host.audit_retention' | 'host.backup_database' | 'host.cancel_payment_intent' | 'host.capture_payment_intent' | 'host.certify_wasm_connector' | 'host.checkout_with_crypto' | 'host.commit_tax_transaction' | 'host.configure_adyen_webhooks' | 'host.configure_checkout_com_webhooks' | 'host.configure_stripe_webhooks' | 'host.configure_woocommerce_webhooks' | 'host.create_payment_intent' | 'host.create_payment_link' | 'host.create_payment_settlement_batch' | 'host.create_shipping_label' | 'host.create_stablecoin_payment' | 'host.delegate_to_agent' | 'host.delete_gdpr_data' | 'host.erc8004_link_wallet' | 'host.erc8004_register_identity' | 'host.execute_wasm_connector' | 'host.export_audit_trail' | 'host.export_full_data' | 'host.export_gdpr_data' | 'host.express_checkout' | 'host.generate_1099k' | 'host.handle_fulfillment_exception' | 'host.import_csv' | 'host.import_full_data' | 'host.import_json' | 'host.import_shopify_data' | 'host.import_shopify_shadow_data' | 'host.import_woocommerce_data' | 'host.ingest_payment_provider_webhook' | 'host.ingest_shipping_provider_webhook' | 'host.ingest_tax_provider_webhook' | 'host.install_wasm_connector' | 'host.kernel_create_approval' | 'host.kernel_decide_approval' | 'host.load_policy_file' | 'host.outbox_redrive_dead_letter' | 'host.publish_product_catalog' | 'host.publish_wasm_connector' | 'host.refund_payment_intent' | 'host.register_agent_card' | 'host.register_policy_template' | 'host.restore_database' | 'host.revoke_payment_link' | 'host.sign_wasm_connector_attestation' | 'host.soc2_evidence' | 'host.sync_full' | 'host.sync_pull' | 'host.sync_push' | 'host.sync_rebase' | 'host.sync_resolve' | 'host.sync_retry_failed' | 'host.treasury_buy' | 'host.treasury_deposit' | 'host.treasury_register_token' | 'host.uninstall_wasm_connector' | 'host.vector_clear' | 'host.vector_clear_all' | 'host.vector_index_all_customers' | 'host.vector_index_all_inventory' | 'host.vector_index_all_orders' | 'host.vector_index_all_products' | 'host.vector_index_customer' | 'host.vector_index_inventory' | 'host.vector_index_order' | 'host.vector_index_product' | 'host.vector_reindex_all' | 'host.verify_agent' | 'host.void_shipping_label' | 'host.void_tax_transaction' | 'host.x402_create_payment_intent' | 'host.x402_credit_debit' | 'host.x402_credit_deposit' | 'host.x402_execute_agent_payment' | 'host.x402_record_incoming_settlement' | 'host.x402_settle_intent_onchain' | 'host.x402_sign_intent'
 ```
 
-One of: `'host.a2a_accept_quote'`, `'host.a2a_add_rule'`, `'host.a2a_batch_pay'`, `'host.a2a_batch_request_quotes'`, `'host.a2a_billing_start'`, `'host.a2a_billing_stop'`, `'host.a2a_billing_tick'`, `'host.a2a_cancel_agent_subscription'`, `'host.a2a_cancel_scheduled'`, `'host.a2a_configure_webhooks'`, `'host.a2a_counter_quote'`, `'host.a2a_create_agent_subscription'`, `'host.a2a_create_conditional_payment'`, `'host.a2a_create_split_payment'`, `'host.a2a_decline_quote'`, `'host.a2a_delegate_task'`, `'host.a2a_dispute_resolver_start'`, `'host.a2a_dispute_resolver_tick'`, `'host.a2a_escrow_process_all'`, `'host.a2a_execute_split_payment'`, `'host.a2a_fulfill_quote'`, `'host.a2a_list_webhook_dlq'`, `'host.a2a_marketplace_auto_award'`, `'host.a2a_marketplace_maintenance'`, `'host.a2a_notification_retry_all'`, `'host.a2a_pause_agent_subscription'`, `'host.a2a_pay'`, `'host.a2a_pay_request'`, `'host.a2a_process_subscription_billing'`, `'host.a2a_provide_quote'`, `'host.a2a_purge_dlq'`, `'host.a2a_quarantine_failed_webhooks'`, `'host.a2a_rate_agent'`, `'host.a2a_register_service'`, `'host.a2a_remember_interaction'`, `'host.a2a_replay_dlq_entry'`, `'host.a2a_replay_notification'`, `'host.a2a_request_payment'`, `'host.a2a_request_quote'`, `'host.a2a_respond_to_feedback'`, `'host.a2a_respond_to_task'`, `'host.a2a_resume_agent_subscription'`, `'host.a2a_revise_quote'`, `'host.a2a_saga_cancel'`, `'host.a2a_saga_execute'`, `'host.a2a_save_checkpoint'`, `'host.a2a_scatter'`, `'host.a2a_schedule_action'`, `'host.a2a_send_message'`, `'host.a2a_send_notification'`, `'host.a2a_settle_conditional_payment'`, `'host.a2a_sla_enforce'`, `'host.a2a_sla_enforce_all'`, `'host.a2a_submit_response'`, `'host.a2a_subscribe_events'`, `'host.agent_attach_sla'`, `'host.agent_award_rfq'`, `'host.agent_broadcast_rfq'`, `'host.agent_create_escrow_deal'`, `'host.agent_create_runtime'`, `'host.agent_create_split_deal'`, `'host.agent_create_workflow'`, `'host.agent_destroy_runtime'`, `'host.agent_enable_settlement'`, `'host.agent_execute_workflow'`, `'host.agent_instant_checkout'`, `'host.agent_key_generate'`, `'host.agent_key_rotate'`, `'host.agent_rate_counterparty'`, `'host.agent_receipt_dispute'`, `'host.agent_receipt_purchase'`, `'host.agent_receipt_refund'`, `'host.agent_receipt_release'`, `'host.agent_receipt_request_payout'`, `'host.agent_receipt_resolve'`, `'host.agent_receipt_sweep_yield'`, `'host.agent_register_service'`, `'host.agent_reset_all_breakers'`, `'host.agent_reset_breaker'`, `'host.agent_set_dynamic_pricing'`, `'host.agent_set_spending_limits'`, `'host.agent_set_strategy'`, `'host.agent_start_loop'`, `'host.agent_stop_loop'`, `'host.agent_subscribe_to_service'`, `'host.agent_tick'`, `'host.agent_trip_all_breakers'`, `'host.agent_trip_breaker'`, `'host.audit_anchor_pq_finality'`, `'host.audit_export'`, `'host.audit_retention'`, `'host.backup_database'`, `'host.cancel_payment_intent'`, `'host.capture_payment_intent'`, `'host.certify_wasm_connector'`, `'host.checkout_with_crypto'`, `'host.commit_tax_transaction'`, `'host.configure_adyen_webhooks'`, `'host.configure_checkout_com_webhooks'`, `'host.configure_stripe_webhooks'`, `'host.configure_woocommerce_webhooks'`, `'host.create_payment_intent'`, `'host.create_payment_link'`, `'host.create_payment_settlement_batch'`, `'host.create_shipping_label'`, `'host.create_stablecoin_payment'`, `'host.delegate_to_agent'`, `'host.delete_gdpr_data'`, `'host.erc8004_link_wallet'`, `'host.erc8004_register_identity'`, `'host.execute_wasm_connector'`, `'host.export_audit_trail'`, `'host.export_full_data'`, `'host.export_gdpr_data'`, `'host.express_checkout'`, `'host.generate_1099k'`, `'host.handle_fulfillment_exception'`, `'host.import_csv'`, `'host.import_full_data'`, `'host.import_json'`, `'host.import_shopify_data'`, `'host.import_shopify_shadow_data'`, `'host.import_woocommerce_data'`, `'host.ingest_payment_provider_webhook'`, `'host.ingest_shipping_provider_webhook'`, `'host.ingest_tax_provider_webhook'`, `'host.install_wasm_connector'`, `'host.load_policy_file'`, `'host.publish_product_catalog'`, `'host.publish_wasm_connector'`, `'host.refund_payment_intent'`, `'host.register_agent_card'`, `'host.register_policy_template'`, `'host.restore_database'`, `'host.revoke_payment_link'`, `'host.sign_wasm_connector_attestation'`, `'host.soc2_evidence'`, `'host.sync_full'`, `'host.sync_pull'`, `'host.sync_push'`, `'host.sync_rebase'`, `'host.sync_resolve'`, `'host.sync_retry_failed'`, `'host.treasury_buy'`, `'host.treasury_deposit'`, `'host.treasury_register_token'`, `'host.uninstall_wasm_connector'`, `'host.vector_clear'`, `'host.vector_clear_all'`, `'host.vector_index_all_customers'`, `'host.vector_index_all_inventory'`, `'host.vector_index_all_orders'`, `'host.vector_index_all_products'`, `'host.vector_index_customer'`, `'host.vector_index_inventory'`, `'host.vector_index_order'`, `'host.vector_index_product'`, `'host.vector_reindex_all'`, `'host.verify_agent'`, `'host.void_shipping_label'`, `'host.void_tax_transaction'`, `'host.x402_create_payment_intent'`, `'host.x402_credit_debit'`, `'host.x402_credit_deposit'`, `'host.x402_execute_agent_payment'`, `'host.x402_record_incoming_settlement'`, `'host.x402_settle_intent_onchain'`, `'host.x402_sign_intent'`.
+One of: `'host.a2a_accept_quote'`, `'host.a2a_add_rule'`, `'host.a2a_batch_pay'`, `'host.a2a_batch_request_quotes'`, `'host.a2a_billing_start'`, `'host.a2a_billing_stop'`, `'host.a2a_billing_tick'`, `'host.a2a_cancel_agent_subscription'`, `'host.a2a_cancel_scheduled'`, `'host.a2a_configure_webhooks'`, `'host.a2a_counter_quote'`, `'host.a2a_create_agent_subscription'`, `'host.a2a_create_conditional_payment'`, `'host.a2a_create_split_payment'`, `'host.a2a_decline_quote'`, `'host.a2a_delegate_task'`, `'host.a2a_dispute_resolver_start'`, `'host.a2a_dispute_resolver_tick'`, `'host.a2a_escrow_process_all'`, `'host.a2a_execute_split_payment'`, `'host.a2a_fulfill_quote'`, `'host.a2a_list_webhook_dlq'`, `'host.a2a_marketplace_auto_award'`, `'host.a2a_marketplace_maintenance'`, `'host.a2a_notification_retry_all'`, `'host.a2a_pause_agent_subscription'`, `'host.a2a_pay'`, `'host.a2a_pay_request'`, `'host.a2a_process_subscription_billing'`, `'host.a2a_provide_quote'`, `'host.a2a_purge_dlq'`, `'host.a2a_quarantine_failed_webhooks'`, `'host.a2a_rate_agent'`, `'host.a2a_register_service'`, `'host.a2a_remember_interaction'`, `'host.a2a_replay_dlq_entry'`, `'host.a2a_replay_notification'`, `'host.a2a_request_payment'`, `'host.a2a_request_quote'`, `'host.a2a_respond_to_feedback'`, `'host.a2a_respond_to_task'`, `'host.a2a_resume_agent_subscription'`, `'host.a2a_revise_quote'`, `'host.a2a_saga_cancel'`, `'host.a2a_saga_execute'`, `'host.a2a_save_checkpoint'`, `'host.a2a_scatter'`, `'host.a2a_schedule_action'`, `'host.a2a_send_message'`, `'host.a2a_send_notification'`, `'host.a2a_settle_conditional_payment'`, `'host.a2a_sla_enforce'`, `'host.a2a_sla_enforce_all'`, `'host.a2a_submit_response'`, `'host.a2a_subscribe_events'`, `'host.agent_attach_sla'`, `'host.agent_award_rfq'`, `'host.agent_broadcast_rfq'`, `'host.agent_create_escrow_deal'`, `'host.agent_create_runtime'`, `'host.agent_create_split_deal'`, `'host.agent_create_workflow'`, `'host.agent_destroy_runtime'`, `'host.agent_enable_settlement'`, `'host.agent_execute_workflow'`, `'host.agent_instant_checkout'`, `'host.agent_key_generate'`, `'host.agent_key_rotate'`, `'host.agent_rate_counterparty'`, `'host.agent_receipt_dispute'`, `'host.agent_receipt_purchase'`, `'host.agent_receipt_refund'`, `'host.agent_receipt_release'`, `'host.agent_receipt_request_payout'`, `'host.agent_receipt_resolve'`, `'host.agent_receipt_sweep_yield'`, `'host.agent_register_service'`, `'host.agent_reset_all_breakers'`, `'host.agent_reset_breaker'`, `'host.agent_set_dynamic_pricing'`, `'host.agent_set_spending_limits'`, `'host.agent_set_strategy'`, `'host.agent_start_loop'`, `'host.agent_stop_loop'`, `'host.agent_subscribe_to_service'`, `'host.agent_tick'`, `'host.agent_trip_all_breakers'`, `'host.agent_trip_breaker'`, `'host.audit_anchor_pq_finality'`, `'host.audit_export'`, `'host.audit_retention'`, `'host.backup_database'`, `'host.cancel_payment_intent'`, `'host.capture_payment_intent'`, `'host.certify_wasm_connector'`, `'host.checkout_with_crypto'`, `'host.commit_tax_transaction'`, `'host.configure_adyen_webhooks'`, `'host.configure_checkout_com_webhooks'`, `'host.configure_stripe_webhooks'`, `'host.configure_woocommerce_webhooks'`, `'host.create_payment_intent'`, `'host.create_payment_link'`, `'host.create_payment_settlement_batch'`, `'host.create_shipping_label'`, `'host.create_stablecoin_payment'`, `'host.delegate_to_agent'`, `'host.delete_gdpr_data'`, `'host.erc8004_link_wallet'`, `'host.erc8004_register_identity'`, `'host.execute_wasm_connector'`, `'host.export_audit_trail'`, `'host.export_full_data'`, `'host.export_gdpr_data'`, `'host.express_checkout'`, `'host.generate_1099k'`, `'host.handle_fulfillment_exception'`, `'host.import_csv'`, `'host.import_full_data'`, `'host.import_json'`, `'host.import_shopify_data'`, `'host.import_shopify_shadow_data'`, `'host.import_woocommerce_data'`, `'host.ingest_payment_provider_webhook'`, `'host.ingest_shipping_provider_webhook'`, `'host.ingest_tax_provider_webhook'`, `'host.install_wasm_connector'`, `'host.kernel_create_approval'`, `'host.kernel_decide_approval'`, `'host.load_policy_file'`, `'host.outbox_redrive_dead_letter'`, `'host.publish_product_catalog'`, `'host.publish_wasm_connector'`, `'host.refund_payment_intent'`, `'host.register_agent_card'`, `'host.register_policy_template'`, `'host.restore_database'`, `'host.revoke_payment_link'`, `'host.sign_wasm_connector_attestation'`, `'host.soc2_evidence'`, `'host.sync_full'`, `'host.sync_pull'`, `'host.sync_push'`, `'host.sync_rebase'`, `'host.sync_resolve'`, `'host.sync_retry_failed'`, `'host.treasury_buy'`, `'host.treasury_deposit'`, `'host.treasury_register_token'`, `'host.uninstall_wasm_connector'`, `'host.vector_clear'`, `'host.vector_clear_all'`, `'host.vector_index_all_customers'`, `'host.vector_index_all_inventory'`, `'host.vector_index_all_orders'`, `'host.vector_index_all_products'`, `'host.vector_index_customer'`, `'host.vector_index_inventory'`, `'host.vector_index_order'`, `'host.vector_index_product'`, `'host.vector_reindex_all'`, `'host.verify_agent'`, `'host.void_shipping_label'`, `'host.void_tax_transaction'`, `'host.x402_create_payment_intent'`, `'host.x402_credit_debit'`, `'host.x402_credit_deposit'`, `'host.x402_execute_agent_payment'`, `'host.x402_record_incoming_settlement'`, `'host.x402_settle_intent_onchain'`, `'host.x402_sign_intent'`.
 
 ### KernelHostEvidence
 
@@ -14397,6 +14582,42 @@ type KernelOrderStatus = 'pending' | 'confirmed' | 'processing' | 'partially_shi
 ```
 
 One of: `'pending'`, `'confirmed'`, `'processing'`, `'partially_shipped'`, `'shipped'`, `'delivered'`, `'cancelled'`, `'refunded'`.
+
+### KernelOutboxEventOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `eventType` | `string` |  |
+| `aggregateType` | `string` |  |
+| `aggregateId` | `string` |  |
+| `payloadJson` | `string` |  |
+| `commandId?` | `string` |  |
+| `idempotencyKey?` | `string` |  |
+| `principalType?` | `string` |  |
+| `principalId?` | `string` |  |
+| `correlationId?` | `string` |  |
+| `causationId?` | `string` |  |
+| `createdAt` | `string` |  |
+| `publishedAt?` | `string` |  |
+| `attempts` | `number` |  |
+| `lastError?` | `string` |  |
+| `leaseOwner?` | `string` |  |
+| `leaseExpiresAt?` | `string` |  |
+| `nextAttemptAt?` | `string` |  |
+| `deadLetteredAt?` | `string` |  |
+| `tier` | `string` |  |
+
+### KernelOutboxHealthOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `ready` | `number` |  |
+| `leased` | `number` |  |
+| `delayed` | `number` |  |
+| `deadLettered` | `number` |  |
+| `published` | `number` |  |
+| `pendingTotal` | `number` |  |
 
 ### KernelPaymentMethodType
 
@@ -16025,8 +16246,10 @@ Line item input for promotion calculation
 | `sku?` | `string` |  |
 | `categoryIds?` | `Array<string>` |  |
 | `quantity` | `number` |  |
-| `unitPrice` | `number` |  |
-| `lineTotal` | `number` |  |
+| `unitPrice?` | `number` | Legacy float unit price. Prefer `unitPriceExact` for money. |
+| `unitPriceExact?` | `string` | Exact base-10 unit price; takes precedence over `unitPrice`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `lineTotal?` | `number` | Legacy float line total. Prefer `lineTotalExact` for money. |
+| `lineTotalExact?` | `string` | Exact base-10 line total; takes precedence over `lineTotal`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### PromotionOutput
 
@@ -17102,6 +17325,10 @@ Result of a server-side routed card operation.
 | `averageOrderValueExact` | `string` | Exact base-10 average order value, straight from the engine's `Decimal`. Prefer this field for money. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `itemsSold` | `number` |  |
 | `uniqueCustomers` | `number` |  |
+| `revenueChangePercent?` | `number` | Change in revenue from the period of the same length that ended where this one starts, in percent. 100 when that period had no revenue and this one has some. |
+| `orderCountChangePercent?` | `number` | Change in the number of orders from the period of the same length that ended where this one starts, in percent. |
+| `periodStart?` | `string` | The first instant the summary covers (RFC 3339, UTC). |
+| `periodEnd?` | `string` | The last instant the summary covers (RFC 3339, UTC). A period that is still running ends at the time of the call. |
 
 ### SearchConfigFilterInput
 
@@ -17520,6 +17747,9 @@ Types: [`ShipmentMethod`](#shipmentmethod)
 | `recipientPhone?` | `string` |  |
 | `shippingAddress` | `string` |  |
 | `notes?` | `string` |  |
+| `shippedAt?` | `string` | When the shipment was handed to the carrier, as an RFC 3339 timestamp. |
+| `estimatedDelivery?` | `string` | When the shipment is expected to arrive, as an RFC 3339 timestamp. |
+| `deliveredAt?` | `string` | When the shipment was delivered, as an RFC 3339 timestamp. |
 | `items` | `Array<ShipmentItemOutput>` | Persisted tracking contents; does not reserve inventory or fulfill order lines. Types: [`ShipmentItemOutput`](#shipmentitemoutput) |
 | `version` | `number` |  |
 | `createdAt` | `string` |  |
@@ -18120,6 +18350,7 @@ Filter for `purchaseOrders.listSuppliers()`
 | `billingAddress?` | `TaxAddressInput` | Types: [`TaxAddressInput`](#taxaddressinput) |
 | `customerId?` | `string` |  |
 | `shippingAmount?` | `number` |  |
+| `shippingAmountExact?` | `string` | Exact base-10 shipping amount; takes precedence over `shippingAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `currency?` | `string` |  |
 | `transactionDate?` | `string` |  |
 | `pricesIncludeTax?` | `boolean` |  |
@@ -18250,9 +18481,12 @@ One of: `'country'`, `'state'`, `'county'`, `'city'`, `'district'`, `'special'`.
 | `id` | `string` |  |
 | `sku?` | `string` |  |
 | `productId?` | `string` |  |
-| `quantity` | `number` |  |
-| `unitPrice` | `number` |  |
+| `quantity?` | `number` | Legacy float quantity. Prefer `quantityExact` for exact decimal quantities. |
+| `quantityExact?` | `string` | Exact base-10 quantity; takes precedence over `quantity`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `unitPrice?` | `number` | Legacy float unit price. Prefer `unitPriceExact` for money. |
+| `unitPriceExact?` | `string` | Exact base-10 unit price; takes precedence over `unitPrice`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `discountAmount?` | `number` |  |
+| `discountAmountExact?` | `string` | Exact base-10 discount amount; takes precedence over `discountAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `taxCategory?` | `ProductTaxCategory` | Types: [`ProductTaxCategory`](#producttaxcategory) |
 | `taxCode?` | `string` |  |
 | `description?` | `string` |  |
@@ -19058,6 +19292,7 @@ Patch supported shipment fields through the native repository.
 | `recipientEmail?` | `string` |  |
 | `recipientPhone?` | `string` |  |
 | `shippingAddress?` | `string` |  |
+| `estimatedDelivery?` | `string` | When the shipment is expected to arrive, as an RFC 3339 timestamp. |
 | `notes?` | `string` |  |
 
 ### UpdateShippingZoneInput
@@ -19077,10 +19312,13 @@ Patch supported shipment fields through the native repository.
 |---|---|---|
 | `status?` | `SubscriptionStatus` | Types: [`SubscriptionStatus`](#subscriptionstatus) |
 | `price?` | `number` |  |
+| `priceExact?` | `string` | Exact base-10 subscription price; takes precedence over `price`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `paymentMethodId?` | `string` |  |
 | `nextBillingDate?` | `string` |  |
 | `discountPercent?` | `number` |  |
+| `discountPercentExact?` | `string` | Exact base-10 discount percent; takes precedence over `discountPercent`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `discountAmount?` | `number` |  |
+| `discountAmountExact?` | `string` | Exact base-10 discount amount; takes precedence over `discountAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `couponCode?` | `string` |  |
 
 ### UpdateSubscriptionPlanInput
@@ -19090,13 +19328,17 @@ Patch supported shipment fields through the native repository.
 | `name?` | `string` |  |
 | `description?` | `string` |  |
 | `price?` | `number` |  |
+| `priceExact?` | `string` | Exact base-10 price; takes precedence over `price`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `setupFee?` | `number` |  |
+| `setupFeeExact?` | `string` | Exact base-10 setup fee; takes precedence over `setupFee`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `trialDays?` | `number` |  |
 | `trialRequiresPaymentMethod?` | `boolean` |  |
 | `minCycles?` | `number` |  |
 | `maxCycles?` | `number` |  |
 | `discountPercent?` | `number` |  |
+| `discountPercentExact?` | `string` | Exact base-10 discount percent; takes precedence over `discountPercent`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 | `discountAmount?` | `number` |  |
+| `discountAmountExact?` | `string` | Exact base-10 discount amount; takes precedence over `discountAmount`. _Exact money: a base-10 decimal string; prefer it over any float twin._ |
 
 ### UpdateSupplierInput
 
@@ -19794,6 +20036,8 @@ Filter for `workOrders.list()`
 | `priority` | `WorkOrderPriority` | Types: [`WorkOrderPriority`](#workorderpriority) |
 | `quantityToBuild` | `number` |  |
 | `quantityCompleted` | `number` |  |
+| `scheduledStart?` | `string` | Planned start, as an RFC 3339 timestamp. |
+| `scheduledEnd?` | `string` | Planned end, as an RFC 3339 timestamp. |
 | `version` | `number` |  |
 | `createdAt` | `string` |  |
 | `updatedAt` | `string` |  |

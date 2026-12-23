@@ -85,6 +85,10 @@ run_embedded_postgres() {
   done
 }
 
+run_http_multitenant_stress() {
+  run_cmd cargo test --locked -p stateset-http --test multitenant_pool_stress
+}
+
 case "${MODE}" in
   db-postgres)
     run_db_postgres
@@ -95,14 +99,18 @@ case "${MODE}" in
   embedded-postgres)
     run_embedded_postgres
     ;;
+  http-multitenant-stress)
+    run_http_multitenant_stress
+    ;;
   all)
     run_db_postgres
     run_db_postgres_saga
     run_embedded_postgres
+    run_http_multitenant_stress
     ;;
   *)
     echo "error: unsupported POSTGRES_PARITY_MODE '${MODE}'" >&2
-    echo "valid values: db-postgres, db-postgres-saga, embedded-postgres, all" >&2
+    echo "valid values: db-postgres, db-postgres-saga, embedded-postgres, http-multitenant-stress, all" >&2
     exit 1
     ;;
 esac

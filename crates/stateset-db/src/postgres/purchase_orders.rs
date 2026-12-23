@@ -1580,14 +1580,23 @@ impl PgPurchaseOrderRepository {
     }
 
     pub async fn count_suppliers_async(&self, filter: SupplierFilter) -> Result<u64> {
-        let mut query = String::from("SELECT COUNT(*) FROM suppliers WHERE 1=1");
+        // The same predicates as `list_suppliers_async`, so the count
+        // describes the list.
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT COUNT(*) FROM suppliers WHERE 1=1");
 
+        if let Some(name) = &filter.name {
+            query.push(" AND name ILIKE ").push_bind(format!("%{name}%"));
+        }
+        if let Some(country) = &filter.country {
+            query.push(" AND country = ").push_bind(country.clone());
+        }
         if filter.active_only.unwrap_or(false) {
-            query.push_str(" AND is_active = true");
+            query.push(" AND is_active = true");
         }
 
         let (count,): (i64,) =
-            sqlx::query_as(&query).fetch_one(&self.pool).await.map_err(map_db_error)?;
+            query.build_query_as().fetch_one(&self.pool).await.map_err(map_db_error)?;
 
         Ok(count as u64)
     }

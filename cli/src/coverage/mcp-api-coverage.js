@@ -115,6 +115,8 @@ export const COMMERCE_GETTER_TO_MODULE = Object.freeze({
   fraud: 'fraud',
   searchConfig: 'search-config',
   erc8004: 'erc8004',
+  approvals: 'audit',
+  outbox: 'audit',
 });
 
 export const AUDITED_CLASS_METHOD_TOOL_COVERAGE = Object.freeze({

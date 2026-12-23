@@ -48,6 +48,31 @@ describe('GET /api/gateway/[...path]', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it('rejects a forged cookie when /api/auth/me returns HTTP 200 { authenticated: false }', async () => {
+    mockFetch.mockImplementation(async (input: string) => {
+      if (input === 'https://api.sandbox.stateset.app/api/auth/me') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ authenticated: false }),
+        };
+      }
+      throw new Error(`Should not proxy to gateway for unauthenticated session: ${input}`);
+    });
+
+    const { GET } = await import('@/app/api/gateway/[...path]/route');
+    const request = createSessionCookieRequest({
+      url: 'http://localhost:3000/api/gateway/health',
+    });
+
+    const response = await GET(request, {
+      params: Promise.resolve({ path: ['health'] } as any),
+    });
+
+    await expectError(response, 401, 'UNAUTHORIZED');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('requires a valid admin session before proxying to the gateway', async () => {
     mockFetch.mockImplementation(async (input: string, init?: RequestInit) => {
       if (input === 'https://api.sandbox.stateset.app/api/auth/me') {

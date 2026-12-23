@@ -317,7 +317,7 @@ export function renderProductDetailPage(params) {
         ev.preventDefault();
         msg.textContent='Submitting…';
         try{
-          var res=await fetch('/api/storefront/products/${encodeURIComponent(p.sku)}/reviews',{
+          var res=await fetch('/api/storefront/products/'+encodeURIComponent(${serializeSafeJsonLd(String(p.sku ?? ''))})+'/reviews',{
             method:'POST',
             headers:{'Content-Type':'application/json'},
             body:JSON.stringify({

@@ -7,6 +7,7 @@ use super::{
     with_immediate_transaction,
 };
 use crate::kernel_outbox::RecordedFact;
+use crate::rules::warranties::{ExpiryWindow, expiry_window};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{OptionalExtension, Row, params};
@@ -794,6 +795,100 @@ fn order_customer(
     .transpose()
 }
 
+/// Append the predicates of a [`WarrantyFilter`]. `list` and `count` both
+/// build their query from this, so a filtered count always describes the
+/// filtered list.
+fn push_warranty_filters(
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    filter: &WarrantyFilter,
+) {
+    if let Some(customer_id) = &filter.customer_id {
+        sql.push_str(" AND customer_id = ?");
+        params.push(Box::new(customer_id.to_string()));
+    }
+    if let Some(order_id) = &filter.order_id {
+        sql.push_str(" AND order_id = ?");
+        params.push(Box::new(order_id.to_string()));
+    }
+    if let Some(product_id) = &filter.product_id {
+        sql.push_str(" AND product_id = ?");
+        params.push(Box::new(product_id.to_string()));
+    }
+    if let Some(sku) = &filter.sku {
+        sql.push_str(" AND sku = ?");
+        params.push(Box::new(sku.clone()));
+    }
+    if let Some(serial_number) = &filter.serial_number {
+        sql.push_str(" AND serial_number = ?");
+        params.push(Box::new(serial_number.clone()));
+    }
+    if let Some(warranty_type) = &filter.warranty_type {
+        sql.push_str(" AND warranty_type = ?");
+        params.push(Box::new(warranty_type.to_string()));
+    }
+    if let Some(status) = &filter.status {
+        sql.push_str(" AND status = ?");
+        params.push(Box::new(status.to_string()));
+    }
+    if filter.active_only.unwrap_or(false) {
+        sql.push_str(" AND status = 'active' AND (end_date IS NULL OR end_date > datetime('now'))");
+    }
+    // Coverage that ends after now and no later than `days` from now. A
+    // warranty with no end date never expires, so it never matches.
+    // `end_date` is written with `to_rfc3339()` in UTC, so comparing the
+    // strings compares the instants.
+    if let Some(days) = filter.expiring_within_days {
+        let now = chrono::Utc::now();
+        match expiry_window(now, days) {
+            ExpiryWindow::Empty => sql.push_str(" AND 0"),
+            ExpiryWindow::Until(until) => {
+                sql.push_str(" AND end_date IS NOT NULL AND end_date > ? AND end_date <= ?");
+                params.push(Box::new(now.to_rfc3339()));
+                params.push(Box::new(until.to_rfc3339()));
+            }
+            ExpiryWindow::Unbounded => {
+                sql.push_str(" AND end_date IS NOT NULL AND end_date > ?");
+                params.push(Box::new(now.to_rfc3339()));
+            }
+        }
+    }
+}
+
+/// Append the predicates of a [`WarrantyClaimFilter`], shared by
+/// `list_claims` and `count_claims`. The date range is on `submitted_at`,
+/// the moment the claim was filed.
+fn push_claim_filters(
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    filter: &WarrantyClaimFilter,
+) {
+    if let Some(warranty_id) = &filter.warranty_id {
+        sql.push_str(" AND warranty_id = ?");
+        params.push(Box::new(warranty_id.to_string()));
+    }
+    if let Some(customer_id) = &filter.customer_id {
+        sql.push_str(" AND customer_id = ?");
+        params.push(Box::new(customer_id.to_string()));
+    }
+    if let Some(status) = &filter.status {
+        sql.push_str(" AND status = ?");
+        params.push(Box::new(status.to_string()));
+    }
+    if let Some(resolution) = &filter.resolution {
+        sql.push_str(" AND resolution = ?");
+        params.push(Box::new(resolution.to_string()));
+    }
+    if let Some(from_date) = &filter.from_date {
+        sql.push_str(" AND submitted_at >= ?");
+        params.push(Box::new(from_date.to_rfc3339()));
+    }
+    if let Some(to_date) = &filter.to_date {
+        sql.push_str(" AND submitted_at <= ?");
+        params.push(Box::new(to_date.to_rfc3339()));
+    }
+}
+
 impl WarrantyRepository for SqliteWarrantyRepository {
     fn create(&self, input: CreateWarranty) -> Result<Warranty> {
         with_immediate_transaction(&self.pool, |tx| self.create_in_tx(tx, input.clone()))
@@ -885,40 +980,7 @@ impl WarrantyRepository for SqliteWarrantyRepository {
 
         let mut sql = "SELECT * FROM warranties WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params_vec.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(order_id) = &filter.order_id {
-            sql.push_str(" AND order_id = ?");
-            params_vec.push(Box::new(order_id.to_string()));
-        }
-        if let Some(product_id) = &filter.product_id {
-            sql.push_str(" AND product_id = ?");
-            params_vec.push(Box::new(product_id.to_string()));
-        }
-        if let Some(sku) = &filter.sku {
-            sql.push_str(" AND sku = ?");
-            params_vec.push(Box::new(sku.clone()));
-        }
-        if let Some(serial_number) = &filter.serial_number {
-            sql.push_str(" AND serial_number = ?");
-            params_vec.push(Box::new(serial_number.clone()));
-        }
-        if let Some(warranty_type) = &filter.warranty_type {
-            sql.push_str(" AND warranty_type = ?");
-            params_vec.push(Box::new(warranty_type.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
-        if filter.active_only.unwrap_or(false) {
-            sql.push_str(
-                " AND status = 'active' AND (end_date IS NULL OR end_date > datetime('now'))",
-            );
-        }
+        push_warranty_filters(&mut sql, &mut params_vec, &filter);
 
         sql.push_str(" ORDER BY created_at DESC");
 
@@ -1165,12 +1227,12 @@ impl WarrantyRepository for SqliteWarrantyRepository {
                     }
                 }
                 ClaimStatus::Denied => {
-                    if let Some(res) = input.resolution {
-                        if res != ClaimResolution::Denied {
-                            return Err(Self::smuggle(CommerceError::ValidationError(
-                                "Denied claims must use denied resolution".to_string(),
-                            )));
-                        }
+                    if let Some(res) = input.resolution
+                        && res != ClaimResolution::Denied
+                    {
+                        return Err(Self::smuggle(CommerceError::ValidationError(
+                            "Denied claims must use denied resolution".to_string(),
+                        )));
                     }
                     resolution = ClaimResolution::Denied;
                     if denial_reason.as_deref().is_none_or(|value| value.trim().is_empty()) {
@@ -1263,19 +1325,7 @@ impl WarrantyRepository for SqliteWarrantyRepository {
 
         let mut sql = "SELECT * FROM warranty_claims WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(warranty_id) = &filter.warranty_id {
-            sql.push_str(" AND warranty_id = ?");
-            params_vec.push(Box::new(warranty_id.to_string()));
-        }
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params_vec.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
+        push_claim_filters(&mut sql, &mut params_vec, &filter);
 
         sql.push_str(" ORDER BY created_at DESC");
 
@@ -1378,40 +1428,7 @@ impl WarrantyRepository for SqliteWarrantyRepository {
 
         let mut sql = "SELECT COUNT(*) FROM warranties WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params_vec.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(order_id) = &filter.order_id {
-            sql.push_str(" AND order_id = ?");
-            params_vec.push(Box::new(order_id.to_string()));
-        }
-        if let Some(product_id) = &filter.product_id {
-            sql.push_str(" AND product_id = ?");
-            params_vec.push(Box::new(product_id.to_string()));
-        }
-        if let Some(sku) = &filter.sku {
-            sql.push_str(" AND sku = ?");
-            params_vec.push(Box::new(sku.clone()));
-        }
-        if let Some(serial_number) = &filter.serial_number {
-            sql.push_str(" AND serial_number = ?");
-            params_vec.push(Box::new(serial_number.clone()));
-        }
-        if let Some(warranty_type) = &filter.warranty_type {
-            sql.push_str(" AND warranty_type = ?");
-            params_vec.push(Box::new(warranty_type.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
-        if filter.active_only.unwrap_or(false) {
-            sql.push_str(
-                " AND status = 'active' AND (end_date IS NULL OR end_date > datetime('now'))",
-            );
-        }
+        push_warranty_filters(&mut sql, &mut params_vec, &filter);
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params_vec.iter().map(std::convert::AsRef::as_ref).collect();
@@ -1425,15 +1442,7 @@ impl WarrantyRepository for SqliteWarrantyRepository {
 
         let mut sql = "SELECT COUNT(*) FROM warranty_claims WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(warranty_id) = &filter.warranty_id {
-            sql.push_str(" AND warranty_id = ?");
-            params_vec.push(Box::new(warranty_id.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
+        push_claim_filters(&mut sql, &mut params_vec, &filter);
 
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params_vec.iter().map(std::convert::AsRef::as_ref).collect();

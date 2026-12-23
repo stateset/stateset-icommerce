@@ -8,10 +8,16 @@ all-features = false
 no-default-features = false
 
 [advisories]
-# Keep `cargo deny` strict (don't ignore advisories here). The CI `cargo audit`
-# step owns documented temporary ignores for advisories that need runtime
-# context or upstream fixes before they can be removed.
+# Keep `cargo deny` strict: no vulnerability is ignored here. The CI
+# `cargo audit` step (scripts/ci/check_rust_audits.sh) owns the exceptions for
+# crates that are in the lockfile but never built, which `cargo deny` does not
+# see.
 yanked = "warn"
+# The one exception both tools carry is a crate that is compiled, is reported
+# unmaintained, and has no release that clears the report.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and no release clears the advisory; replacing it with jiff changes the public API of every model, both database drivers and every binding" },
+]
 
 [licenses]
 confidence-threshold = 0.8
@@ -56,17 +62,12 @@ skip = [
   { name = "digest", version = "=0.10.7" },
   { name = "hmac", version = "=0.12.1" },
   { name = "sha2", version = "=0.10.9" },
-  { name = "signature", version = "=2.6.0" },
 
   # rand/getrandom are split by upstream consumers until the ecosystem settles
   # on the 2024/2026 APIs.
   { name = "getrandom", version = "=0.2.17" },
-  { name = "rand", version = "=0.8.5" },
+  { name = "rand", version = "=0.8.8" },
   { name = "rand_core", version = "=0.6.4" },
-
-  # Legacy proc-macro and map dependencies are held by upstream crates.
-  { name = "hashbrown", version = "=0.14.5" },
-  { name = "heck", version = "=0.4.1" },
 
   # Windows target crates are retained by old JNI/build-tooling dependencies.
   { name = "windows-sys", version = "=0.45.0" },

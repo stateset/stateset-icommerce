@@ -246,16 +246,16 @@ impl KernelAudit {
                 ));
             }
         }
-        if let Some(expected) = expected_checkpoint_sha384.filter(|s| !s.trim().is_empty()) {
-            if !expected.trim().eq_ignore_ascii_case(&checkpoint_sha384) {
-                finalized = false;
-                if let Some(errs) = verification["errors"].as_array_mut() {
-                    errs.push(Value::String(format!(
-                        "expected_checkpoint_sha384 mismatch: expected {}, got {}",
-                        expected.trim(),
-                        checkpoint_sha384
-                    )));
-                }
+        if let Some(expected) = expected_checkpoint_sha384.filter(|s| !s.trim().is_empty())
+            && !expected.trim().eq_ignore_ascii_case(&checkpoint_sha384)
+        {
+            finalized = false;
+            if let Some(errs) = verification["errors"].as_array_mut() {
+                errs.push(Value::String(format!(
+                    "expected_checkpoint_sha384 mismatch: expected {}, got {}",
+                    expected.trim(),
+                    checkpoint_sha384
+                )));
             }
         }
         verification["finalized"] = Value::Bool(finalized);
@@ -818,7 +818,10 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
 
 fn decode_hex_bytes(raw: &str, field: &str) -> Result<Vec<u8>, CommerceError> {
     let s = raw.trim().strip_prefix("0x").unwrap_or_else(|| raw.trim());
-    if s.len() % 2 != 0 {
+    if !s.is_ascii() {
+        return Err(CommerceError::ValidationError(format!("{field} contains invalid hex")));
+    }
+    if !s.len().is_multiple_of(2) {
         return Err(CommerceError::ValidationError(format!("{field} must have even hex length")));
     }
     let mut out = Vec::with_capacity(s.len() / 2);

@@ -7,12 +7,17 @@
 //! # Example
 //!
 //! ```rust,no_run
-//! use stateset_embedded::Commerce;
+//! use stateset_embedded::{Commerce, CreateProduct};
 //!
 //! let commerce = Commerce::new("./store.db")?;
+//! let product = commerce.products().create(CreateProduct {
+//!     name: "Wireless Bluetooth Headphones".into(),
+//!     ..Default::default()
+//! })?;
 //!
-//! // Initialize vector search with OpenAI API key
-//! let vector = commerce.vector(std::env::var("OPENAI_API_KEY")?);
+//! // Initialize vector search with an OpenAI API key
+//! let api_key = std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY");
+//! let vector = commerce.vector(api_key)?;
 //!
 //! // Index a product for search
 //! vector.index_product(&product)?;

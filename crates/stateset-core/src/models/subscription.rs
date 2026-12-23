@@ -91,7 +91,8 @@ impl BillingInterval {
             Self::Semiannual => from + Months::new(6),
             Self::Annual => from + Months::new(12),
             Self::Custom => {
-                from + chrono::Duration::days(i64::from(custom_interval_days.unwrap_or(30)))
+                let days = i64::from(custom_interval_days.unwrap_or(30).max(1));
+                from + chrono::Duration::days(days)
             }
         }
     }
@@ -786,8 +787,8 @@ impl PaidMembershipRenewal {
         if self.period_end <= self.period_start
             || self.tax.is_sign_negative()
             || self.tax.normalize().scale() > 4
-            || self.period_start.timestamp_subsec_nanos() % 1000 != 0
-            || self.period_end.timestamp_subsec_nanos() % 1000 != 0
+            || !self.period_start.timestamp_subsec_nanos().is_multiple_of(1000)
+            || !self.period_end.timestamp_subsec_nanos().is_multiple_of(1000)
             || self.invoice_key.is_empty()
             || self.invoice_key.len() > 180
             || !self.invoice_key.bytes().all(|b| b.is_ascii_alphanumeric() || b":_-.".contains(&b))

@@ -1,7 +1,7 @@
 //! Customer endpoints.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
     routing::{get, post},
@@ -12,6 +12,7 @@ use crate::dto::{
     UpdateCustomerRequest, decode_cursor, encode_cursor, finalize_page, overfetch_limit,
 };
 use crate::error::{ErrorBody, HttpError};
+use crate::ownership::CustomerPrincipal;
 use crate::state::{AppState, tenant_id_from_headers};
 use stateset_core::{CreateCustomer, CustomerFilter, CustomerId, CustomerStatus, UpdateCustomer};
 use std::str::FromStr;
@@ -197,9 +198,17 @@ pub(crate) async fn list_customers(
 pub(crate) async fn update_customer(
     State(state): State<AppState>,
     headers: HeaderMap,
+    customer_principal: Option<Extension<CustomerPrincipal>>,
     Path(id): Path<CustomerId>,
     Json(req): Json<UpdateCustomerRequest>,
 ) -> Result<Json<CustomerResponse>, HttpError> {
+    if customer_principal.is_some()
+        && (req.status.is_some() || req.tags.is_some() || req.metadata.is_some())
+    {
+        return Err(HttpError::Forbidden(
+            "customer principals cannot modify customer status, tags, or metadata".to_string(),
+        ));
+    }
     let tenant_id = tenant_id_from_headers(&headers);
 
     let status = req.status.as_deref().map(CustomerStatus::from_str).transpose().map_err(|e| {

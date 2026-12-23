@@ -32,8 +32,10 @@ tokio = { version = "1.0", features = ["rt-multi-thread", "sync", "time"], optio
 futures = { version = "0.3", optional = true }
 tracing = "0.1"
 # This is only used when the `postgres` feature is enabled (for the async event store).
-# Keep it lean and avoid SQLx default features (notably `any`).
-sqlx = { workspace = true, optional = true, default-features = false, features = ["runtime-tokio", "postgres", "json", "uuid", "chrono", "rust_decimal", "tls-rustls-aws-lc-rs"] }
+# Keep it lean and avoid SQLx default features (notably `any`). The value types
+# come from `sqlx-postgres`; the workspace manifest explains why.
+sqlx = { workspace = true, optional = true, default-features = false }
+sqlx-postgres = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 
 # Event streaming dependencies
@@ -59,7 +61,7 @@ default = ["sqlite", "events"]
 # feature gate.
 async = ["dep:tokio", "dep:futures"]
 sqlite = ["stateset-db/sqlite", "stateset-core/rusqlite"]
-postgres = ["stateset-db/postgres", "sqlx", "dep:rustls", "async"]
+postgres = ["stateset-db/postgres", "dep:sqlx", "dep:sqlx-postgres", "dep:rustls", "async"]
 events = ["dep:reqwest", "dep:rustls", "reqwest/blocking", "hmac", "sha2", "hex", "async"]
 sqlite-events = ["events", "r2d2", "r2d2_sqlite", "rusqlite"]
 otel = ["stateset-observability/otel"]

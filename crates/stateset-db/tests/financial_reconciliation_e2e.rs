@@ -8,6 +8,8 @@
 //! - Subledger control accounts (AP, AR, Inventory, GRNI, Deferred Revenue) match
 //!   their underlying operational documents to the exact penny (`Decimal`).
 
+#![cfg(feature = "sqlite")]
+
 use chrono::{Datelike, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;

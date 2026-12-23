@@ -210,8 +210,8 @@ impl Inventory {
         sku: String,
         name: String,
         description: Option<String>,
-        initial_quantity: Option<f64>,
-        reorder_point: Option<f64>,
+        initial_quantity: Option<&Bound<'_, PyAny>>,
+        reorder_point: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<InventoryItem> {
         let commerce = self
             .commerce
@@ -224,8 +224,8 @@ impl Inventory {
                 sku,
                 name,
                 description,
-                initial_quantity: optional_decimal_from_f64(initial_quantity, "initial_quantity")?,
-                reorder_point: optional_decimal_from_f64(reorder_point, "reorder_point")?,
+                initial_quantity: parse_optional_decimal_any(initial_quantity, "initial_quantity")?,
+                reorder_point: parse_optional_decimal_any(reorder_point, "reorder_point")?,
                 ..Default::default()
             })
             .map_err(|e| {
@@ -262,14 +262,13 @@ impl Inventory {
     ///     sku: Stock keeping unit
     ///     quantity: Quantity to add (positive) or remove (negative)
     ///     reason: Reason for adjustment
-    fn adjust(&self, sku: String, quantity: f64, reason: String) -> PyResult<()> {
+    fn adjust(&self, sku: String, quantity: &Bound<'_, PyAny>, reason: String) -> PyResult<()> {
         let commerce = self
             .commerce
             .lock()
             .map_err(|e| PyRuntimeError::new_err(format!("Lock error: {}", e)))?;
 
-        let qty =
-            Decimal::from_f64(quantity).ok_or_else(|| PyValueError::new_err("Invalid quantity"))?;
+        let qty = parse_decimal_any(quantity, "quantity")?;
 
         commerce
             .inventory()
@@ -294,7 +293,7 @@ impl Inventory {
     fn reserve(
         &self,
         sku: String,
-        quantity: f64,
+        quantity: &Bound<'_, PyAny>,
         reference_type: String,
         reference_id: String,
         expires_in_seconds: Option<i64>,
@@ -304,8 +303,7 @@ impl Inventory {
             .lock()
             .map_err(|e| PyRuntimeError::new_err(format!("Lock error: {}", e)))?;
 
-        let qty =
-            Decimal::from_f64(quantity).ok_or_else(|| PyValueError::new_err("Invalid quantity"))?;
+        let qty = parse_decimal_any(quantity, "quantity")?;
 
         let reservation = commerce
             .inventory()

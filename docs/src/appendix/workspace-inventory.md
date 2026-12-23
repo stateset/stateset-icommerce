@@ -13,7 +13,7 @@ Machine-readable output lives at `artifacts/compatibility/workspace-inventory.js
 
 | Metric | Value |
 | --- | --- |
-| Workspace version | `2.7.0` |
+| Workspace version | `2.8.0` |
 | Workspace members | 31 |
 | Default members | 19 |
 | Rust crates in workspace | 23 |
@@ -81,8 +81,8 @@ workspace membership because they require host runtimes or headers.
 | Metric | Value |
 | --- | --- |
 | Top-level source groups | 123 |
-| Tool modules | 100 |
-| A2A modules | 78 |
+| Tool modules | 102 |
+| A2A modules | 85 |
 | JS dependencies | 14 |
 | Optional integrations | 12 |
 
@@ -90,13 +90,13 @@ workspace membership because they require host runtimes or headers.
 
 | Group | Files |
 | --- | --- |
-| `tools` | 100 |
+| `tools` | 102 |
 | `commands` | 90 |
-| `a2a` | 78 |
+| `a2a` | 85 |
 | `server` | 52 |
-| `mcp` | 41 |
+| `mcp` | 42 |
 | `channels` | 29 |
-| `kernel-host` | 27 |
+| `kernel-host` | 29 |
 | `adapters` | 26 |
 | `sync` | 26 |
 | `simulation` | 22 |
@@ -104,7 +104,7 @@ workspace membership because they require host runtimes or headers.
 | `harness` | 14 |
 | `chains` | 10 |
 | `x402` | 10 |
-| `connectors` | 6 |
+| `connectors` | 7 |
 | `knowledge` | 6 |
 | `memory` | 6 |
 | `skills` | 5 |

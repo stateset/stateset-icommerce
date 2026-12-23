@@ -7,13 +7,12 @@
 
 import { z } from 'zod';
 import {
-  computeStateProofLeafSha384,
-  computeStateProofMerkleRootSha384,
   verifyPqFinalityCheckpointOffline,
   verifyQuorumStateProofWithPolicy,
   verifySignedStateProofWithPolicy,
   verifyStateProofOffline,
 } from '../../bin/stateset-verify.js';
+import { buildLiveStateProof } from './state-proof-builder.js';
 
 /**
  * The audit log of the server this tool runs in (`context.getAuditStore`, or
@@ -35,6 +34,20 @@ async function resolveAuditStore(ctx) {
 function resolveKernelAudit(commerce) {
   if (!commerce || typeof commerce !== 'object') return null;
   const raw = commerce.kernelAudit;
+  if (typeof raw === 'function') return raw.call(commerce);
+  return raw ?? null;
+}
+
+function resolveApprovals(commerce) {
+  if (!commerce || typeof commerce !== 'object') return null;
+  const raw = commerce.approvals;
+  if (typeof raw === 'function') return raw.call(commerce);
+  return raw ?? null;
+}
+
+function resolveOutbox(commerce) {
+  if (!commerce || typeof commerce !== 'object') return null;
+  const raw = commerce.outbox;
   if (typeof raw === 'function') return raw.call(commerce);
   return raw ?? null;
 }
@@ -248,65 +261,10 @@ export const auditTools = [
     permission: 'read',
     handler: async ({ commerce, params }) => {
       try {
-        const orders = (await commerce?.orders?.list?.()) || [];
-        const skus = (await commerce?.inventory?.list?.()) || [];
-        const totalsByCurrency = {};
-        for (const order of orders) {
-          const ccy = String(order.currency || 'USD').toUpperCase();
-          const prev = Number(totalsByCurrency[ccy] || 0);
-          const amt = Number(order.totalAmount ?? order.total_amount ?? 0);
-          totalsByCurrency[ccy] = (prev + (Number.isFinite(amt) ? amt : 0)).toFixed(2);
-        }
-        const onHandBySku = {};
-        for (const item of skus) {
-          if (!item.sku) continue;
-          const prev = Number(onHandBySku[item.sku] || 0);
-          const qty = Number(item.onHand ?? item.quantityOnHand ?? item.total_on_hand ?? 0);
-          onHandBySku[item.sku] = String(prev + (Number.isFinite(qty) ? qty : 0));
-        }
-        const leaves = [
-          {
-            domain: 'gl_trial_balance',
-            record_count: 0,
-            summary: { total_debits: '0', total_credits: '0' },
-          },
-          {
-            domain: 'inventory_on_hand',
-            record_count: skus.length,
-            summary: { on_hand_by_sku: onHandBySku },
-          },
-          {
-            domain: 'kernel_audit_chain',
-            record_count: 0,
-            summary: { valid: true, head_hash: null, entries: 0 },
-          },
-          {
-            domain: 'orders_ledger',
-            record_count: orders.length,
-            summary: { totals_by_currency: totalsByCurrency },
-          },
-        ]
-          .sort((a, b) => a.domain.localeCompare(b.domain))
-          .map((leaf) => ({
-            ...leaf,
-            checksum_sha384: computeStateProofLeafSha384(
-              leaf.domain,
-              leaf.record_count,
-              leaf.summary,
-            ),
-          }));
-
-        const proof = {
-          schema_version: 'stateset.state_proof.v1',
-          hash_algorithm: 'sha384-jcs-v1',
-          store_id: params.storeId || 'store:default',
-          generated_at: new Date().toISOString(),
-          audit_chain_head: null,
-          audit_chain_entries: 0,
-          audit_chain_valid: true,
-          leaves,
-          merkle_root_sha384: computeStateProofMerkleRootSha384(leaves),
-        };
+        const proof = await buildLiveStateProof({
+          commerce,
+          storeId: params.storeId || 'store:default',
+        });
         return { success: true, proof };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -651,6 +609,360 @@ export const auditTools = [
           anchored: false,
           error: err instanceof Error ? err.message : String(err),
         };
+      }
+    },
+  },
+
+  {
+    name: 'kernel_list_approvals',
+    description:
+      'List persistent multi-agent approval queue requests with optional status, requester, tenant, store, or command filters.',
+    inputSchema: {
+      status: z
+        .enum(['pending', 'approved', 'denied', 'expired', 'cancelled'])
+        .optional()
+        .describe('Filter by approval request status'),
+      requestedBy: z.string().min(1).optional().describe('Filter by requesting principal ID'),
+      tenantId: z.string().min(1).optional().describe('Filter by tenant ID'),
+      storeId: z.string().min(1).optional().describe('Filter by store ID'),
+      commandType: z.string().min(1).optional().describe('Filter by gated command type'),
+      limit: z
+        .number()
+        .int()
+        .positive()
+        .max(500)
+        .optional()
+        .describe('Maximum approval records to return (default: 50, max: 500)'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      try {
+        const approvals = resolveApprovals(commerce);
+        if (!approvals || typeof approvals.list !== 'function') {
+          return {
+            success: false,
+            error: 'Store approvals.list() is unavailable on this commerce engine handle.',
+          };
+        }
+        const rows = await approvals.list({
+          status: params?.status,
+          requestedBy: params?.requestedBy,
+          tenantId: params?.tenantId,
+          storeId: params?.storeId,
+          commandType: params?.commandType,
+          limit: params?.limit ?? 50,
+        });
+        return {
+          success: true,
+          count: rows.length,
+          approvals: rows,
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'kernel_get_approval',
+    description:
+      'Fetch one persistent kernel approval request by UUID or idempotency key, optionally including minted ApprovalEvidence for approved requests.',
+    inputSchema: {
+      id: z.string().min(1).optional().describe('Approval request UUID'),
+      idempotencyKey: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Command idempotency key bound to the approval request'),
+      includeEvidence: z
+        .boolean()
+        .optional()
+        .describe(
+          'Include minted ApprovalEvidence JSON when the request is approved (default: false)',
+        ),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      try {
+        const approvals = resolveApprovals(commerce);
+        if (!approvals || typeof approvals.get !== 'function') {
+          return {
+            success: false,
+            error: 'Store approvals.get() is unavailable on this commerce engine handle.',
+          };
+        }
+        if (!params?.id && !params?.idempotencyKey) {
+          return { success: false, error: 'Provide either id or idempotencyKey.' };
+        }
+        const record = params.id
+          ? await approvals.get(params.id)
+          : await approvals.getByIdempotencyKey(params.idempotencyKey);
+        if (!record) {
+          return { success: false, error: 'Approval request not found.' };
+        }
+        let evidence = null;
+        if (params.includeEvidence && record.status === 'approved') {
+          evidence = parseMaybeJson(await approvals.evidenceFor(record.id));
+        }
+        return {
+          success: true,
+          approval: record,
+          ...(evidence ? { evidence } : {}),
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'kernel_create_approval',
+    description:
+      'Enqueue a persistent multi-agent approval request for a policy-gated command. Preview-only by default; pass --apply to persist.',
+    inputSchema: {
+      commandType: z.string().min(1).describe('Governed command type requiring approval'),
+      targetIdempotencyKey: z
+        .string()
+        .min(1)
+        .describe('Stable idempotency key of the gated command awaiting approval'),
+      requestedBy: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          'Requesting principal ID (bound to the authenticated principal in strict kernel mode)',
+        ),
+      scope: z.string().min(1).optional().describe('Policy scope (defaults to commandType)'),
+      tenantId: z.string().min(1).optional().describe('Optional tenant scope'),
+      storeId: z.string().min(1).optional().describe('Optional store scope'),
+      reason: z.string().min(1).optional().describe('Human-readable justification for review'),
+      amountExact: z
+        .string()
+        .regex(/^\d+(?:\.\d+)?$/, 'amountExact must be a non-negative base-10 decimal string')
+        .optional()
+        .describe('Exact base-10 monetary amount string (e.g. "149.99")'),
+      currency: z
+        .string()
+        .length(3)
+        .optional()
+        .describe('ISO-4217 3-letter currency code (default: USD when amountExact is set)'),
+      payloadSummary: z
+        .record(z.any())
+        .optional()
+        .describe('Structured summary of the command payload for operator review'),
+      expiresAt: z.string().min(1).optional().describe('Optional RFC 3339 future expiry timestamp'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply, extra }) => {
+      try {
+        const requestedBy = extra?.principalId ?? params?.requestedBy;
+        if (!requestedBy) {
+          return { success: false, error: 'requestedBy is required.' };
+        }
+        const tenantId = extra?.tenantId ?? params?.tenantId;
+        const storeId = extra?.storeId ?? params?.storeId;
+
+        if (!allowApply) {
+          return {
+            success: true,
+            preview: true,
+            wouldDo: `Create pending approval request for ${params.commandType} (key=${params.targetIdempotencyKey}, requestedBy=${requestedBy})`,
+            hint: 'Run with --apply to persist this approval request.',
+          };
+        }
+
+        const approvals = resolveApprovals(commerce);
+        if (!approvals || typeof approvals.create !== 'function') {
+          return {
+            success: false,
+            error: 'Store approvals.create() is unavailable on this commerce engine handle.',
+          };
+        }
+        const approval = await approvals.create({
+          commandType: params.commandType,
+          idempotencyKey: params.targetIdempotencyKey,
+          requestedBy,
+          tenantId,
+          storeId,
+          scope: params.scope ?? params.commandType,
+          reason: params.reason,
+          amountExact: params.amountExact,
+          currency: params.currency,
+          payloadSummaryJson: params.payloadSummary
+            ? JSON.stringify(params.payloadSummary)
+            : undefined,
+          expiresAt: params.expiresAt,
+        });
+        return {
+          success: true,
+          approval,
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'kernel_decide_approval',
+    description:
+      'Approve or deny a pending persistent kernel approval request. Enforces non-self-approval fail-closed and mints ApprovalEvidence on approval. Preview-only by default; pass --apply to persist.',
+    inputSchema: {
+      id: z.string().min(1).describe('Approval request UUID'),
+      decision: z.enum(['approve', 'deny']).describe('Operator decision'),
+      decidedBy: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          'Deciding operator principal ID (bound to the authenticated principal in strict kernel mode)',
+        ),
+      note: z.string().min(1).optional().describe('Optional operator review note'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply, extra }) => {
+      try {
+        const decidedBy = extra?.principalId ?? params?.decidedBy;
+        if (!decidedBy) {
+          return { success: false, error: 'decidedBy is required.' };
+        }
+        if (!allowApply) {
+          return {
+            success: true,
+            preview: true,
+            wouldDo: `${params.decision === 'approve' ? 'Approve' : 'Deny'} kernel approval ${params.id} as ${decidedBy}`,
+            hint: 'Run with --apply to record this operator decision.',
+          };
+        }
+
+        const approvals = resolveApprovals(commerce);
+        if (!approvals || typeof approvals.approve !== 'function') {
+          return {
+            success: false,
+            error: 'Store approvals API is unavailable on this commerce engine handle.',
+          };
+        }
+        const approval =
+          params.decision === 'approve'
+            ? await approvals.approve(params.id, decidedBy, params.note)
+            : await approvals.deny(params.id, decidedBy, params.note);
+        let evidence = null;
+        if (approval.status === 'approved') {
+          evidence = parseMaybeJson(await approvals.evidenceFor(approval.id));
+        }
+        return {
+          success: true,
+          approval,
+          ...(evidence ? { evidence } : {}),
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'outbox_delivery_health',
+    description:
+      'Return live durable transactional kernel_outbox counts (ready, leased, delayed, dead_lettered, published, pending_total).',
+    inputSchema: {},
+    permission: 'read',
+    handler: async ({ commerce }) => {
+      try {
+        const outbox = resolveOutbox(commerce);
+        if (!outbox || typeof outbox.deliveryHealth !== 'function') {
+          return {
+            success: false,
+            error: 'Store outbox.deliveryHealth() is unavailable on this commerce engine handle.',
+          };
+        }
+        const health = await outbox.deliveryHealth();
+        return {
+          success: true,
+          health,
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'outbox_list_dead_letters',
+    description:
+      'List dead-lettered durable kernel_outbox events awaiting operator inspection or redrive.',
+    inputSchema: {
+      limit: z
+        .number()
+        .int()
+        .positive()
+        .max(500)
+        .optional()
+        .describe('Maximum dead-lettered events to return (default: 50, max: 500)'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      try {
+        const outbox = resolveOutbox(commerce);
+        if (!outbox || typeof outbox.deadLetters !== 'function') {
+          return {
+            success: false,
+            error: 'Store outbox.deadLetters() is unavailable on this commerce engine handle.',
+          };
+        }
+        const events = await outbox.deadLetters(params?.limit ?? 50);
+        return {
+          success: true,
+          count: events.length,
+          events,
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  },
+
+  {
+    name: 'outbox_redrive_dead_letter',
+    description:
+      'Return a dead-lettered durable kernel_outbox event back to the ready delivery queue. Preview-only by default; pass --apply to mutate.',
+    inputSchema: {
+      id: z.string().min(1).describe('Dead-lettered outbox event UUID'),
+      resetAttempts: z
+        .boolean()
+        .optional()
+        .describe('Reset failure attempt counter to zero when redriving (default: true)'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      try {
+        const resetAttempts = params?.resetAttempts !== false;
+        if (!allowApply) {
+          return {
+            success: true,
+            preview: true,
+            wouldDo: `Redrive dead-lettered outbox event ${params.id} (resetAttempts=${resetAttempts})`,
+            hint: 'Run with --apply to redrive this event back to the ready queue.',
+          };
+        }
+
+        const outbox = resolveOutbox(commerce);
+        if (!outbox || typeof outbox.redriveDeadLetter !== 'function') {
+          return {
+            success: false,
+            error:
+              'Store outbox.redriveDeadLetter() is unavailable on this commerce engine handle.',
+          };
+        }
+        const redriven = await outbox.redriveDeadLetter(params.id, resetAttempts);
+        return {
+          success: true,
+          eventId: params.id,
+          redriven,
+          resetAttempts,
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
       }
     },
   },

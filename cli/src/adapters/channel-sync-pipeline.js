@@ -241,18 +241,32 @@ export async function ingestExternalOrder(commerce, options) {
     });
   }
 
-  const order = await commerce.orders.create({
-    customerId: nativeCustomer.id,
-    currency,
-    notes: `Imported from ${integration} (${externalOrderId})`,
-    items: resolvedLines.map((line) => ({
-      productId: line.productId,
-      sku: line.internalSku,
-      name: line.name,
-      quantity: line.quantity,
-      unitPrice: Number(line.unitPrice),
-    })),
-  });
+  const order =
+    typeof commerce.orders.createExact === 'function'
+      ? await commerce.orders.createExact({
+          customerId: nativeCustomer.id,
+          currency,
+          notes: `Imported from ${integration} (${externalOrderId})`,
+          items: resolvedLines.map((line) => ({
+            productId: line.productId,
+            sku: line.internalSku,
+            name: line.name,
+            quantity: line.quantity,
+            unitPrice: String(line.unitPrice),
+          })),
+        })
+      : await commerce.orders.create({
+          customerId: nativeCustomer.id,
+          currency,
+          notes: `Imported from ${integration} (${externalOrderId})`,
+          items: resolvedLines.map((line) => ({
+            productId: line.productId,
+            sku: line.internalSku,
+            name: line.name,
+            quantity: line.quantity,
+            unitPrice: Number(line.unitPrice),
+          })),
+        });
 
   return {
     status: 'order_created',

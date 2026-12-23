@@ -13,6 +13,7 @@ import {
   fromMinorUnits,
   currencyCode,
 } from './money.js';
+import { createProviderState } from './state-store.js';
 
 const DEFAULT_PAYMENT_PROVIDER = 'deterministic-mock';
 
@@ -54,12 +55,85 @@ const PAYMENT_PROVIDERS = Object.freeze([
   },
 ]);
 
-const paymentIntents = new Map();
-const capturesById = new Map();
-const refundsById = new Map();
-const providerSequences = new Map();
-const intentIdempotencyKeys = new Map();
-const idempotencyRequests = new Map();
+const paymentState = createProviderState('payments', {
+  paymentIntents: {
+    onEvict: (intentId, intent) => {
+      if (intent?.providerId && intent?.providerIntentId) {
+        providerIntentIdIndex.delete(`${intent.providerId}:${intent.providerIntentId}`);
+      }
+      settlementsByIntentId.delete(intentId);
+    },
+  },
+  capturesById: {},
+  refundsById: {},
+  providerSequences: { maxSize: null },
+  intentIdempotencyKeys: {},
+  idempotencyRequests: {},
+  captureIdempotencyKeys: {},
+  refundIdempotencyKeys: {},
+  providerIntentIdIndex: {},
+  processedWebhookEvents: {},
+  settlementsById: {},
+  settlementsByIntentId: {},
+  settlementBatchesById: {
+    onEvict: (_batchId, batch) => {
+      if (batch?.providerId && batch?.payoutReference) {
+        settlementBatchReferenceIndex.delete(`${batch.providerId}:${batch.payoutReference}`);
+      }
+    },
+  },
+  settlementBatchReferenceIndex: {},
+  settlementBatchIdempotencyKeys: {},
+  settlementBatchSequences: { maxSize: null },
+});
+
+const {
+  paymentIntents,
+  capturesById,
+  refundsById,
+  providerSequences,
+  intentIdempotencyKeys,
+  idempotencyRequests,
+  captureIdempotencyKeys,
+  refundIdempotencyKeys,
+  providerIntentIdIndex,
+  processedWebhookEvents,
+  settlementsById,
+  settlementsByIntentId,
+  settlementBatchesById,
+  settlementBatchReferenceIndex,
+  settlementBatchIdempotencyKeys,
+  settlementBatchSequences,
+} = paymentState.maps;
+
+function setBounded(map, key, value) {
+  map.set(key, value);
+}
+
+function normalizeSettledAtTimestamp(settledAt) {
+  if (settledAt === null || settledAt === undefined || settledAt === '') {
+    return nowIso();
+  }
+  let candidate = settledAt;
+  if (typeof candidate === 'number') {
+    if (!Number.isFinite(candidate)) {
+      throw new Error('Invalid settledAt timestamp');
+    }
+    // Unix epoch seconds (e.g., Stripe `created: 1700000000`) -> milliseconds
+    candidate = candidate > 0 && candidate < 1e12 ? candidate * 1000 : candidate;
+  } else if (typeof candidate === 'string' && /^\d+(\.\d+)?$/.test(candidate.trim())) {
+    const numeric = Number(candidate.trim());
+    if (!Number.isFinite(numeric)) {
+      throw new Error('Invalid settledAt timestamp');
+    }
+    candidate = numeric > 0 && numeric < 1e12 ? numeric * 1000 : numeric;
+  }
+  const parsed = new Date(candidate);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error('Invalid settledAt timestamp');
+  }
+  return parsed.toISOString();
+}
 
 function checkIdempotency(key, request) {
   const fingerprint = deterministicHash(request);
@@ -68,16 +142,6 @@ function checkIdempotency(key, request) {
     throw new Error('Idempotency key conflicts with a different request');
   return fingerprint;
 }
-const captureIdempotencyKeys = new Map();
-const refundIdempotencyKeys = new Map();
-const providerIntentIdIndex = new Map();
-const processedWebhookEvents = new Map();
-const settlementsById = new Map();
-const settlementsByIntentId = new Map();
-const settlementBatchesById = new Map();
-const settlementBatchReferenceIndex = new Map();
-const settlementBatchIdempotencyKeys = new Map();
-const settlementBatchSequences = new Map();
 
 function nextSequence(providerId) {
   const next = (providerSequences.get(providerId) || 0) + 1;
@@ -127,16 +191,15 @@ function remainingSettleableAmount(intent) {
 }
 
 function appendIntentOperation(intent, operation) {
+  paymentState.touch('paymentIntents', intent.id);
   intent.operations.push(operation);
   intent.updatedAt = operation.createdAt;
 }
 
 function indexSettlement(settlement) {
   settlementsById.set(settlement.id, settlement);
-  if (!settlementsByIntentId.has(settlement.intentId)) {
-    settlementsByIntentId.set(settlement.intentId, []);
-  }
-  settlementsByIntentId.get(settlement.intentId).push(settlement.id);
+  const existing = settlementsByIntentId.get(settlement.intentId) || [];
+  settlementsByIntentId.set(settlement.intentId, [...existing, settlement.id]);
 }
 
 function normalizeEventType(eventType) {
@@ -332,6 +395,7 @@ export function listPaymentProviders({ capability, mode } = {}) {
 }
 
 export function listPaymentIntents({ providerId, status, orderId, customerId, limit = 100 } = {}) {
+  paymentState.ensureLoaded();
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let intents = Array.from(paymentIntents.values());
   if (providerId) {
@@ -361,6 +425,7 @@ export function listPaymentSettlements({
   customerId,
   limit = 100,
 } = {}) {
+  paymentState.ensureLoaded();
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let settlements = Array.from(settlementsById.values());
   if (providerId) {
@@ -399,6 +464,7 @@ export function listPaymentSettlementBatches({
   payoutReference,
   limit = 100,
 } = {}) {
+  paymentState.ensureLoaded();
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let batches = Array.from(settlementBatchesById.values());
   if (providerId) {
@@ -440,7 +506,11 @@ function findBatchByReference(providerId, payoutReference) {
   return settlementBatchesById.get(indexedBatchId) || null;
 }
 
-export function createPaymentSettlementBatch({
+export function createPaymentSettlementBatch(options = {}) {
+  return paymentState.transaction(() => createPaymentSettlementBatchInner(options));
+}
+
+function createPaymentSettlementBatchInner({
   providerId = DEFAULT_PAYMENT_PROVIDER,
   intentIds,
   payoutReference,
@@ -450,7 +520,7 @@ export function createPaymentSettlementBatch({
 } = {}) {
   const provider = ensureProvider(PAYMENT_PROVIDERS, providerId, DEFAULT_PAYMENT_PROVIDER);
   const normalizedIntentIds = Array.isArray(intentIds) && intentIds.length > 0 ? intentIds : null;
-  const normalizedSettledAt = settledAt ? new Date(settledAt).toISOString() : nowIso();
+  const normalizedSettledAt = normalizeSettledAtTimestamp(settledAt);
   const batchIdempotencyKey = idempotencyKey ? `${provider.id}:${idempotencyKey}` : null;
 
   if (batchIdempotencyKey) {
@@ -611,6 +681,7 @@ export function reconcilePaymentProvider({
   includeBalanced = true,
   limit = 100,
 } = {}) {
+  paymentState.ensureLoaded();
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let intents = Array.from(paymentIntents.values());
   if (providerId) {
@@ -720,11 +791,16 @@ export function reconcilePaymentProvider({
 }
 
 export function getPaymentIntent(intentId) {
+  paymentState.ensureLoaded();
   const intent = paymentIntents.get(intentId);
   return intent ? clone(intent) : null;
 }
 
-export function createPaymentIntent({
+export function createPaymentIntent(options = {}) {
+  return paymentState.transaction(() => createPaymentIntentInner(options));
+}
+
+function createPaymentIntentInner({
   providerId = DEFAULT_PAYMENT_PROVIDER,
   amount,
   currency = 'USD',
@@ -842,7 +918,11 @@ export function createPaymentIntent({
   };
 }
 
-export function ingestPaymentProviderWebhook({
+export function ingestPaymentProviderWebhook(options = {}) {
+  return paymentState.transaction(() => ingestPaymentProviderWebhookInner(options));
+}
+
+function ingestPaymentProviderWebhookInner({
   providerId = DEFAULT_PAYMENT_PROVIDER,
   eventType,
   eventId,
@@ -899,7 +979,7 @@ export function ingestPaymentProviderWebhook({
         settlements: [],
         idempotent: false,
       };
-      processedWebhookEvents.set(webhookKey, clone(missingIntentResult));
+      setBounded(processedWebhookEvents, webhookKey, clone(missingIntentResult));
       return missingIntentResult;
     }
 
@@ -942,13 +1022,25 @@ export function ingestPaymentProviderWebhook({
         settlements: [],
         idempotent: false,
       };
-      processedWebhookEvents.set(webhookKey, clone(missingIntentResult));
+      setBounded(processedWebhookEvents, webhookKey, clone(missingIntentResult));
       return missingIntentResult;
     }
 
-    intent.status = 'requires_payment_method';
-    applied = true;
-    action = 'marked_failed';
+    if (
+      ['succeeded', 'partially_captured', 'refunded', 'partially_refunded', 'canceled'].includes(
+        intent.status,
+      ) ||
+      decimal(intent.capturedAmount).gt(0)
+    ) {
+      action = 'ignored';
+      reason = 'cannot_fail_in_current_status';
+      applied = false;
+    } else {
+      paymentState.touch('paymentIntents', intent.id);
+      intent.status = 'requires_payment_method';
+      applied = true;
+      action = 'marked_failed';
+    }
   } else if (
     ['payment_intent.canceled', 'payment_intent.cancelled', 'payment.canceled'].includes(
       normalizedEventType,
@@ -967,7 +1059,7 @@ export function ingestPaymentProviderWebhook({
         settlements: [],
         idempotent: false,
       };
-      processedWebhookEvents.set(webhookKey, clone(missingIntentResult));
+      setBounded(processedWebhookEvents, webhookKey, clone(missingIntentResult));
       return missingIntentResult;
     }
 
@@ -998,7 +1090,7 @@ export function ingestPaymentProviderWebhook({
         settlements: [],
         idempotent: false,
       };
-      processedWebhookEvents.set(webhookKey, clone(missingIntentResult));
+      setBounded(processedWebhookEvents, webhookKey, clone(missingIntentResult));
       return missingIntentResult;
     }
 
@@ -1074,6 +1166,7 @@ export function ingestPaymentProviderWebhook({
         reason = 'status_unchanged';
         batch = existingBatch;
       } else {
+        paymentState.touch('settlementBatchesById', existingBatch.id);
         const failureAt = nowIso();
         existingBatch.status = 'failed';
         existingBatch.updatedAt = failureAt;
@@ -1083,6 +1176,7 @@ export function ingestPaymentProviderWebhook({
         for (const settlementId of existingBatch.settlementIds || []) {
           const settlement = settlementsById.get(settlementId);
           if (!settlement) continue;
+          paymentState.touch('settlementsById', settlement.id);
           settlement.status = 'failed';
           settlement.updatedAt = failureAt;
           settlement.failureReason = payload.reason || payload.failure_message || null;
@@ -1132,11 +1226,15 @@ export function ingestPaymentProviderWebhook({
     idempotent: false,
   };
 
-  processedWebhookEvents.set(webhookKey, clone(result));
+  setBounded(processedWebhookEvents, webhookKey, clone(result));
   return result;
 }
 
-export function capturePaymentIntent({ intentId, amount, idempotencyKey } = {}) {
+export function capturePaymentIntent(options = {}) {
+  return paymentState.transaction(() => capturePaymentIntentInner(options));
+}
+
+function capturePaymentIntentInner({ intentId, amount, idempotencyKey } = {}) {
   const intent = getIntentOrThrow(intentId);
   const normalizedAmount =
     amount === null || amount === undefined ? null : paymentAmount(amount, intent.currency);
@@ -1164,6 +1262,12 @@ export function capturePaymentIntent({ intentId, amount, idempotencyKey } = {}) 
     throw new Error(`Payment intent "${intentId}" was fully refunded and cannot be captured`);
   }
 
+  if (intent.status === 'requires_payment_method') {
+    throw new Error(
+      `Payment intent "${intentId}" failed and requires a new payment method before capture`,
+    );
+  }
+
   const remaining = remainingCaptureAmount(intent);
   if (remaining.lte(0)) {
     return { intent: clone(intent), capture: null, idempotent: true };
@@ -1180,6 +1284,7 @@ export function capturePaymentIntent({ intentId, amount, idempotencyKey } = {}) 
     throw new Error(`Capture amount ${requestedAmount} exceeds remaining capturable ${remaining}`);
   }
 
+  paymentState.touch('paymentIntents', intent.id);
   const capture = buildCaptureObject(intent, requestedAmount, idempotencyKey || null);
   capturesById.set(capture.id, capture);
   intent.captures.push(capture);
@@ -1212,7 +1317,11 @@ export function capturePaymentIntent({ intentId, amount, idempotencyKey } = {}) 
   };
 }
 
-export function cancelPaymentIntent({ intentId, reason } = {}) {
+export function cancelPaymentIntent(options = {}) {
+  return paymentState.transaction(() => cancelPaymentIntentInner(options));
+}
+
+function cancelPaymentIntentInner({ intentId, reason } = {}) {
   const intent = getIntentOrThrow(intentId);
 
   if (intent.status === 'canceled') {
@@ -1223,6 +1332,7 @@ export function cancelPaymentIntent({ intentId, reason } = {}) {
     throw new Error(`Payment intent "${intentId}" has captured funds and cannot be canceled`);
   }
 
+  paymentState.touch('paymentIntents', intent.id);
   const createdAt = nowIso();
   intent.status = 'canceled';
   intent.cancellationReason = reason || null;
@@ -1243,7 +1353,11 @@ export function cancelPaymentIntent({ intentId, reason } = {}) {
   };
 }
 
-export function refundPaymentIntent({ intentId, amount, reason, idempotencyKey } = {}) {
+export function refundPaymentIntent(options = {}) {
+  return paymentState.transaction(() => refundPaymentIntentInner(options));
+}
+
+function refundPaymentIntentInner({ intentId, amount, reason, idempotencyKey } = {}) {
   const intent = getIntentOrThrow(intentId);
   const normalizedAmount =
     amount === null || amount === undefined ? null : paymentAmount(amount, intent.currency);
@@ -1280,6 +1394,7 @@ export function refundPaymentIntent({ intentId, amount, reason, idempotencyKey }
     throw new Error(`Refund amount ${requestedAmount} exceeds remaining refundable ${refundable}`);
   }
 
+  paymentState.touch('paymentIntents', intent.id);
   const refund = buildRefundObject(intent, requestedAmount, reason, idempotencyKey);
   refundsById.set(refund.id, refund);
   intent.refunds.push(refund);
@@ -1315,21 +1430,22 @@ export function refundPaymentIntent({ intentId, amount, reason, idempotencyKey }
   };
 }
 
+export function configurePaymentProviderState(options = {}) {
+  return paymentState.configure(options);
+}
+
+export function flushPaymentProviderState() {
+  return paymentState.flush();
+}
+
+export function reloadPaymentProviderState() {
+  return paymentState.reload();
+}
+
+export function closePaymentProviderState() {
+  return paymentState.close();
+}
+
 export function __resetPaymentProviderState() {
-  paymentIntents.clear();
-  capturesById.clear();
-  refundsById.clear();
-  providerSequences.clear();
-  intentIdempotencyKeys.clear();
-  idempotencyRequests.clear();
-  captureIdempotencyKeys.clear();
-  refundIdempotencyKeys.clear();
-  providerIntentIdIndex.clear();
-  processedWebhookEvents.clear();
-  settlementsById.clear();
-  settlementsByIntentId.clear();
-  settlementBatchesById.clear();
-  settlementBatchReferenceIndex.clear();
-  settlementBatchIdempotencyKeys.clear();
-  settlementBatchSequences.clear();
+  paymentState.reset();
 }

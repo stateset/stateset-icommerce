@@ -25,8 +25,43 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { fromSmallestUnitExact, getAssetDecimals, toSmallestUnitExact } from './assets.js';
 
 const AUTO_EVIDENCE_PERIOD_MS = 24 * 60 * 60 * 1000; // 24h grace to enter evidence period
+
+function getDisputeClaimant(dispute) {
+  return dispute?.claimant_address ?? dispute?.filed_by ?? null;
+}
+
+function getDisputeRespondent(dispute) {
+  return dispute?.respondent_address ?? dispute?.filed_against ?? null;
+}
+
+/**
+ * Compute an exact fractional share of a dispute amount.
+ * Preserves full asset base-unit precision when amount_decimal is a string,
+ * and returns a 2-decimal rounded number when amount_decimal is numeric.
+ *
+ * @param {string|number|null|undefined} rawAmount
+ * @param {bigint} numerator
+ * @param {bigint} denominator
+ * @param {string} [asset='USDC']
+ * @returns {string|number}
+ */
+function computeDisputeShare(rawAmount, numerator, denominator, asset = 'USDC') {
+  if (typeof rawAmount === 'string') {
+    const trimmed = rawAmount.trim();
+    if (!trimmed) return '0';
+    const decimals = getAssetDecimals(asset || 'USDC');
+    const units = toSmallestUnitExact(trimmed, decimals);
+    const half = denominator / 2n;
+    const shareUnits = (units * numerator + half) / denominator;
+    return fromSmallestUnitExact(shareUnits, decimals);
+  }
+  const numeric = Number(rawAmount || 0);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  return Math.round(((numeric * Number(numerator)) / Number(denominator)) * 100) / 100;
+}
 
 /**
  * Create a dispute auto-resolver instance.
@@ -87,7 +122,7 @@ export function createDisputeResolver(
 
           // Notify both parties
           if (notificationService) {
-            for (const addr of [d.filed_by, d.filed_against]) {
+            for (const addr of [getDisputeClaimant(d), getDisputeRespondent(d)].filter(Boolean)) {
               try {
                 await notificationService.sendNotification({
                   recipientAddress: addr,
@@ -136,8 +171,8 @@ export function createDisputeResolver(
       }
 
       // Don't auto-resolve disputes above threshold
-      const disputeAmount = d.amount_decimal || 0;
-      if (disputeAmount > autoResolveThreshold) {
+      const disputeAmount = Number(d.amount_decimal || 0);
+      if (Number.isFinite(disputeAmount) && disputeAmount > autoResolveThreshold) {
         try {
           await disputeService.escalateDispute(d.id);
           escalations++;
@@ -165,9 +200,10 @@ export function createDisputeResolver(
         // Execute escrow action
         if (result.escrowAction && escrowService) {
           try {
-            await _executeEscrowAction(result.escrowAction);
+            await _executeEscrowAction(result.escrowAction, decision);
           } catch (escrowErr) {
             console.warn(`[dispute-resolver] Escrow action failed for ${d.id}:`, escrowErr.message);
+            emitter.emit('escrow_error', { disputeId: d.id, error: escrowErr.message });
           }
         }
 
@@ -181,7 +217,7 @@ export function createDisputeResolver(
 
         // Notify both parties
         if (notificationService) {
-          for (const addr of [d.filed_by, d.filed_against]) {
+          for (const addr of [getDisputeClaimant(d), getDisputeRespondent(d)].filter(Boolean)) {
             try {
               await notificationService.sendNotification({
                 recipientAddress: addr,
@@ -218,20 +254,27 @@ export function createDisputeResolver(
    * @returns {Promise<{resolutionType: string, amount?: number, note: string}>}
    */
   async function _arbitrate(dispute) {
+    const claimant = getDisputeClaimant(dispute);
+    const respondent = getDisputeRespondent(dispute);
     const evidence = await store.listEvidenceByDispute(dispute.id);
-    const filedByEvidence = evidence.filter((e) => e.submitted_by === dispute.filed_by);
-    const filedAgainstEvidence = evidence.filter((e) => e.submitted_by === dispute.filed_against);
+    const filedByEvidence = evidence.filter((e) => claimant && e.submitted_by === claimant);
+    const filedAgainstEvidence = evidence.filter(
+      (e) => respondent && e.submitted_by === respondent,
+    );
 
     // Check seller reputation
     let sellerReputation = null;
     try {
-      sellerReputation = store.getReputationScore(dispute.filed_against);
+      if (respondent) {
+        sellerReputation = store.getReputationScore(respondent);
+      }
     } catch {
       // no reputation data
     }
     const sellerScore = sellerReputation?.average_score ?? 3;
 
-    const disputeAmount = dispute.amount_decimal || 0;
+    const rawAmount = dispute.amount_decimal ?? 0;
+    const disputeAsset = dispute.asset || 'USDC';
 
     // Rule 1: non_delivery with no delivery proof from seller → full refund
     if (dispute.category === 'non_delivery') {
@@ -247,7 +290,7 @@ export function createDisputeResolver(
       // Seller has delivery proof — split 50/50
       return {
         resolutionType: 'split',
-        amount: Math.round((disputeAmount / 2) * 100) / 100,
+        amount: computeDisputeShare(rawAmount, 1n, 2n, disputeAsset),
         note: 'Auto-resolved: Non-delivery disputed — seller provided delivery proof. Split 50/50.',
       };
     }
@@ -262,11 +305,11 @@ export function createDisputeResolver(
 
     // Rule 3: overcharged → partial refund (20% of disputed amount)
     if (dispute.category === 'overcharged') {
-      const refundAmount = Math.round(disputeAmount * 0.2 * 100) / 100;
+      const refundAmount = computeDisputeShare(rawAmount, 1n, 5n, disputeAsset);
       return {
         resolutionType: 'partial_refund',
         amount: refundAmount,
-        note: `Auto-resolved: Overcharge claim. 20% refund of $${disputeAmount}.`,
+        note: `Auto-resolved: Overcharge claim. 20% refund of $${rawAmount}.`,
       };
     }
 
@@ -282,7 +325,7 @@ export function createDisputeResolver(
     if (filedByEvidence.length > 0 && filedAgainstEvidence.length > 0) {
       return {
         resolutionType: 'split',
-        amount: Math.round((disputeAmount / 2) * 100) / 100,
+        amount: computeDisputeShare(rawAmount, 1n, 2n, disputeAsset),
         note: 'Auto-resolved: Both parties submitted evidence. Split 50/50.',
       };
     }
@@ -306,7 +349,7 @@ export function createDisputeResolver(
     // Default: split 50/50
     return {
       resolutionType: 'split',
-      amount: Math.round((disputeAmount / 2) * 100) / 100,
+      amount: computeDisputeShare(rawAmount, 1n, 2n, disputeAsset),
       note: 'Auto-resolved: No clear evidence from either party. Split 50/50.',
     };
   }
@@ -314,9 +357,33 @@ export function createDisputeResolver(
   /**
    * Execute an escrow action from a dispute resolution.
    * @param {Object} action
+   * @param {Object} [decision]
    */
-  async function _executeEscrowAction(action) {
+  async function _executeEscrowAction(action, decision = null) {
     if (!escrowService || !action || !action.escrowId) return;
+
+    if (typeof escrowService.resolveDisputedEscrow === 'function') {
+      const resolutionType =
+        decision?.resolutionType ||
+        (action.action === 'refund'
+          ? 'full_refund'
+          : action.action === 'release'
+            ? 'release_to_seller'
+            : action.action);
+      if (
+        ['full_refund', 'partial_refund', 'split', 'release_to_seller'].includes(resolutionType)
+      ) {
+        await escrowService.resolveDisputedEscrow(action.escrowId, {
+          resolutionType,
+          buyerAmount:
+            action.buyerAmountDecimal ?? action.refundAmountDecimal ?? decision?.amount ?? null,
+          sellerAmount: action.sellerAmountDecimal ?? action.releaseAmountDecimal ?? null,
+          note: decision?.note ?? null,
+          resolvedBy: 'auto-resolver',
+        });
+        return;
+      }
+    }
 
     switch (action.action) {
       case 'refund':
@@ -327,7 +394,7 @@ export function createDisputeResolver(
         break;
       case 'partial_refund':
       case 'split':
-        // For partial/split, we refund — the escrow service handles the amount
+        // Fallback for mock escrow services without resolveDisputedEscrow
         await escrowService.refundEscrow(action.escrowId);
         break;
       default:

@@ -82,6 +82,27 @@ struct PutAwayRow {
     created_at: DateTime<Utc>,
 }
 
+/// Append the predicates of a [`PutAwayFilter`], shared by
+/// `list_put_aways_async` and `count_put_aways_async`. A put-away has no
+/// warehouse column of its own: it belongs to the warehouse of its receipt.
+fn push_put_away_filters(builder: &mut QueryBuilder<'_, Postgres>, filter: &PutAwayFilter) {
+    if let Some(receipt_id) = filter.receipt_id {
+        builder.push(" AND receipt_id = ").push_bind(receipt_id);
+    }
+    if let Some(warehouse_id) = filter.warehouse_id {
+        builder
+            .push(" AND receipt_id IN (SELECT id FROM receipts WHERE warehouse_id = ")
+            .push_bind(warehouse_id)
+            .push(")");
+    }
+    if let Some(status) = &filter.status {
+        builder.push(" AND status = ").push_bind(status.to_string());
+    }
+    if let Some(assigned_to) = &filter.assigned_to {
+        builder.push(" AND assigned_to = ").push_bind(assigned_to.clone());
+    }
+}
+
 impl PgReceivingRepository {
     async fn validate_destination_tx(
         tx: &mut sqlx::Transaction<'_, Postgres>,
@@ -1323,18 +1344,9 @@ impl PgReceivingRepository {
 
     pub async fn list_put_aways_async(&self, filter: PutAwayFilter) -> Result<Vec<PutAway>> {
         let mut builder = QueryBuilder::<Postgres>::new("SELECT * FROM put_aways WHERE 1=1");
+        push_put_away_filters(&mut builder, &filter);
 
-        if let Some(receipt_id) = filter.receipt_id {
-            builder.push(" AND receipt_id = ").push_bind(receipt_id);
-        }
-        if let Some(status) = filter.status {
-            builder.push(" AND status = ").push_bind(status.to_string());
-        }
-        if let Some(assigned_to) = filter.assigned_to {
-            builder.push(" AND assigned_to = ").push_bind(assigned_to);
-        }
-
-        builder.push(" ORDER BY created_at");
+        builder.push(" ORDER BY created_at, id");
 
         builder.push(" LIMIT ").push_bind(super::effective_limit(filter.limit));
         if let Some(offset) = filter.offset {
@@ -1642,16 +1654,7 @@ impl PgReceivingRepository {
     /// `list_put_aways_async`).
     pub async fn count_put_aways_async(&self, filter: PutAwayFilter) -> Result<u64> {
         let mut builder = QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM put_aways WHERE 1=1");
-
-        if let Some(receipt_id) = filter.receipt_id {
-            builder.push(" AND receipt_id = ").push_bind(receipt_id);
-        }
-        if let Some(status) = filter.status {
-            builder.push(" AND status = ").push_bind(status.to_string());
-        }
-        if let Some(assigned_to) = filter.assigned_to {
-            builder.push(" AND assigned_to = ").push_bind(assigned_to);
-        }
+        push_put_away_filters(&mut builder, &filter);
 
         let row =
             builder.build_query_as::<(i64,)>().fetch_one(&self.pool).await.map_err(map_db_error)?;

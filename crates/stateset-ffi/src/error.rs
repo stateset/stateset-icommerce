@@ -174,8 +174,10 @@ thread_local! {
 /// [`stateset_last_error_message`] can provide the caller with details.
 pub(crate) fn set_last_error(msg: &str) {
     let c = CString::new(msg.replace('\0', "")).unwrap_or_default();
-    LAST_ERROR.with(|cell| {
-        *cell.borrow_mut() = Some(c);
+    let _ = LAST_ERROR.try_with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            *guard = Some(c);
+        }
     });
 }
 
@@ -195,8 +197,10 @@ pub(crate) fn set_sync_error(err: &SyncError) -> FfiErrorCode {
 
 /// Clear the thread-local error message.
 pub(crate) fn clear_last_error() {
-    LAST_ERROR.with(|cell| {
-        *cell.borrow_mut() = None;
+    let _ = LAST_ERROR.try_with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            *guard = None;
+        }
     });
 }
 
@@ -207,13 +211,13 @@ pub(crate) fn clear_last_error() {
 /// The returned pointer is valid until the next FFI call on the same thread.
 /// The caller **must not** free it.
 pub(crate) fn last_error_message_ptr() -> *const c_char {
-    LAST_ERROR.with(|cell| {
-        let borrow = cell.borrow();
-        match borrow.as_ref() {
-            Some(c) => c.as_ptr(),
-            None => std::ptr::null(),
-        }
-    })
+    LAST_ERROR
+        .try_with(|cell| {
+            cell.try_borrow().ok().and_then(|borrow| borrow.as_ref().map(|c| c.as_ptr()))
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(std::ptr::null())
 }
 
 fn panic_payload_to_message(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -227,7 +231,10 @@ fn panic_payload_to_message(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 pub(crate) fn catch_ffi_result<T: Default>(f: impl FnOnce() -> FfiResult<T>) -> FfiResult<T> {
-    match panic::catch_unwind(AssertUnwindSafe(f)) {
+    match panic::catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        f()
+    })) {
         Ok(result) => result,
         Err(payload) => {
             set_last_error(&format!(

@@ -2,7 +2,8 @@
 
 use super::map_db_error;
 use super::parse_helpers::parse_decimal as parse_decimal_with_context;
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Utc};
+use crate::rules::analytics as analytics_rules;
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::ToSql;
@@ -11,7 +12,7 @@ use stateset_core::{
     AnalyticsQuery, AnalyticsRepository, CustomerMetrics, DemandForecast, FulfillmentMetrics,
     InventoryHealth, InventoryMovement, LowStockItem, OrderStatusBreakdown, ProductId,
     ProductPerformance, Result, ReturnMetrics, ReturnReasonCount, RevenueByPeriod, RevenueForecast,
-    SalesSummary, TimeGranularity, TimePeriod, TopCustomer, TopProduct, TopReturnedProduct, Trend,
+    SalesSummary, TimeGranularity, TopCustomer, TopProduct, TopReturnedProduct, Trend,
     validate_batch_size,
 };
 use uuid::Uuid;
@@ -43,75 +44,10 @@ impl SqliteAnalyticsRepository {
         DateTime::from_naive_utc_and_offset(date.and_time(NaiveTime::MIN), Utc)
     }
 
-    fn end_of_day(date: NaiveDate) -> DateTime<Utc> {
-        Self::start_of_day(date) + Duration::days(1) - Duration::seconds(1)
-    }
-
-    fn first_day_of_month(date: NaiveDate) -> NaiveDate {
-        date.with_day(1).unwrap_or(date)
-    }
-
-    fn first_day_of_year(date: NaiveDate) -> NaiveDate {
-        date.with_month(1)
-            .and_then(|d| d.with_day(1))
-            .unwrap_or_else(|| Self::first_day_of_month(date))
-    }
-
-    fn all_time_start() -> DateTime<Utc> {
-        if let Some(date) = NaiveDate::from_ymd_opt(2000, 1, 1) {
-            return Self::start_of_day(date);
-        }
-        if let Some(epoch) = DateTime::<Utc>::from_timestamp(0, 0) {
-            return epoch;
-        }
-        Utc::now()
-    }
-
-    /// Get date range from query parameters
+    /// The instants `query` covers, both ends included. See
+    /// [`analytics_rules::period_range`].
     fn get_date_range(&self, query: &AnalyticsQuery) -> (DateTime<Utc>, DateTime<Utc>) {
-        let now = Utc::now();
-        let period = query.period.unwrap_or(TimePeriod::Last30Days);
-
-        match period {
-            TimePeriod::Today => (Self::start_of_day(now.date_naive()), now),
-            TimePeriod::Yesterday => {
-                let yesterday = now - Duration::days(1);
-                (
-                    Self::start_of_day(yesterday.date_naive()),
-                    Self::end_of_day(yesterday.date_naive()),
-                )
-            }
-            TimePeriod::Last7Days => (now - Duration::days(7), now),
-            TimePeriod::Last30Days => (now - Duration::days(30), now),
-            TimePeriod::ThisMonth => {
-                let start = Self::start_of_day(Self::first_day_of_month(now.date_naive()));
-                (start, now)
-            }
-            TimePeriod::LastMonth => {
-                let this_month_start = Self::first_day_of_month(now.date_naive());
-                let last_month_end = this_month_start - Duration::days(1);
-                let last_month_start = Self::first_day_of_month(last_month_end);
-                (Self::start_of_day(last_month_start), Self::end_of_day(last_month_end))
-            }
-            TimePeriod::ThisQuarter | TimePeriod::LastQuarter => {
-                // Simplified: just use 90 days
-                (now - Duration::days(90), now)
-            }
-            TimePeriod::ThisYear => {
-                let start = Self::start_of_day(Self::first_day_of_year(now.date_naive()));
-                (start, now)
-            }
-            TimePeriod::LastYear => (now - Duration::days(365), now),
-            TimePeriod::AllTime => (Self::all_time_start(), now),
-            TimePeriod::Custom => {
-                if let Some(ref range) = query.date_range {
-                    (range.start.unwrap_or(now - Duration::days(30)), range.end.unwrap_or(now))
-                } else {
-                    (now - Duration::days(30), now)
-                }
-            }
-            _ => (now - Duration::days(30), now),
-        }
+        analytics_rules::period_range(query, Utc::now())
     }
 }
 
@@ -166,52 +102,41 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                 [&start_str, &end_str],
                 |row| row.get(0),
             )
-            .unwrap_or(0);
-
-        // Calculate previous period for comparison
-        let period_duration = end - start;
-        let prev_end = start;
-        let prev_start = prev_end - period_duration;
-        let prev_start_str = prev_start.to_rfc3339();
-        let prev_end_str = prev_end.to_rfc3339();
-
-        // Get previous period metrics
-        let (prev_revenue, prev_order_count): (String, i64) = conn
-            .query_row(
-                r"
-                SELECT
-                    decimal_sum(total_amount) as revenue,
-                    COUNT(*) as order_count
-                FROM orders
-                WHERE created_at >= ?1 AND created_at < ?2
-                  AND status NOT IN ('cancelled', 'refunded')
-                ",
-                [&prev_start_str, &prev_end_str],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap_or(("0".to_string(), 0));
+            .map_err(map_db_error)?;
 
         let current_revenue = parse_decimal_value(&revenue, "revenue")?;
-        let previous_revenue = parse_decimal_value(&prev_revenue, "previous_revenue")?;
 
-        // Calculate percentage changes
-        let revenue_change_percent = if previous_revenue != Decimal::ZERO {
-            Some(((current_revenue - previous_revenue) / previous_revenue) * Decimal::from(100))
-        } else if current_revenue != Decimal::ZERO {
-            Some(Decimal::from(100)) // 100% increase from zero
-        } else {
-            Some(Decimal::ZERO)
-        };
-
-        let order_count_change_percent = if prev_order_count > 0 {
-            let change =
-                ((order_count - prev_order_count) as f64 / prev_order_count as f64) * 100.0;
-            Decimal::from_f64_retain(change)
-        } else if order_count > 0 {
-            Some(Decimal::from(100))
-        } else {
-            Some(Decimal::ZERO)
-        };
+        // The same length of time, ending where this period starts. Skipped
+        // only when the caller says not to compare.
+        let (revenue_change_percent, order_count_change_percent) =
+            if query.compare_previous == Some(false) {
+                (None, None)
+            } else {
+                let prev_end = start;
+                let prev_start = prev_end - (end - start);
+                let (prev_revenue, prev_order_count): (String, i64) = conn
+                    .query_row(
+                        r"
+                        SELECT
+                            decimal_sum(total_amount) as revenue,
+                            COUNT(*) as order_count
+                        FROM orders
+                        WHERE created_at >= ?1 AND created_at < ?2
+                          AND status NOT IN ('cancelled', 'refunded')
+                        ",
+                        [prev_start.to_rfc3339(), prev_end.to_rfc3339()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .map_err(map_db_error)?;
+                let previous_revenue = parse_decimal_value(&prev_revenue, "previous_revenue")?;
+                (
+                    analytics_rules::change_percent(current_revenue, previous_revenue),
+                    analytics_rules::change_percent(
+                        Decimal::from(order_count),
+                        Decimal::from(prev_order_count),
+                    ),
+                )
+            };
 
         Ok(SalesSummary {
             total_revenue: current_revenue,
@@ -297,8 +222,13 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
         let (start, end) = self.get_date_range(&query);
         let start_str = start.to_rfc3339();
         let end_str = end.to_rfc3339();
-        let limit = i64::from(query.limit.unwrap_or(10));
+        let limit =
+            usize::try_from(query.limit.unwrap_or(10).min(super::MAX_LIST_LIMIT)).unwrap_or(10);
 
+        // `decimal_sum` returns TEXT, so sorting in SQL would order revenue
+        // lexicographically ("90" > "1000"). Sort exact Decimals in Rust before
+        // truncating to `limit`, and compute average_price with exact Decimal
+        // division instead of SQLite's float AVG().
         let mut stmt = conn
             .prepare(
                 r"
@@ -309,37 +239,55 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                     SUM(oi.quantity) as units_sold,
                     decimal_sum(oi.total) as revenue,
                     COUNT(DISTINCT oi.order_id) as order_count,
-                    CAST(COALESCE(AVG(oi.unit_price), 0) AS TEXT) as avg_price
+                    decimal_sum(oi.unit_price) as unit_price_sum,
+                    COUNT(oi.unit_price) as line_count
                 FROM order_items oi
                 JOIN orders o ON oi.order_id = o.id
                 WHERE o.created_at >= ?1 AND o.created_at <= ?2
                   AND o.status NOT IN ('cancelled', 'refunded')
                 GROUP BY oi.sku
-                ORDER BY revenue DESC
-                LIMIT ?3
                 ",
             )
             .map_err(map_db_error)?;
 
         let rows = stmt
-            .query_map([&start_str as &dyn rusqlite::ToSql, &end_str, &limit], |row| {
+            .query_map([&start_str, &end_str], |row| {
                 let product_id: Option<String> = row.get(0)?;
                 let sku: String = row.get(1)?;
                 let name: String = row.get(2)?;
                 let units_sold: i64 = row.get(3)?;
                 let revenue: String = row.get(4)?;
                 let order_count: i64 = row.get(5)?;
-                let avg_price: String = row.get(6)?;
-                Ok((product_id, sku, name, units_sold, revenue, order_count, avg_price))
+                let unit_price_sum: String = row.get(6)?;
+                let line_count: i64 = row.get(7)?;
+                Ok((
+                    product_id,
+                    sku,
+                    name,
+                    units_sold,
+                    revenue,
+                    order_count,
+                    unit_price_sum,
+                    line_count,
+                ))
             })
             .map_err(map_db_error)?;
 
         let mut results = Vec::new();
         for row in rows {
-            let (product_id, sku, name, units_sold, revenue, order_count, avg_price) =
-                row.map_err(map_db_error)?;
+            let (
+                product_id,
+                sku,
+                name,
+                units_sold,
+                revenue,
+                order_count,
+                unit_price_sum,
+                line_count,
+            ) = row.map_err(map_db_error)?;
             let revenue = parse_decimal_value(&revenue, "revenue")?;
-            let average_price = parse_decimal_value(&avg_price, "average_price")?;
+            let unit_price_sum = parse_decimal_value(&unit_price_sum, "unit_price_sum")?;
+            let average_price = decimal_average(unit_price_sum, line_count);
             results.push(TopProduct {
                 product_id: product_id.and_then(|s| Uuid::parse_str(&s).ok().map(ProductId::from)),
                 sku,
@@ -351,24 +299,77 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
             });
         }
 
+        results.sort_by(|a, b| b.revenue.cmp(&a.revenue).then_with(|| a.sku.cmp(&b.sku)));
+        results.truncate(limit);
+
         Ok(results)
     }
 
     fn get_product_performance(&self, query: AnalyticsQuery) -> Result<Vec<ProductPerformance>> {
-        // Simplified implementation - just returns top products with growth data
+        let (start, end) = self.get_date_range(&query);
+        let prev_end = start;
+        let prev_start = prev_end - (end - start);
+        let prev_start_str = prev_start.to_rfc3339();
+        let prev_end_str = prev_end.to_rfc3339();
+
         let top_products = self.get_top_products(query)?;
+        if top_products.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let conn = self.conn()?;
+        let mut prev_by_sku = std::collections::HashMap::<String, (u64, Decimal)>::new();
+        let mut stmt = conn
+            .prepare(
+                r"
+                SELECT
+                    oi.sku,
+                    SUM(oi.quantity) as units_sold,
+                    decimal_sum(oi.total) as revenue
+                FROM order_items oi
+                JOIN orders o ON oi.order_id = o.id
+                WHERE o.created_at >= ?1 AND o.created_at < ?2
+                  AND o.status NOT IN ('cancelled', 'refunded')
+                GROUP BY oi.sku
+                ",
+            )
+            .map_err(map_db_error)?;
+
+        let prev_rows = stmt
+            .query_map([&prev_start_str, &prev_end_str], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
+            })
+            .map_err(map_db_error)?;
+        for row in prev_rows {
+            let (sku, units, rev_str) = row.map_err(map_db_error)?;
+            let rev = parse_decimal_value(&rev_str, "previous_revenue")?;
+            prev_by_sku.insert(sku, (units.max(0) as u64, rev));
+        }
+
         Ok(top_products
             .into_iter()
-            .map(|p| ProductPerformance {
-                product_id: p.product_id.unwrap_or_default(),
-                sku: p.sku,
-                name: p.name,
-                units_sold: p.units_sold,
-                revenue: p.revenue,
-                previous_units_sold: 0,
-                previous_revenue: Decimal::ZERO,
-                units_growth_percent: Decimal::ZERO,
-                revenue_growth_percent: Decimal::ZERO,
+            .map(|p| {
+                let (previous_units_sold, previous_revenue) =
+                    prev_by_sku.get(&p.sku).copied().unwrap_or((0, Decimal::ZERO));
+                let units_growth_percent = analytics_rules::change_percent(
+                    Decimal::from(p.units_sold),
+                    Decimal::from(previous_units_sold),
+                )
+                .unwrap_or(Decimal::ZERO);
+                let revenue_growth_percent =
+                    analytics_rules::change_percent(p.revenue, previous_revenue)
+                        .unwrap_or(Decimal::ZERO);
+                ProductPerformance {
+                    product_id: p.product_id.unwrap_or_default(),
+                    sku: p.sku,
+                    name: p.name,
+                    units_sold: p.units_sold,
+                    revenue: p.revenue,
+                    previous_units_sold,
+                    previous_revenue,
+                    units_growth_percent,
+                    revenue_growth_percent,
+                }
             })
             .collect())
     }
@@ -380,8 +381,9 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
         let end_str = end.to_rfc3339();
 
         // Total customers
-        let total_customers: i64 =
-            conn.query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0)).unwrap_or(0);
+        let total_customers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+            .map_err(map_db_error)?;
 
         // New customers in period
         let new_customers: i64 = conn
@@ -390,14 +392,15 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                 [&start_str, &end_str],
                 |row| row.get(0),
             )
-            .unwrap_or(0);
+            .map_err(map_db_error)?;
 
-        // Returning customers (more than 1 order)
+        // Returning customers (more than 1 non-cancelled, non-refunded order)
         let returning_customers: i64 = conn
             .query_row(
                 r"
                 SELECT COUNT(*) FROM (
                     SELECT customer_id FROM orders
+                    WHERE status NOT IN ('cancelled', 'refunded')
                     GROUP BY customer_id
                     HAVING COUNT(*) > 1
                 )
@@ -405,42 +408,26 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                 [],
                 |row| row.get(0),
             )
-            .unwrap_or(0);
+            .map_err(map_db_error)?;
 
-        // Average lifetime value: exact decimal revenue across all purchasing
-        // customers divided by the number of those customers (equivalent to
-        // AVG of per-customer SUMs, without SQLite's float SUM/AVG).
-        let (ltv_revenue, ltv_customers): (String, i64) = conn
+        // Average lifetime value and average orders per purchasing customer
+        // computed with exact decimal division (no SQLite float AVG/SUM).
+        let (ltv_revenue, ltv_customers, total_valid_orders): (String, i64, i64) = conn
             .query_row(
                 r"
-                SELECT decimal_sum(total_amount), COUNT(DISTINCT customer_id)
+                SELECT decimal_sum(total_amount), COUNT(DISTINCT customer_id), COUNT(*)
                 FROM orders
                 WHERE status NOT IN ('cancelled', 'refunded')
                 ",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .unwrap_or_else(|_| ("0".to_string(), 0));
-
-        // Average orders per customer
-        let avg_orders: String = conn
-            .query_row(
-                r"
-                SELECT CAST(COALESCE(AVG(cnt), 0) AS TEXT) FROM (
-                    SELECT customer_id, COUNT(*) as cnt
-                    FROM orders
-                    GROUP BY customer_id
-                )
-                ",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or_else(|_| "0".to_string());
+            .map_err(map_db_error)?;
 
         let average_lifetime_value =
             decimal_average(parse_decimal_value(&ltv_revenue, "lifetime_revenue")?, ltv_customers);
         let average_orders_per_customer =
-            parse_decimal_value(&avg_orders, "average_orders_per_customer")?;
+            decimal_average(Decimal::from(total_valid_orders), ltv_customers);
 
         Ok(CustomerMetrics {
             total_customers: total_customers as u64,
@@ -457,8 +444,11 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
         let (start, end) = self.get_date_range(&query);
         let start_str = start.to_rfc3339();
         let end_str = end.to_rfc3339();
-        let limit = i64::from(query.limit.unwrap_or(10));
+        let limit =
+            usize::try_from(query.limit.unwrap_or(10).min(super::MAX_LIST_LIMIT)).unwrap_or(10);
 
+        // `decimal_sum` returns TEXT, so sort exact Decimals in Rust before
+        // truncating to `limit`.
         let mut stmt = conn
             .prepare(
                 r"
@@ -475,14 +465,12 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                     AND o.status NOT IN ('cancelled', 'refunded')
                     AND o.created_at >= ?1 AND o.created_at <= ?2
                 GROUP BY c.id
-                ORDER BY total_spent DESC
-                LIMIT ?3
                 ",
             )
             .map_err(map_db_error)?;
 
         let rows = stmt
-            .query_map([&start_str as &dyn rusqlite::ToSql, &end_str, &limit], |row| {
+            .query_map([&start_str, &end_str], |row| {
                 let id: String = row.get(0)?;
                 let email: String = row.get(1)?;
                 let name: String = row.get(2)?;
@@ -515,6 +503,11 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                     .map(|dt| dt.with_timezone(&Utc)),
             });
         }
+
+        results.sort_by(|a, b| {
+            b.total_spent.cmp(&a.total_spent).then_with(|| a.customer_id.cmp(&b.customer_id))
+        });
+        results.truncate(limit);
 
         Ok(results)
     }
@@ -753,10 +746,61 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
     fn get_fulfillment_metrics(&self, query: AnalyticsQuery) -> Result<FulfillmentMetrics> {
         let conn = self.conn()?;
         let (start, end) = self.get_date_range(&query);
-        let _start_str = start.to_rfc3339();
-        let _end_str = end.to_rfc3339();
+        let (start, end) = (start.to_rfc3339(), end.to_rfc3339());
+        let period = [start.as_str(), end.as_str()];
 
-        // Shipped today
+        // Shipments handed to a carrier in the period: how long after the
+        // order was placed. Whole seconds, as the Postgres backend counts them.
+        let (shipped, seconds_to_ship): (i64, i64) = conn
+            .query_row(
+                r"
+                SELECT COUNT(seconds), COALESCE(SUM(seconds), 0) FROM (
+                    SELECT CAST(strftime('%s', s.shipped_at) AS INTEGER)
+                         - CAST(strftime('%s', o.created_at) AS INTEGER) AS seconds
+                    FROM shipments s
+                    JOIN orders o ON o.id = s.order_id
+                    WHERE s.shipped_at >= ?1 AND s.shipped_at <= ?2
+                )
+                ",
+                period,
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(map_db_error)?;
+
+        // Shipments delivered in the period: how long after they shipped.
+        let (delivered, seconds_to_deliver): (i64, i64) = conn
+            .query_row(
+                r"
+                SELECT COUNT(seconds), COALESCE(SUM(seconds), 0) FROM (
+                    SELECT CAST(strftime('%s', delivered_at) AS INTEGER)
+                         - CAST(strftime('%s', shipped_at) AS INTEGER) AS seconds
+                    FROM shipments
+                    WHERE delivered_at >= ?1 AND delivered_at <= ?2
+                )
+                ",
+                period,
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(map_db_error)?;
+
+        // Of those that carried a delivery estimate, how many met it.
+        let (estimated, on_time): (i64, i64) = conn
+            .query_row(
+                r"
+                SELECT COUNT(late), COALESCE(SUM(1 - late), 0) FROM (
+                    SELECT CAST(strftime('%s', delivered_at) AS INTEGER)
+                         > CAST(strftime('%s', estimated_delivery) AS INTEGER) AS late
+                    FROM shipments
+                    WHERE delivered_at >= ?1 AND delivered_at <= ?2
+                )
+                ",
+                period,
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(map_db_error)?;
+
+        // The two counts below describe the store as it stands, whatever
+        // period was asked for.
         let today_start = Self::start_of_day(Utc::now().date_naive()).to_rfc3339();
         let shipped_today: i64 = conn
             .query_row(
@@ -764,22 +808,25 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                 [&today_start],
                 |row| row.get(0),
             )
-            .unwrap_or(0);
+            .map_err(map_db_error)?;
 
-        // Awaiting shipment
         let awaiting_shipment: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM orders WHERE status IN ('confirmed', 'processing')",
                 [],
                 |row| row.get(0),
             )
-            .unwrap_or(0);
+            .map_err(map_db_error)?;
 
         Ok(FulfillmentMetrics {
-            avg_time_to_ship_hours: None,
-            avg_time_to_deliver_hours: None,
+            avg_time_to_ship_hours: analytics_rules::average_hours(seconds_to_ship, shipped),
+            avg_time_to_deliver_hours: analytics_rules::average_hours(
+                seconds_to_deliver,
+                delivered,
+            ),
+            // Nothing records when an order was promised to ship.
             on_time_shipping_percent: None,
-            on_time_delivery_percent: None,
+            on_time_delivery_percent: analytics_rules::share_percent(on_time, estimated),
             shipped_today: shipped_today as u64,
             awaiting_shipment: awaiting_shipment as u64,
         })
@@ -798,7 +845,7 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                 [&start_str, &end_str],
                 |row| row.get(0),
             )
-            .unwrap_or(0);
+            .map_err(map_db_error)?;
 
         // Total orders for return rate
         let total_orders: i64 = conn
@@ -807,7 +854,7 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                 [&start_str, &end_str],
                 |row| row.get(0),
             )
-            .unwrap_or(1);
+            .map_err(map_db_error)?;
 
         let return_rate = if total_orders > 0 {
             Decimal::from(total_returns * 100) / Decimal::from(total_orders)
@@ -815,14 +862,19 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
             Decimal::ZERO
         };
 
-        // Total refunded
+        // Total refunded (exclude rejected and cancelled returns)
         let total_refunded: String = conn
             .query_row(
-                "SELECT decimal_sum(refund_amount) FROM returns WHERE created_at >= ?1 AND created_at <= ?2",
+                r"
+                SELECT decimal_sum(refund_amount)
+                FROM returns
+                WHERE created_at >= ?1 AND created_at <= ?2
+                  AND status NOT IN ('rejected', 'cancelled')
+                ",
                 [&start_str, &end_str],
                 |row| row.get(0),
             )
-            .unwrap_or_else(|_| "0".to_string());
+            .map_err(map_db_error)?;
 
         // Returns by reason
         let mut stmt = conn
@@ -856,7 +908,7 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
             by_reason.push(ReturnReasonCount { reason, count: count as u64, percentage });
         }
 
-        // Get top returned products
+        // Get top returned products (units_sold scoped to the same period and non-cancelled orders)
         let mut stmt = conn
             .prepare(
                 r"
@@ -865,14 +917,21 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                     MAX(ri.name) as name,
                     SUM(ri.quantity) as units_returned,
                     COALESCE(
-                        (SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.sku = ri.sku),
+                        (
+                            SELECT SUM(oi.quantity)
+                            FROM order_items oi
+                            JOIN orders o ON oi.order_id = o.id
+                            WHERE oi.sku = ri.sku
+                              AND o.created_at >= ?1 AND o.created_at <= ?2
+                              AND o.status NOT IN ('cancelled', 'refunded')
+                        ),
                         0
                     ) as units_sold
                 FROM return_items ri
                 JOIN returns r ON ri.return_id = r.id
                 WHERE r.created_at >= ?1 AND r.created_at <= ?2
                 GROUP BY ri.sku
-                ORDER BY units_returned DESC
+                ORDER BY units_returned DESC, ri.sku ASC
                 LIMIT 10
                 ",
             )
@@ -921,8 +980,10 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
         skus: Option<Vec<String>>,
         days_ahead: u32,
     ) -> Result<Vec<DemandForecast>> {
+        use rust_decimal::prelude::ToPrimitive;
+
         let conn = self.conn()?;
-        let days_back = 30; // Use 30 days of history
+        let days_back: i64 = 30; // Use 30 days of history
         let start = (Utc::now() - Duration::days(days_back)).to_rfc3339();
 
         // Build SKU filter
@@ -938,21 +999,41 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
             _ => String::new(),
         };
 
+        // Aggregate balances and sales in separate subqueries so multi-location
+        // SKUs never multiply demand via a Cartesian join, and keep exact
+        // decimal quantities without coercing through f64.
         let query = format!(
             r"
             SELECT
                 ii.sku,
                 ii.name,
-                COALESCE(SUM(CASE WHEN it.transaction_type = 'sale' THEN ABS(it.quantity) ELSE 0 END), 0) / {days_back} as avg_daily,
-                COALESCE(ib.quantity_on_hand, 0) - COALESCE(ib.quantity_allocated, 0) as current_stock
+                COALESCE(s.total_sold, '0') as total_sold,
+                COALESCE(b.total_on_hand, '0') as total_on_hand,
+                COALESCE(b.total_allocated, '0') as total_allocated
             FROM inventory_items ii
-            LEFT JOIN inventory_balances ib ON ii.id = ib.item_id
-            LEFT JOIN inventory_transactions it ON ii.id = it.item_id AND it.created_at >= ?
+            LEFT JOIN (
+                SELECT
+                    item_id,
+                    decimal_sum(quantity_on_hand) as total_on_hand,
+                    decimal_sum(quantity_allocated) as total_allocated
+                FROM inventory_balances
+                GROUP BY item_id
+            ) b ON ii.id = b.item_id
+            LEFT JOIN (
+                SELECT
+                    item_id,
+                    decimal_sum(
+                        CASE
+                            WHEN SUBSTR(CAST(quantity AS TEXT), 1, 1) = '-'
+                                THEN SUBSTR(CAST(quantity AS TEXT), 2)
+                            ELSE CAST(quantity AS TEXT)
+                        END
+                    ) as total_sold
+                FROM inventory_transactions
+                WHERE transaction_type = 'sale' AND created_at >= ?
+                GROUP BY item_id
+            ) s ON ii.id = s.item_id
             {where_clause}
-            GROUP BY ii.id
-            HAVING avg_daily > 0 OR current_stock < 50
-            ORDER BY avg_daily DESC
-            LIMIT 50
             "
         );
 
@@ -963,27 +1044,42 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
             .query_map(params_refs.as_slice(), |row| {
                 let sku: String = row.get(0)?;
                 let name: String = row.get(1)?;
-                let avg_daily: f64 = row.get(2)?;
-                let current_stock: f64 = row.get(3)?;
-                Ok((sku, name, avg_daily, current_stock))
+                let total_sold: String = row.get(2)?;
+                let total_on_hand: String = row.get(3)?;
+                let total_allocated: String = row.get(4)?;
+                Ok((sku, name, total_sold, total_on_hand, total_allocated))
             })
             .map_err(map_db_error)?;
 
+        let days_back_dec = Decimal::from(days_back);
+        let low_stock_cutoff = Decimal::from(50);
+        let rising_threshold = Decimal::ONE;
+        let falling_threshold = Decimal::new(5, 1);
+
         let mut results = Vec::new();
         for row in rows {
-            let (sku, name, avg_daily, current_stock) = row.map_err(map_db_error)?;
-            let avg_daily_dec = Decimal::from_f64_retain(avg_daily).unwrap_or(Decimal::ZERO);
-            let current_stock_dec =
-                Decimal::from_f64_retain(current_stock).unwrap_or(Decimal::ZERO);
+            let (sku, name, total_sold, total_on_hand, total_allocated) =
+                row.map_err(map_db_error)?;
+            let total_sold_dec = parse_decimal_value(&total_sold, "total_sold")?;
+            let on_hand_dec = parse_decimal_value(&total_on_hand, "total_on_hand")?;
+            let allocated_dec = parse_decimal_value(&total_allocated, "total_allocated")?;
+            let avg_daily_dec = total_sold_dec / days_back_dec;
+            let current_stock_dec = on_hand_dec - allocated_dec;
+
+            if !(avg_daily_dec > Decimal::ZERO || current_stock_dec < low_stock_cutoff) {
+                continue;
+            }
+
             let forecasted = avg_daily_dec * Decimal::from(days_ahead);
+            let days_until_stockout = if avg_daily_dec > Decimal::ZERO {
+                (current_stock_dec / avg_daily_dec).trunc().to_i32()
+            } else {
+                None
+            };
 
-            let days_until_stockout =
-                if avg_daily > 0.0 { Some((current_stock / avg_daily) as i32) } else { None };
-
-            // Simple trend detection
-            let trend = if avg_daily > 1.0 {
+            let trend = if avg_daily_dec > rising_threshold {
                 Trend::Rising
-            } else if avg_daily < 0.5 {
+            } else if avg_daily_dec < falling_threshold {
                 Trend::Falling
             } else {
                 Trend::Stable
@@ -1006,6 +1102,11 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                 trend,
             });
         }
+
+        results.sort_by(|a, b| {
+            b.average_daily_demand.cmp(&a.average_daily_demand).then_with(|| a.sku.cmp(&b.sku))
+        });
+        results.truncate(50);
 
         Ok(results)
     }
@@ -1054,7 +1155,7 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
                 [&start],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .unwrap_or_else(|_| ("0".to_string(), 0));
+            .map_err(map_db_error)?;
 
         let avg_revenue_dec = if period_count > 0 {
             parse_decimal_value(&total_str, "period_revenue")? / Decimal::from(period_count)

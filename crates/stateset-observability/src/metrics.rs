@@ -36,6 +36,44 @@ use std::time::Duration;
 
 use crate::conventions;
 
+/// Maximum distinct operation labels retained before rolling overflow into `"__other__"`.
+const MAX_OPERATION_CARDINALITY: usize = 1_000;
+
+/// Maximum distinct HTTP `(method, route)` pairs retained before rolling overflow into `"__other__"`.
+const MAX_HTTP_ROUTE_CARDINALITY: usize = 1_000;
+
+/// Maximum label byte length to prevent oversized metric keys.
+const MAX_LABEL_LEN: usize = 128;
+
+/// Overflow bucket label used when cardinality caps are reached.
+const OVERFLOW_LABEL: &str = "__other__";
+
+fn truncate_label(value: &str) -> String {
+    if value.len() <= MAX_LABEL_LEN {
+        return value.to_owned();
+    }
+    let mut end = MAX_LABEL_LEN;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
+}
+
+fn normalize_http_method(method: &str) -> String {
+    match method.trim().to_ascii_uppercase().as_str() {
+        "GET" => "GET".to_owned(),
+        "POST" => "POST".to_owned(),
+        "PUT" => "PUT".to_owned(),
+        "PATCH" => "PATCH".to_owned(),
+        "DELETE" => "DELETE".to_owned(),
+        "HEAD" => "HEAD".to_owned(),
+        "OPTIONS" => "OPTIONS".to_owned(),
+        "CONNECT" => "CONNECT".to_owned(),
+        "TRACE" => "TRACE".to_owned(),
+        _ => "OTHER".to_owned(),
+    }
+}
+
 /// Configuration for metrics initialization.
 #[derive(Debug, Clone)]
 pub struct MetricsConfig {
@@ -525,11 +563,19 @@ impl Metrics {
     }
 
     /// Lock-free f64 addition using CAS loop on `AtomicU64` bit representation.
+    ///
+    /// Ignores updates that would overflow to non-finite (`±Inf` / `NaN`) values.
     fn atomic_f64_add(target: &AtomicU64, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
         let mut current = target.load(Ordering::Relaxed);
         loop {
             let current_f64 = f64::from_bits(current);
             let new_f64 = current_f64 + value;
+            if !new_f64.is_finite() {
+                break;
+            }
             match target.compare_exchange_weak(
                 current,
                 new_f64.to_bits(),
@@ -826,7 +872,7 @@ impl Metrics {
             return;
         }
 
-        let op = conventions::operation_metric_label(operation);
+        let op = truncate_label(&conventions::operation_metric_label(operation));
         let duration_micros = duration.as_micros().min(u128::from(u64::MAX)) as u64;
 
         self.inner.requests_total.fetch_add(1, Ordering::Relaxed);
@@ -840,7 +886,14 @@ impl Metrics {
             Err(poisoned) => poisoned.into_inner(),
         };
         totals.red_global.record(duration_micros, is_error);
-        totals.red_by_operation.entry(op).or_default().record(duration_micros, is_error);
+        let key = if totals.red_by_operation.contains_key(&op)
+            || totals.red_by_operation.len() < MAX_OPERATION_CARDINALITY
+        {
+            op
+        } else {
+            OVERFLOW_LABEL.to_owned()
+        };
+        totals.red_by_operation.entry(key).or_default().record(duration_micros, is_error);
     }
 
     /// Record an HTTP request in per-route RED metrics.
@@ -870,7 +923,17 @@ impl Metrics {
         };
         totals.red_global.record(duration_micros, is_5xx);
 
-        let acc = totals.http_by_route.entry((method.to_owned(), route.to_owned())).or_default();
+        let norm_method = normalize_http_method(method);
+        let norm_route = truncate_label(route);
+        let candidate = (norm_method.clone(), norm_route);
+        let key = if totals.http_by_route.contains_key(&candidate)
+            || totals.http_by_route.len() < MAX_HTTP_ROUTE_CARDINALITY
+        {
+            candidate
+        } else {
+            (norm_method, OVERFLOW_LABEL.to_owned())
+        };
+        let acc = totals.http_by_route.entry(key).or_default();
         acc.requests = acc.requests.saturating_add(1);
         if is_4xx {
             acc.errors_4xx = acc.errors_4xx.saturating_add(1);

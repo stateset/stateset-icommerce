@@ -183,4 +183,54 @@ mod http_wire_tests {
         assert!(err_provider.calculate(&sample_request("US", Some("CA"))).is_err());
         let _ = err_handle.join();
     }
+
+    #[test]
+    fn stripe_tax_handles_zero_and_three_decimal_currencies_and_redacts_debug() {
+        let jpy_body = r#"{
+            "id": "taxcalc_jpy_1",
+            "currency": "jpy",
+            "amount_total": 1100,
+            "tax_amount_exclusive": 100,
+            "tax_breakdown": []
+        }"#;
+        let (base_url, req_handle) = spawn_single_response_server("HTTP/1.1 200 OK", jpy_body);
+        let provider =
+            StripeTaxProvider::new("sk_live_supersecret").expect("stripe").with_base_url(base_url);
+        assert!(!format!("{provider:?}").contains("sk_live_supersecret"));
+
+        let mut req = sample_request("JP", None);
+        req.currency = "JPY".into();
+        req.line_items[0].unit_price = dec!(500);
+        let quote = provider.calculate(&req).expect("jpy quote");
+        let raw_req = req_handle.join().expect("server thread");
+        // 2 * 500 JPY = 1000 minor units (NOT 100000!)
+        assert!(raw_req.contains("amount%5D=1000") || raw_req.contains("amount]=1000"));
+        assert_eq!(quote.total_tax, dec!(100));
+        assert_eq!(quote.total, dec!(1100));
+    }
+
+    #[test]
+    fn avalara_sends_shipping_line_exempt_code_and_redacts_debug() {
+        let avatax_body = r#"{
+            "code": "AVATAX-SHIP-1",
+            "totalTax": "1.00",
+            "summary": []
+        }"#;
+        let (base_url, req_handle) = spawn_single_response_server("HTTP/1.1 200 OK", avatax_body);
+        let provider = AvalaraProvider::sandbox("acct1", "secret_lic_key", "DEFAULT")
+            .expect("avalara")
+            .with_base_url(base_url);
+        assert!(!format!("{provider:?}").contains("secret_lic_key"));
+
+        let mut req = sample_request("US", Some("CA"));
+        req.shipping_amount = dec!(12.50);
+        req.line_items[0].tax_category = ProductTaxCategory::Exempt;
+        let _quote = provider.calculate(&req).expect("avalara quote");
+        let raw_req = req_handle.join().expect("server thread");
+        assert!(
+            raw_req.contains("FR020100"),
+            "expected shipping freight line in payload: {raw_req}"
+        );
+        assert!(raw_req.contains("\"NT\""), "expected exempt taxCode NT in payload: {raw_req}");
+    }
 }

@@ -1,6 +1,7 @@
 //! Main Commerce struct - the entry point to the library
 
 mod accessors;
+mod approvals;
 mod builder;
 mod constructors;
 mod events;
@@ -8,6 +9,7 @@ mod host_effect;
 mod introspection;
 #[cfg(feature = "sqlite")]
 pub(crate) mod kernel;
+mod outbox;
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
@@ -27,8 +29,10 @@ use crate::events::EventSystem;
 #[cfg(feature = "sqlite")]
 use stateset_db::SqliteDatabase;
 
+pub use approvals::Approvals;
 pub use builder::CommerceBuilder;
 pub use introspection::CommerceHealth;
+pub use outbox::Outbox;
 
 #[cfg(feature = "postgres")]
 fn new_postgres_runtime() -> Result<tokio::runtime::Runtime, CommerceError> {

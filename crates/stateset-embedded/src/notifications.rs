@@ -155,10 +155,17 @@ impl WebhookEmailBackend {
     #[must_use]
     pub fn new(url: impl Into<String>, secret: Option<String>) -> Self {
         #[cfg(feature = "events")]
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+            .unwrap_or_else(|_| {
+                reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()
+                    .unwrap_or_else(|_| reqwest::blocking::Client::new())
+            });
 
         Self {
             url: url.into(),
@@ -529,10 +536,10 @@ impl NotificationService {
     /// Resolve the recipient email for an event.
     fn resolve_recipient(&self, event: &CommerceEvent) -> Option<String> {
         // First try the custom resolver
-        if let Some(ref resolver) = self.recipient_resolver {
-            if let Some(email) = resolver(event) {
-                return Some(email);
-            }
+        if let Some(ref resolver) = self.recipient_resolver
+            && let Some(email) = resolver(event)
+        {
+            return Some(email);
         }
 
         // Fall back to extracting email directly from event data

@@ -99,7 +99,7 @@ describe('GET /api/sessions', () => {
           headers: expect.objectContaining({
             Authorization: 'Bearer test-session-token',
           }),
-        })
+        }),
       );
     });
 
@@ -161,7 +161,7 @@ describe('GET /api/sessions', () => {
           headers: expect.objectContaining({
             Authorization: 'Bearer env-token',
           }),
-        })
+        }),
       );
     });
   });
@@ -263,9 +263,7 @@ describe('GET /api/sessions', () => {
         ok: true,
         json: () =>
           Promise.resolve({
-            sessions: [
-              { id: 'session-1', name: 'Test', status: 'running' },
-            ],
+            sessions: [{ id: 'session-1', name: 'Test', status: 'running' }],
             total: 1,
           }),
       });
@@ -348,7 +346,9 @@ describe('GET /api/sessions/[id]', () => {
     });
 
     const response = await GET(request, { params: Promise.resolve({ id: 'session-1' }) });
-    const body = await parseResponse<{ success: boolean; data: { session: { id: string } } }>(response);
+    const body = await parseResponse<{ success: boolean; data: { session: { id: string } } }>(
+      response,
+    );
 
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);
@@ -359,7 +359,7 @@ describe('GET /api/sessions/[id]', () => {
         headers: expect.objectContaining({
           Authorization: 'Bearer test-token',
         }),
-      })
+      }),
     );
   });
 
@@ -385,7 +385,10 @@ describe('GET /api/sessions/[id]', () => {
     });
 
     const response = await GET(request, { params: Promise.resolve({ id: 'session-1' }) });
-    const body = await parseResponse<{ success: boolean; data: { session: null; events: unknown[] } }>(response);
+    const body = await parseResponse<{
+      success: boolean;
+      data: { session: null; events: unknown[] };
+    }>(response);
 
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);
@@ -409,6 +412,35 @@ describe('GET /api/sessions/[id]', () => {
     const response = await GET(request, { params: Promise.resolve({ id: 'session-1' }) });
 
     await expectError(response, 401, 'UNAUTHORIZED');
+  });
+
+  it('POST returns 401 UNAUTHORIZED when unauthenticated and admin auth is enabled', async () => {
+    const { POST } = await import('@/app/api/sessions/[id]/route');
+    const request = createMockRequest({
+      method: 'POST',
+      url: 'http://localhost:3000/api/sessions/session-1',
+      body: { action: 'cancel' },
+    });
+
+    const response = await POST(request, { params: Promise.resolve({ id: 'session-1' }) });
+    await expectError(response, 401, 'UNAUTHORIZED');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('POST returns 503 AUTH_DISABLED_NO_SERVICE_TOKEN only when admin auth is disabled without token', async () => {
+    vi.stubEnv('STATESET_ADMIN_DISABLE_AUTH', 'true');
+    vi.stubEnv('STATESET_API_TOKEN', '');
+
+    const { POST } = await import('@/app/api/sessions/[id]/route');
+    const request = createMockRequest({
+      method: 'POST',
+      url: 'http://localhost:3000/api/sessions/session-1',
+      body: { action: 'cancel' },
+    });
+
+    const response = await POST(request, { params: Promise.resolve({ id: 'session-1' }) });
+    await expectError(response, 503, 'AUTH_DISABLED_NO_SERVICE_TOKEN');
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 
@@ -443,7 +475,7 @@ describe('GET /api/sessions/summary', () => {
         headers: expect.objectContaining({
           Authorization: 'Bearer test-token',
         }),
-      })
+      }),
     );
   });
 
@@ -457,7 +489,10 @@ describe('GET /api/sessions/summary', () => {
     });
 
     const response = await GET(request, undefined as any);
-    const body = await parseResponse<{ success: boolean; data: { total: number; active_now: number } }>(response);
+    const body = await parseResponse<{
+      success: boolean;
+      data: { total: number; active_now: number };
+    }>(response);
 
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);

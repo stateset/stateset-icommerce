@@ -6,12 +6,23 @@
  * Auth: Basic Auth over HTTPS (base64 of consumerKey:consumerSecret).
  */
 
+function isBlockedIpv4(a, b) {
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
 /**
  * Validate a URL for SSRF prevention — block private/internal IPs and hostnames.
  * @param {string} urlString
+ * @param {{ requireHttps?: boolean }} [options]
  * @returns {{ valid: boolean, error?: string }}
  */
-export function validateUrl(urlString) {
+export function validateUrl(urlString, { requireHttps = false } = {}) {
   if (!urlString || typeof urlString !== 'string') {
     return { valid: false, error: 'URL is required' };
   }
@@ -23,38 +34,77 @@ export function validateUrl(urlString) {
     return { valid: false, error: `Invalid URL: ${urlString}` };
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  if (requireHttps) {
+    if (parsed.protocol !== 'https:') {
+      return { valid: false, error: `WooCommerce URL must use HTTPS (got ${parsed.protocol})` };
+    }
+  } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { valid: false, error: `Blocked unsupported URL protocol: ${parsed.protocol}` };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { valid: false, error: 'URL credentials in authority are not allowed' };
+  }
+
+  const rawHost = parsed.hostname.toLowerCase();
+  const hostname =
+    rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
 
   // Block localhost variants
   if (
     hostname === 'localhost' ||
+    hostname === 'localhost.localdomain' ||
     hostname === '127.0.0.1' ||
     hostname === '0.0.0.0' ||
     hostname === '::1' ||
-    hostname === '[::1]'
+    hostname === '::'
   ) {
-    return { valid: false, error: `Blocked private hostname: ${hostname}` };
+    return { valid: false, error: `Blocked private hostname: ${rawHost}` };
   }
 
-  // Block private IP ranges
+  // Block IPv4 private / loopback / link-local / CGNAT / multicast ranges
   const ipMatch = hostname.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
   if (ipMatch) {
     const [, a, b] = ipMatch.map(Number);
-    // 10.x.x.x
-    if (a === 10) return { valid: false, error: `Blocked private IP: ${hostname}` };
-    // 172.16.0.0 – 172.31.255.255
-    if (a === 172 && b >= 16 && b <= 31)
+    if (isBlockedIpv4(a, b)) {
       return { valid: false, error: `Blocked private IP: ${hostname}` };
-    // 192.168.x.x
-    if (a === 192 && b === 168) return { valid: false, error: `Blocked private IP: ${hostname}` };
+    }
   }
 
-  // Block .local and .internal TLDs
-  if (hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+  // Block IPv6 private (fc00::/7), link-local (fe80::/10), and IPv4-mapped (::ffff:*) ranges
+  if (hostname.includes(':')) {
+    if (
+      hostname.startsWith('fc') ||
+      hostname.startsWith('fd') ||
+      /^fe[89ab][0-9a-f]:/i.test(hostname) ||
+      hostname.startsWith('::ffff:') ||
+      hostname.startsWith('0:0:0:0:0:ffff:') ||
+      hostname.startsWith('64:ff9b:') ||
+      hostname.startsWith('2002:') ||
+      hostname.startsWith('100::')
+    ) {
+      return { valid: false, error: `Blocked private IPv6 address: ${rawHost}` };
+    }
+  }
+
+  // Block .local, .internal, and .localhost TLDs
+  if (
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.localhost')
+  ) {
     return { valid: false, error: `Blocked internal hostname: ${hostname}` };
   }
 
   return { valid: true };
+}
+
+function encodeWooId(id, label = 'ID') {
+  const str = String(id ?? '').trim();
+  if (!str || str.includes('/') || str.includes('\\') || str.includes('..')) {
+    throw new Error(`Invalid WooCommerce ${label}: ${id}`);
+  }
+  return encodeURIComponent(str);
 }
 
 /**
@@ -114,19 +164,40 @@ export class WooCommerceClient {
     // Normalize: strip trailing slash
     const normalizedUrl = siteUrl.replace(/\/+$/, '');
 
-    // SSRF validation
-    const urlCheck = validateUrl(normalizedUrl);
+    // SSRF + HTTPS validation (Basic Auth requires HTTPS)
+    const urlCheck = validateUrl(normalizedUrl, { requireHttps: true });
     if (!urlCheck.valid) {
       throw new Error(`Invalid site URL: ${urlCheck.error}`);
     }
 
     this.baseUrl = `${normalizedUrl}/wp-json/${apiVersion}`;
+    this._baseOrigin = new URL(this.baseUrl).origin;
+    this._basePathPrefix = new URL(this.baseUrl).pathname;
     this.authHeader = buildBasicAuth(consumerKey, consumerSecret);
     this.headers = {
       Authorization: this.authHeader,
       'Content-Type': 'application/json',
     };
     this.rateLimiter = new RateLimiter(requestsPerSecond);
+  }
+
+  /**
+   * Resolve and validate a target URL, restricting requests to this client's origin and API prefix.
+   * @param {string} endpoint
+   * @returns {URL}
+   */
+  requestUrl(endpoint) {
+    const candidate =
+      typeof endpoint === 'string' && /^https?:/i.test(endpoint)
+        ? new URL(endpoint)
+        : new URL(`${this.baseUrl}${endpoint}`);
+    if (candidate.origin !== this._baseOrigin) {
+      throw new Error(`Blocked cross-origin WooCommerce request: ${candidate.origin}`);
+    }
+    if (!candidate.pathname.startsWith(this._basePathPrefix)) {
+      throw new Error(`Blocked out-of-scope WooCommerce API path: ${candidate.pathname}`);
+    }
+    return candidate;
   }
 
   /**
@@ -138,8 +209,7 @@ export class WooCommerceClient {
   async get(endpoint, params = {}) {
     await this.rateLimiter.wait();
 
-    const url = endpoint.startsWith('http') ? endpoint : `${this.baseUrl}${endpoint}`;
-    const urlObj = new URL(url);
+    const urlObj = this.requestUrl(endpoint);
     for (const [key, value] of Object.entries(params)) {
       if (value !== null && value !== undefined) urlObj.searchParams.set(key, String(value));
     }
@@ -148,6 +218,7 @@ export class WooCommerceClient {
       method: 'GET',
       headers: this.headers,
       redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {
@@ -226,11 +297,13 @@ export class WooCommerceClient {
   async post(endpoint, body) {
     await this.rateLimiter.wait();
 
-    const url = `${this.baseUrl}${endpoint}`;
+    const url = this.requestUrl(endpoint).toString();
     const response = await fetch(url, {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {
@@ -251,11 +324,13 @@ export class WooCommerceClient {
   async put(endpoint, body) {
     await this.rateLimiter.wait();
 
-    const url = `${this.baseUrl}${endpoint}`;
+    const url = this.requestUrl(endpoint).toString();
     const response = await fetch(url, {
       method: 'PUT',
       headers: this.headers,
       body: JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {
@@ -276,7 +351,7 @@ export class WooCommerceClient {
   async delete(endpoint, params = {}) {
     await this.rateLimiter.wait();
 
-    const urlObj = new URL(`${this.baseUrl}${endpoint}`);
+    const urlObj = this.requestUrl(endpoint);
     for (const [key, value] of Object.entries(params)) {
       if (value !== null && value !== undefined) urlObj.searchParams.set(key, String(value));
     }
@@ -284,6 +359,8 @@ export class WooCommerceClient {
     const response = await fetch(urlObj.toString(), {
       method: 'DELETE',
       headers: this.headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {
@@ -312,7 +389,7 @@ export class WooCommerceClient {
    * @returns {Promise<Object>}
    */
   async updateOrder(orderId, updates) {
-    const { data } = await this.put(`/orders/${orderId}`, updates);
+    const { data } = await this.put(`/orders/${encodeWooId(orderId, 'order ID')}`, updates);
     return data;
   }
 
@@ -324,7 +401,7 @@ export class WooCommerceClient {
    * @returns {Promise<Object>}
    */
   async addOrderNote(orderId, note, customerNote = false) {
-    const { data } = await this.post(`/orders/${orderId}/notes`, {
+    const { data } = await this.post(`/orders/${encodeWooId(orderId, 'order ID')}/notes`, {
       note,
       customer_note: customerNote,
     });
@@ -339,7 +416,7 @@ export class WooCommerceClient {
    * @returns {Promise<Object>}
    */
   async updateProductStock(productId, stockQuantity, manageStock = true) {
-    const { data } = await this.put(`/products/${productId}`, {
+    const { data } = await this.put(`/products/${encodeWooId(productId, 'product ID')}`, {
       manage_stock: manageStock,
       stock_quantity: stockQuantity,
     });
@@ -353,7 +430,10 @@ export class WooCommerceClient {
    * @returns {Promise<Object>}
    */
   async createRefund(orderId, refundData) {
-    const { data } = await this.post(`/orders/${orderId}/refunds`, refundData);
+    const { data } = await this.post(
+      `/orders/${encodeWooId(orderId, 'order ID')}/refunds`,
+      refundData,
+    );
     return data;
   }
 

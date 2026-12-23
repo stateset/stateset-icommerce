@@ -59,6 +59,8 @@ pub struct CreatePromotionInput {
     pub get_quantity: Option<i32>,
     /// Discount on "get" items (1.0 = free, 0.5 = 50% off)
     pub get_discount_percent: Option<f64>,
+    /// Exact base-10 discount percent on "get" items. Takes precedence over `getDiscountPercent`.
+    pub get_discount_percent_exact: Option<String>,
 
     /// Tiered discount rules as JSON
     pub tiers: Option<String>,
@@ -67,6 +69,8 @@ pub struct CreatePromotionInput {
     pub bundle_product_ids: Option<Vec<String>>,
     /// Bundle discount
     pub bundle_discount: Option<f64>,
+    /// Exact base-10 bundle discount. Takes precedence over `bundleDiscount`.
+    pub bundle_discount_exact: Option<String>,
 
     /// Start date (RFC3339)
     pub starts_at: Option<String>,
@@ -406,8 +410,14 @@ pub struct ApplyPromotionsInput {
     pub customer_id: Option<String>,
     pub coupon_codes: Option<Vec<String>>,
     pub line_items: Vec<PromotionLineItemInput>,
-    pub subtotal: f64,
+    /// Legacy float subtotal. Prefer `subtotalExact` for money.
+    pub subtotal: Option<f64>,
+    /// Exact base-10 subtotal; takes precedence over `subtotal`.
+    pub subtotal_exact: Option<String>,
+    /// Legacy float shipping amount. Prefer `shippingAmountExact` for money.
     pub shipping_amount: Option<f64>,
+    /// Exact base-10 shipping amount; takes precedence over `shippingAmount`.
+    pub shipping_amount_exact: Option<String>,
     pub shipping_country: Option<String>,
     pub shipping_state: Option<String>,
     pub currency: Option<String>,
@@ -422,8 +432,14 @@ pub struct PromotionLineItemInput {
     pub sku: Option<String>,
     pub category_ids: Option<Vec<String>>,
     pub quantity: i32,
-    pub unit_price: f64,
-    pub line_total: f64,
+    /// Legacy float unit price. Prefer `unitPriceExact` for money.
+    pub unit_price: Option<f64>,
+    /// Exact base-10 unit price; takes precedence over `unitPrice`.
+    pub unit_price_exact: Option<String>,
+    /// Legacy float line total. Prefer `lineTotalExact` for money.
+    pub line_total: Option<f64>,
+    /// Exact base-10 line total; takes precedence over `lineTotal`.
+    pub line_total_exact: Option<String>,
 }
 
 /// Result of applying promotions
@@ -790,7 +806,8 @@ impl Promotions {
             )?,
             buy_quantity: input.buy_quantity,
             get_quantity: input.get_quantity,
-            get_discount_percent: optional_decimal_from_f64(
+            get_discount_percent: optional_money_input(
+                input.get_discount_percent_exact.as_deref(),
                 input.get_discount_percent,
                 "promotion get discount percent",
             )?,
@@ -799,7 +816,8 @@ impl Promotions {
                 input.bundle_product_ids,
                 "bundle product",
             )?,
-            bundle_discount: optional_decimal_from_f64(
+            bundle_discount: optional_money_input(
+                input.bundle_discount_exact.as_deref(),
                 input.bundle_discount,
                 "promotion bundle discount",
             )?,
@@ -1159,23 +1177,30 @@ impl Promotions {
                         category_ids: parse_id_list::<uuid::Uuid>(item.category_ids, "category")?
                             .unwrap_or_default(),
                         quantity: item.quantity,
-                        unit_price: decimal_from_f64(
+                        unit_price: money_input(
+                            item.unit_price_exact.as_deref(),
                             item.unit_price,
                             "promotion line item unit price",
                         )?,
-                        line_total: decimal_from_f64(
+                        line_total: money_input(
+                            item.line_total_exact.as_deref(),
                             item.line_total,
                             "promotion line item line total",
                         )?,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?,
-            subtotal: decimal_from_f64(input.subtotal, "promotion subtotal")?,
-            shipping_amount: input
-                .shipping_amount
-                .map(|amount| decimal_from_f64(amount, "promotion shipping amount"))
-                .transpose()?
-                .unwrap_or_default(),
+            subtotal: money_input(
+                input.subtotal_exact.as_deref(),
+                input.subtotal,
+                "promotion subtotal",
+            )?,
+            shipping_amount: optional_money_input(
+                input.shipping_amount_exact.as_deref(),
+                input.shipping_amount,
+                "promotion shipping amount",
+            )?
+            .unwrap_or_default(),
             shipping_country: input.shipping_country,
             shipping_state: input.shipping_state,
             currency: match parse_optional_currency(input.currency)? {

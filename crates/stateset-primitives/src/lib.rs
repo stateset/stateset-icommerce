@@ -54,13 +54,20 @@
 
 extern crate alloc;
 
+// Declared only to turn on the driver's `uuid` type; the code reaches it
+// through `sqlx`. See the workspace manifest for why it is not a `sqlx` feature.
+#[cfg(feature = "sqlx-postgres")]
+use sqlx_postgres as _;
+
 mod id;
 mod money;
 mod sku;
+mod timestamp;
 
 pub use id::*;
 pub use money::*;
 pub use sku::*;
+pub use timestamp::*;
 
 /// Compiles the code examples in `README.md` as doctests, so the crates.io
 /// landing page can never drift from the real API.

@@ -171,11 +171,11 @@ impl TryFrom<stateset_core::Promotion> for Promotion {
             code: p.code,
             name: p.name,
             description: p.description,
-            promotion_type: format!("{:?}", p.promotion_type).to_lowercase(),
-            trigger: format!("{:?}", p.trigger).to_lowercase(),
-            target: format!("{:?}", p.target).to_lowercase(),
-            stacking: format!("{:?}", p.stacking).to_lowercase(),
-            status: format!("{:?}", p.status).to_lowercase(),
+            promotion_type: p.promotion_type.to_string(),
+            trigger: p.trigger.to_string(),
+            target: p.target.to_string(),
+            stacking: p.stacking.to_string(),
+            status: p.status.to_string(),
             percentage_off: optional_to_f64_result(p.percentage_off, "promotion percentage off")?,
             percentage_off_exact,
             fixed_amount_off: optional_to_f64_result(
@@ -238,7 +238,7 @@ impl From<stateset_core::CouponCode> for Coupon {
             id: c.id.to_string(),
             promotion_id: c.promotion_id.to_string(),
             code: c.code,
-            status: format!("{:?}", c.status).to_lowercase(),
+            status: c.status.to_string(),
             usage_limit: c.usage_limit,
             per_customer_limit: c.per_customer_limit,
             usage_count: c.usage_count,
@@ -378,7 +378,7 @@ impl TryFrom<stateset_core::AppliedPromotion> for AppliedPromotion {
             coupon_code: a.coupon_code,
             discount_amount: to_f64_result(a.discount_amount, "applied promotion discount amount")?,
             discount_amount_exact,
-            discount_type: format!("{:?}", a.discount_type).to_lowercase(),
+            discount_type: a.discount_type.to_string(),
         })
     }
 }
@@ -546,9 +546,9 @@ impl PromotionsApi {
         trigger: Option<String>,
         target: Option<String>,
         stacking: Option<String>,
-        percentage_off: Option<f64>,
-        fixed_amount_off: Option<f64>,
-        max_discount_amount: Option<f64>,
+        percentage_off: Option<&Bound<'_, PyAny>>,
+        fixed_amount_off: Option<&Bound<'_, PyAny>>,
+        max_discount_amount: Option<&Bound<'_, PyAny>>,
         buy_quantity: Option<i32>,
         get_quantity: Option<i32>,
         starts_at: Option<String>,
@@ -570,10 +570,10 @@ impl PromotionsApi {
             .lock()
             .map_err(|e| PyRuntimeError::new_err(format!("Lock error: {}", e)))?;
 
-        let percentage_off = optional_decimal_from_f64(percentage_off, "percentage_off")?;
-        let fixed_amount_off = optional_decimal_from_f64(fixed_amount_off, "fixed_amount_off")?;
+        let percentage_off = parse_optional_decimal_any(percentage_off, "percentage_off")?;
+        let fixed_amount_off = parse_optional_decimal_any(fixed_amount_off, "fixed_amount_off")?;
         let max_discount_amount =
-            optional_decimal_from_f64(max_discount_amount, "max_discount_amount")?;
+            parse_optional_decimal_any(max_discount_amount, "max_discount_amount")?;
 
         let create = stateset_core::CreatePromotion {
             code: None,
@@ -1007,9 +1007,9 @@ impl PromotionsApi {
     #[allow(clippy::too_many_arguments)]
     fn apply(
         &self,
-        subtotal: f64,
+        subtotal: &Bound<'_, PyAny>,
         coupon_codes: Option<Vec<String>>,
-        shipping_amount: Option<f64>,
+        shipping_amount: Option<&Bound<'_, PyAny>>,
         currency: Option<String>,
         line_items: Option<Vec<PromotionLineItemInput>>,
         customer_id: Option<String>,
@@ -1022,10 +1022,8 @@ impl PromotionsApi {
             .lock()
             .map_err(|e| PyRuntimeError::new_err(format!("Lock error: {}", e)))?;
 
-        let shipping_amount = match shipping_amount {
-            Some(amount) => decimal_from_f64(amount, "shipping_amount")?,
-            None => Decimal::ZERO,
-        };
+        let shipping_amount = parse_optional_decimal_any(shipping_amount, "shipping_amount")?
+            .unwrap_or(Decimal::ZERO);
         let currency = match parse_optional_currency(currency.as_deref(), "currency")? {
             Some(currency) => currency,
             None => {
@@ -1046,7 +1044,7 @@ impl PromotionsApi {
                 .iter()
                 .map(PromotionLineItemInput::to_core)
                 .collect::<PyResult<Vec<_>>>()?,
-            subtotal: decimal_from_f64(subtotal, "subtotal")?,
+            subtotal: parse_decimal_any(subtotal, "subtotal")?,
             shipping_amount,
             shipping_country,
             shipping_state,
@@ -1086,7 +1084,7 @@ impl PromotionsApi {
     fn record_usage(
         &self,
         promotion_id: String,
-        discount_amount: f64,
+        discount_amount: &Bound<'_, PyAny>,
         currency: String,
         coupon_id: Option<String>,
         customer_id: Option<String>,
@@ -1109,7 +1107,7 @@ impl PromotionsApi {
                 parse_optional_uuid(customer_id.as_deref(), "customer_id")?.map(Into::into),
                 parse_optional_uuid(order_id.as_deref(), "order_id")?.map(Into::into),
                 parse_optional_uuid(cart_id.as_deref(), "cart_id")?.map(Into::into),
-                decimal_from_f64(discount_amount, "discount_amount")?,
+                parse_decimal_any(discount_amount, "discount_amount")?,
                 &currency,
             )
             .map_err(|e| PyRuntimeError::new_err(format!("Failed to record usage: {}", e)))?;

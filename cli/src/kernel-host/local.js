@@ -69,6 +69,9 @@ const direct = new Set([
   'audit_anchor_pq_finality',
   'audit_export',
   'audit_retention',
+  'kernel_create_approval',
+  'kernel_decide_approval',
+  'outbox_redrive_dead_letter',
   'export_audit_trail',
   'generate_1099k',
   'export_gdpr_data',
@@ -124,7 +127,13 @@ export async function executeLocal(tool, args, ctx, toolDef, execution) {
     agentConfig: ctx.agentConfig ? { ...ctx.agentConfig, kernelGoverned: true } : undefined,
     params: args,
     allowApply: true,
-    extra: { idempotencyKey: execution.idempotencyKey, commandId: execution.commandId },
+    extra: {
+      idempotencyKey: execution.idempotencyKey,
+      commandId: execution.commandId,
+      principalId: execution.principalId,
+      tenantId: execution.tenantId,
+      storeId: execution.storeId,
+    },
   });
 }
 
@@ -200,6 +209,29 @@ export function localSummary(name, args, result) {
         return {
           epoch: result.record.epoch,
           checkpoint_sha384: result.record.checkpoint_sha384,
+        };
+      break;
+    case 'kernel_create_approval':
+      if (result.approval?.id && result.approval?.status)
+        return {
+          approval_id: result.approval.id,
+          status: result.approval.status,
+          command_type: result.approval.commandType,
+        };
+      break;
+    case 'kernel_decide_approval':
+      if (result.approval?.id && result.approval?.status && result.approval?.decidedBy)
+        return {
+          approval_id: result.approval.id,
+          status: result.approval.status,
+          decided_by: result.approval.decidedBy,
+        };
+      break;
+    case 'outbox_redrive_dead_letter':
+      if (result.eventId && typeof result.redriven === 'boolean')
+        return {
+          event_id: result.eventId,
+          redriven: result.redriven,
         };
       break;
     case 'audit_export':

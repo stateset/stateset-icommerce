@@ -30,6 +30,7 @@ export const POST = withErrorHandler(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(validation.data),
+      redirect: 'error',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 

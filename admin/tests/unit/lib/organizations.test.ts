@@ -35,6 +35,13 @@ describe('listOrganizations', () => {
     originalEnv = process.env.NEXT_PUBLIC_ADMIN_DEV_ORGS;
     cookieStore.clear();
     cookieStore.set(ADMIN_SESSION_COOKIE, { value: 'test-session-token' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ authenticated: true, user: { id: 'admin-1', role: 'admin' } }),
+      }),
+    );
   });
 
   afterEach(() => {
@@ -43,6 +50,7 @@ describe('listOrganizations', () => {
     } else {
       process.env.NEXT_PUBLIC_ADMIN_DEV_ORGS = originalEnv;
     }
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 

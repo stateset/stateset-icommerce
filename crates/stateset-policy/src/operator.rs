@@ -197,14 +197,13 @@ impl Operator {
 
             // -- Numeric --
             Self::Between => {
-                if let (Some(val), Value::Array(range)) = (as_decimal(field_value), compare_value) {
-                    if range.len() == 2 {
-                        if let (Some(min), Some(max)) =
-                            (as_decimal(&range[0]), as_decimal(&range[1]))
-                        {
-                            return val >= min && val <= max;
-                        }
-                    }
+                if let (Some(val), Value::Array(range)) =
+                    (as_exact_decimal(field_value), compare_value)
+                    && range.len() == 2
+                    && let (Some(min), Some(max)) =
+                        (as_exact_decimal(&range[0]), as_exact_decimal(&range[1]))
+                {
+                    return val >= min && val <= max;
                 }
                 false
             }
@@ -254,11 +253,170 @@ impl std::fmt::Display for Operator {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Exact arbitrary-precision base-10 number representation for total ordering
+/// and equality across all finite JSON numbers and numeric strings, including
+/// magnitudes beyond `rust_decimal::Decimal::MAX` (~7.9e28).
+///
+/// Canonical form:
+/// - Zero is always `(negative: false, digits: "", exponent: 0)`.
+/// - Non-zero values store significant ASCII digits with no leading or
+///   trailing `'0'`, and `exponent` equal to the power of 10 of `digits[0]`,
+///   so `value = (-1)^negative * (digits[0].digits[1..]) * 10^exponent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExactDecimal {
+    negative: bool,
+    digits: String,
+    exponent: i128,
+}
+
+impl ExactDecimal {
+    fn parse(input: &str) -> Option<Self> {
+        let s = input.as_bytes();
+        if s.is_empty() {
+            return None;
+        }
+        let mut idx = 0;
+        let mut negative = false;
+        if s[idx] == b'+' {
+            idx += 1;
+        } else if s[idx] == b'-' {
+            negative = true;
+            idx += 1;
+        }
+
+        let mut int_digits: Vec<u8> = Vec::new();
+        while idx < s.len() && s[idx].is_ascii_digit() {
+            int_digits.push(s[idx]);
+            idx += 1;
+        }
+
+        let mut frac_digits: Vec<u8> = Vec::new();
+        if idx < s.len() && s[idx] == b'.' {
+            idx += 1;
+            while idx < s.len() && s[idx].is_ascii_digit() {
+                frac_digits.push(s[idx]);
+                idx += 1;
+            }
+        }
+
+        if int_digits.is_empty() && frac_digits.is_empty() {
+            return None;
+        }
+
+        let mut exp_part: i128 = 0;
+        if idx < s.len() && (s[idx] == b'e' || s[idx] == b'E') {
+            idx += 1;
+            let mut exp_neg = false;
+            if idx < s.len() && s[idx] == b'+' {
+                idx += 1;
+            } else if idx < s.len() && s[idx] == b'-' {
+                exp_neg = true;
+                idx += 1;
+            }
+            let exp_start = idx;
+            while idx < s.len() && s[idx].is_ascii_digit() {
+                let d = i128::from(s[idx] - b'0');
+                exp_part = exp_part.checked_mul(10)?.checked_add(d)?;
+                if exp_part > i128::from(i64::MAX) {
+                    return None;
+                }
+                idx += 1;
+            }
+            if idx == exp_start {
+                return None;
+            }
+            if exp_neg {
+                exp_part = -exp_part;
+            }
+        }
+
+        if idx != s.len() {
+            return None;
+        }
+
+        let int_len = i128::try_from(int_digits.len()).ok()?;
+        let mut combined = int_digits;
+        combined.extend_from_slice(&frac_digits);
+
+        let first_nz = match combined.iter().position(|&b| b != b'0') {
+            Some(pos) => pos,
+            None => {
+                return Some(Self { negative: false, digits: String::new(), exponent: 0 });
+            }
+        };
+        let last_nz = combined.iter().rposition(|&b| b != b'0').unwrap_or(first_nz);
+        let sig_bytes = &combined[first_nz..=last_nz];
+        let digits = String::from_utf8(sig_bytes.to_vec()).ok()?;
+
+        let first_nz_i128 = i128::try_from(first_nz).ok()?;
+        let exponent = int_len.checked_sub(1)?.checked_sub(first_nz_i128)?.checked_add(exp_part)?;
+
+        Some(Self { negative, digits, exponent })
+    }
+
+    const fn is_zero(&self) -> bool {
+        self.digits.is_empty()
+    }
+}
+
+impl Ord for ExactDecimal {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self.is_zero(), other.is_zero()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => {
+                if other.negative {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            }
+            (false, true) => {
+                if self.negative {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            (false, false) => match (self.negative, other.negative) {
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                (false, false) => {
+                    self.exponent.cmp(&other.exponent).then_with(|| self.digits.cmp(&other.digits))
+                }
+                (true, true) => {
+                    other.exponent.cmp(&self.exponent).then_with(|| other.digits.cmp(&self.digits))
+                }
+            },
+        }
+    }
+}
+
+impl PartialOrd for ExactDecimal {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Try to extract an exact arbitrary-precision decimal from a JSON value
+/// (number or numeric string).
+fn as_exact_decimal(v: &Value) -> Option<ExactDecimal> {
+    match v {
+        Value::Number(n) => ExactDecimal::parse(&n.to_string()),
+        Value::String(s) => ExactDecimal::parse(s),
+        _ => None,
+    }
+}
+
 /// Compare two values numerically using the given predicate.
 /// Returns `false` if either value is not numeric.
-fn numeric_cmp(a: &Value, b: &Value, pred: impl FnOnce(Decimal, Decimal) -> bool) -> bool {
-    match (as_decimal(a), as_decimal(b)) {
-        (Some(x), Some(y)) => pred(x, y),
+fn numeric_cmp(
+    a: &Value,
+    b: &Value,
+    pred: impl FnOnce(&ExactDecimal, &ExactDecimal) -> bool,
+) -> bool {
+    match (as_exact_decimal(a), as_exact_decimal(b)) {
+        (Some(x), Some(y)) => pred(&x, &y),
         _ => false,
     }
 }
@@ -267,7 +425,7 @@ fn parse_decimal(input: &str) -> Option<Decimal> {
     Decimal::from_str_exact(input).or_else(|_| Decimal::from_scientific(input)).ok()
 }
 
-/// Try to extract an exact decimal from a JSON value (number or numeric string).
+/// Try to extract an exact `Decimal` from a JSON value (number or numeric string).
 fn as_decimal(v: &Value) -> Option<Decimal> {
     match v {
         Value::Number(n) => parse_decimal(&n.to_string()),
@@ -292,17 +450,19 @@ fn value_to_string(v: &Value) -> String {
 ///
 /// Two values are equal if they are the same JSON kind and have the same
 /// content. Numeric comparison uses exact decimal coercion to handle `1 == 1.0`
-/// without sacrificing precision for large values.
+/// without sacrificing precision for large values or equating unparseable values.
 fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Number(_), Value::Number(_)) => as_decimal(a) == as_decimal(b),
+        (Value::Number(_), Value::Number(_)) => {
+            matches!((as_exact_decimal(a), as_exact_decimal(b)), (Some(x), Some(y)) if x == y)
+        }
         (Value::String(x), Value::String(y)) => x == y,
         // Cross-type: number vs string -- try numeric comparison (like JS loose behavior
-        // for policy values where "100" should match 100)
+        // for policy values where "100" should match 100). Never treat `None == None` as equal.
         (Value::Number(_), Value::String(_)) | (Value::String(_), Value::Number(_)) => {
-            as_decimal(a) == as_decimal(b)
+            matches!((as_exact_decimal(a), as_exact_decimal(b)), (Some(x), Some(y)) if x == y)
         }
         (Value::Array(x), Value::Array(y)) => x == y,
         (Value::Object(x), Value::Object(y)) => x == y,
@@ -659,5 +819,30 @@ mod tests {
     fn between_with_floats() {
         assert!(Operator::Between.evaluate(&json!(5.5), &json!([5.0, 6.0])));
         assert!(!Operator::Between.evaluate(&json!(4.9), &json!([5.0, 6.0])));
+    }
+
+    #[test]
+    fn huge_numbers_do_not_falsely_equal_strings_or_other_huge_numbers() {
+        // Numbers above Decimal::MAX (~7.9e28) must never collapse to None == None.
+        assert!(!Operator::Eq.evaluate(&json!(1e30), &json!("not-a-number")));
+        assert!(!Operator::Eq.evaluate(&json!("not-a-number"), &json!(1e30)));
+        assert!(!Operator::Eq.evaluate(&json!(1e30), &json!(9e50)));
+        assert!(Operator::Neq.evaluate(&json!(1e30), &json!("not-a-number")));
+        assert!(Operator::Neq.evaluate(&json!(1e30), &json!(9e50)));
+        assert!(!Operator::In.evaluate(&json!(1e30), &json!(["not-a-number", 9e50])));
+        assert!(Operator::Eq.evaluate(&json!(1e30), &json!("1000000000000000000000000000000")));
+        assert!(Operator::Eq.evaluate(&json!(-0.0), &json!(0)));
+    }
+
+    #[test]
+    fn huge_numbers_do_not_bypass_numeric_deny_rules() {
+        // Deny rule: order.total > 10000 must still trigger for values > Decimal::MAX.
+        assert!(Operator::Gt.evaluate(&json!(1e30), &json!(10000)));
+        assert!(Operator::Gte.evaluate(&json!(1e30), &json!(10000)));
+        assert!(Operator::Gt.evaluate(&json!("999999999999999999999999999999"), &json!(10000)));
+        assert!(Operator::Lt.evaluate(&json!(-1e30), &json!(0)));
+        assert!(Operator::Gt.evaluate(&json!(9e50), &json!(1e30)));
+        assert!(Operator::Between.evaluate(&json!(1e30), &json!([0, 1e31])));
+        assert!(!Operator::Between.evaluate(&json!(1e30), &json!([0, 10000])));
     }
 }

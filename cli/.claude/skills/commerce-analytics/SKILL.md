@@ -13,13 +13,20 @@ Domain knowledge for business intelligence, sales analytics, customer insights, 
 
 | Period | Description | Use Case |
 |--------|-------------|----------|
-| `today` | Current calendar day | Real-time monitoring |
-| `last7days` | Rolling 7 days | Weekly trends |
-| `last30days` | Rolling 30 days | Monthly performance |
-| `this_month` | Current calendar month | Month-to-date |
-| `last_month` | Previous calendar month | Month comparison |
-| `this_year` | Current calendar year | Year-to-date |
+| `today` | Current calendar day, so far | Real-time monitoring |
+| `yesterday` | The whole day before today | Daily close |
+| `last7days` | Rolling 7 days, ending now | Weekly trends |
+| `last30days` | Rolling 30 days, ending now | Monthly performance |
+| `this_month` | Current calendar month, so far | Month-to-date |
+| `last_month` | The whole previous calendar month | Month comparison |
+| `this_quarter` | Current calendar quarter, so far | Quarter-to-date |
+| `last_quarter` | The whole previous calendar quarter | Quarterly review |
+| `this_year` | Current calendar year, so far | Year-to-date |
+| `last_year` | The whole previous calendar year | Annual review |
 | `all_time` | All historical data | Lifetime value |
+
+Days are UTC days. `get_sales_summary` returns `periodStart` and `periodEnd`, the
+exact instants the figures cover; quote them when the period matters.
 
 ### Key Metrics
 

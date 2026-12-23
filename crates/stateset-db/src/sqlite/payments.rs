@@ -605,16 +605,17 @@ impl SqlitePaymentRepository {
         // (capacity, order status, currency). Today no legal edge does this
         // (every non-capturing status is terminal), so this is the guard
         // that keeps `update` honest if the state machine ever grows one.
-        if !is_capturing(current) && is_capturing(target) {
-            if let Some(order_id) = payment.order_id {
-                check_order_capture_capacity_tx(
-                    tx,
-                    &order_id.to_string(),
-                    Some(&id.to_string()),
-                    payment.amount,
-                    payment.currency,
-                )?;
-            }
+        if !is_capturing(current)
+            && is_capturing(target)
+            && let Some(order_id) = payment.order_id
+        {
+            check_order_capture_capacity_tx(
+                tx,
+                &order_id.to_string(),
+                Some(&id.to_string()),
+                payment.amount,
+                payment.currency,
+            )?;
         }
 
         // A lost chargeback is recorded on the ledger after the status
@@ -649,10 +650,10 @@ impl SqlitePaymentRepository {
         if let Some(disputed) = &chargeback {
             record_lost_chargeback_tx(tx, disputed, now)?;
         }
-        if current != target {
-            if let Some(order_id) = payment.order_id {
-                sync_order_payment_status_tx(tx, &order_id.to_string(), now)?;
-            }
+        if current != target
+            && let Some(order_id) = payment.order_id
+        {
+            sync_order_payment_status_tx(tx, &order_id.to_string(), now)?;
         }
         let id_str = id.to_string();
         record_outbox_fact(
@@ -1092,6 +1093,57 @@ pub(crate) fn map_refund_completion_error(error: rusqlite::Error) -> CommerceErr
     }
 }
 
+/// Append the SQL predicates of a [`PaymentFilter`]. `list` and `count` both
+/// build their query from this, so a filtered count always describes the
+/// filtered list.
+///
+/// Returns the amount bounds, which SQL cannot apply to a TEXT column.
+fn push_payment_filters(
+    sql: &mut String,
+    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    filter: &PaymentFilter,
+) -> super::DecimalBounds {
+    if let Some(order_id) = &filter.order_id {
+        sql.push_str(" AND order_id = ?");
+        params.push(Box::new(order_id.to_string()));
+    }
+    if let Some(invoice_id) = &filter.invoice_id {
+        sql.push_str(" AND invoice_id = ?");
+        params.push(Box::new(invoice_id.to_string()));
+    }
+    if let Some(customer_id) = &filter.customer_id {
+        sql.push_str(" AND customer_id = ?");
+        params.push(Box::new(customer_id.to_string()));
+    }
+    if let Some(status) = &filter.status {
+        sql.push_str(" AND status = ?");
+        params.push(Box::new(status.to_string()));
+    }
+    if let Some(payment_method) = &filter.payment_method {
+        sql.push_str(" AND payment_method = ?");
+        params.push(Box::new(payment_method.to_string()));
+    }
+    if let Some(processor) = &filter.processor {
+        sql.push_str(" AND processor = ?");
+        params.push(Box::new(processor.clone()));
+    }
+    if let Some(currency) = &filter.currency {
+        sql.push_str(" AND currency = ?");
+        params.push(Box::new(currency.as_str().to_string()));
+    }
+    // `created_at` is written with `to_rfc3339()` in UTC, so comparing the
+    // strings compares the instants.
+    if let Some(from_date) = &filter.from_date {
+        sql.push_str(" AND created_at >= ?");
+        params.push(Box::new(from_date.to_rfc3339()));
+    }
+    if let Some(to_date) = &filter.to_date {
+        sql.push_str(" AND created_at <= ?");
+        params.push(Box::new(to_date.to_rfc3339()));
+    }
+    super::DecimalBounds::new(filter.min_amount, filter.max_amount)
+}
+
 impl PaymentRepository for SqlitePaymentRepository {
     fn create(&self, input: CreatePayment) -> Result<Payment> {
         input.validate()?;
@@ -1099,11 +1151,11 @@ impl PaymentRepository for SqlitePaymentRepository {
         // SAME request; a different amount/order/currency/method under a
         // reused key is a `Conflict`, never silently answered with the first
         // payment (`Payment::check_idempotent_replay`).
-        if let Some(key) = input.idempotency_key.as_deref() {
-            if let Some(existing) = self.get_by_idempotency_key(key)? {
-                existing.check_idempotent_replay(&input)?;
-                return Ok(existing);
-            }
+        if let Some(key) = input.idempotency_key.as_deref()
+            && let Some(existing) = self.get_by_idempotency_key(key)?
+        {
+            existing.check_idempotent_replay(&input)?;
+            return Ok(existing);
         }
 
         let id = Uuid::new_v4();
@@ -1184,11 +1236,10 @@ impl PaymentRepository for SqlitePaymentRepository {
         // return the row the winner wrote.
         if let (Err(CommerceError::Conflict(_)), Some(key)) =
             (&inserted, input.idempotency_key.as_deref())
+            && let Some(existing) = self.get_by_idempotency_key(key)?
         {
-            if let Some(existing) = self.get_by_idempotency_key(key)? {
-                existing.check_idempotent_replay(&input)?;
-                return Ok(existing);
-            }
+            existing.check_idempotent_replay(&input)?;
+            return Ok(existing);
         }
         inserted?;
 
@@ -1247,27 +1298,15 @@ impl PaymentRepository for SqlitePaymentRepository {
 
         let mut sql = "SELECT * FROM payments WHERE 1=1".to_string();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(order_id) = &filter.order_id {
-            sql.push_str(" AND order_id = ?");
-            params_vec.push(Box::new(order_id.to_string()));
-        }
-        if let Some(invoice_id) = &filter.invoice_id {
-            sql.push_str(" AND invoice_id = ?");
-            params_vec.push(Box::new(invoice_id.to_string()));
-        }
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params_vec.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
+        let amount = push_payment_filters(&mut sql, &mut params_vec, &filter);
 
         sql.push_str(" ORDER BY created_at DESC");
 
-        crate::sqlite::append_limit_offset(&mut sql, filter.limit, filter.offset);
+        // An amount bound is checked on the parsed `Decimal`, so the page is
+        // cut after it, in Rust.
+        if !amount.is_set() {
+            crate::sqlite::append_limit_offset(&mut sql, filter.limit, filter.offset);
+        }
 
         let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
@@ -1277,7 +1316,14 @@ impl PaymentRepository for SqlitePaymentRepository {
 
         let mut payments = Vec::new();
         for row in rows {
-            payments.push(row.map_err(map_db_error)?);
+            let payment = row.map_err(map_db_error)?;
+            if amount.contains(payment.amount) {
+                payments.push(payment);
+            }
+        }
+        if amount.is_set() {
+            let limit = crate::sqlite::effective_limit(filter.limit);
+            payments = crate::sqlite::page_of(payments, Some(limit), filter.offset);
         }
         Ok(payments)
     }
@@ -1358,11 +1404,11 @@ impl PaymentRepository for SqlitePaymentRepository {
     }
 
     fn create_refund(&self, input: CreateRefund) -> Result<Refund> {
-        if let Some(key) = input.idempotency_key.as_deref() {
-            if let Some(existing) = self.get_refund_by_idempotency_key(key)? {
-                crate::refund_replay::check_refund_replay(&existing, &input)?;
-                return Ok(existing);
-            }
+        if let Some(key) = input.idempotency_key.as_deref()
+            && let Some(existing) = self.get_refund_by_idempotency_key(key)?
+        {
+            crate::refund_replay::check_refund_replay(&existing, &input)?;
+            return Ok(existing);
         }
 
         let id = Uuid::new_v4();
@@ -1760,31 +1806,36 @@ impl PaymentRepository for SqlitePaymentRepository {
     fn count(&self, filter: PaymentFilter) -> Result<u64> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
 
-        let mut sql = "SELECT COUNT(*) FROM payments WHERE 1=1".to_string();
+        let mut predicates = String::new();
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-        if let Some(order_id) = &filter.order_id {
-            sql.push_str(" AND order_id = ?");
-            params_vec.push(Box::new(order_id.to_string()));
-        }
-        if let Some(invoice_id) = &filter.invoice_id {
-            sql.push_str(" AND invoice_id = ?");
-            params_vec.push(Box::new(invoice_id.to_string()));
-        }
-        if let Some(customer_id) = &filter.customer_id {
-            sql.push_str(" AND customer_id = ?");
-            params_vec.push(Box::new(customer_id.to_string()));
-        }
-        if let Some(status) = &filter.status {
-            sql.push_str(" AND status = ?");
-            params_vec.push(Box::new(status.to_string()));
-        }
-
+        let amount = push_payment_filters(&mut predicates, &mut params_vec, &filter);
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             params_vec.iter().map(std::convert::AsRef::as_ref).collect();
-        let count: i64 =
-            conn.query_row(&sql, params_refs.as_slice(), |row| row.get(0)).map_err(map_db_error)?;
-        Ok(count as u64)
+
+        if !amount.is_set() {
+            let sql = format!("SELECT COUNT(*) FROM payments WHERE 1=1{predicates}");
+            let count: i64 = conn
+                .query_row(&sql, params_refs.as_slice(), |row| row.get(0))
+                .map_err(map_db_error)?;
+            return Ok(count as u64);
+        }
+
+        // Count the same rows `list` would return: the amount is TEXT, so the
+        // bound is checked on the parsed `Decimal`.
+        let sql = format!("SELECT amount FROM payments WHERE 1=1{predicates}");
+        let mut stmt = conn.prepare(&sql).map_err(map_db_error)?;
+        let amounts = stmt
+            .query_map(params_refs.as_slice(), |row| {
+                parse_decimal_row(&row.get::<_, String>(0)?, "payment", "amount")
+            })
+            .map_err(map_db_error)?;
+        let mut count = 0_u64;
+        for value in amounts {
+            if amount.contains(value.map_err(map_db_error)?) {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     // === Batch Operations ===
@@ -1987,17 +2038,18 @@ impl PaymentRepository for SqlitePaymentRepository {
             ensure_not_refund_by_status_flip(current, target)?;
             // Same order guards as the single-row `update` when the write
             // re-acquires a slice of the order total.
-            if !is_capturing(current) && is_capturing(target) {
-                if let Some(order_id) = payment.order_id {
-                    check_order_capture_capacity_tx(
-                        &tx,
-                        &order_id.to_string(),
-                        Some(&id.to_string()),
-                        payment.amount,
-                        payment.currency,
-                    )
-                    .map_err(map_db_error)?;
-                }
+            if !is_capturing(current)
+                && is_capturing(target)
+                && let Some(order_id) = payment.order_id
+            {
+                check_order_capture_capacity_tx(
+                    &tx,
+                    &order_id.to_string(),
+                    Some(&id.to_string()),
+                    payment.amount,
+                    payment.currency,
+                )
+                .map_err(map_db_error)?;
             }
             let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
             let sql = format!(
@@ -2032,11 +2084,11 @@ impl PaymentRepository for SqlitePaymentRepository {
             if let Some(disputed) = &chargeback {
                 record_lost_chargeback_tx(&tx, disputed, now).map_err(map_db_error)?;
             }
-            if current != target {
-                if let Some(order_id) = payment.order_id {
-                    sync_order_payment_status_tx(&tx, &order_id.to_string(), now)
-                        .map_err(map_db_error)?;
-                }
+            if current != target
+                && let Some(order_id) = payment.order_id
+            {
+                sync_order_payment_status_tx(&tx, &order_id.to_string(), now)
+                    .map_err(map_db_error)?;
             }
 
             // Fetch the updated payment

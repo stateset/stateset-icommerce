@@ -20,7 +20,13 @@ export async function handleMediaRoutes(req, res, pathname, method, ctx) {
   // Public immutable raster media serving: GET /media/<24-hex>.<ext>
   const mediaGetMatch = /^\/media\/([^/]+)$/.exec(pathname);
   if (method === 'GET' && mediaGetMatch) {
-    const filename = decodeURIComponent(mediaGetMatch[1]);
+    let filename;
+    try {
+      filename = decodeURIComponent(mediaGetMatch[1]);
+    } catch {
+      sendJson(res, 400, { error: 'Malformed media filename.' });
+      return true;
+    }
     const entry = mediaStorage.getImage(filename);
     if (!entry) {
       sendJson(res, 404, { error: 'Media asset not found.' });
@@ -39,7 +45,13 @@ export async function handleMediaRoutes(req, res, pathname, method, ctx) {
   // Authenticated product image upload / removal: POST|DELETE /api/commerce/products/:sku/image
   const uploadMatch = /^\/api\/commerce\/products\/([^/]+)\/image$/.exec(pathname);
   if (uploadMatch) {
-    const sku = decodeURIComponent(uploadMatch[1]).trim();
+    let sku;
+    try {
+      sku = decodeURIComponent(uploadMatch[1]).trim();
+    } catch {
+      sendJson(res, 400, { error: 'Malformed SKU path parameter.' });
+      return true;
+    }
     if (!sku) {
       sendJson(res, 400, { error: 'SKU is required.' });
       return true;

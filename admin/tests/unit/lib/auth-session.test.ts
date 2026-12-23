@@ -143,16 +143,12 @@ describe('requireRequestSessionToken', () => {
 
   it('throws with custom message when provided', () => {
     const request = makeRequest({});
-    expect(() =>
-      requireRequestSessionToken(request, 'Token expired')
-    ).toThrow('Token expired');
+    expect(() => requireRequestSessionToken(request, 'Token expired')).toThrow('Token expired');
   });
 
   it('throws with default message when no custom message', () => {
     const request = makeRequest({});
-    expect(() => requireRequestSessionToken(request)).toThrow(
-      'Authentication required'
-    );
+    expect(() => requireRequestSessionToken(request)).toThrow('Authentication required');
   });
 
   it('uses the service token when admin auth is disabled', () => {
@@ -318,10 +314,50 @@ describe('validateSessionToken', () => {
     vi.unstubAllEnvs();
   });
 
-  it('returns true when upstream returns ok', async () => {
-    mockFetch.mockResolvedValue({ ok: true });
+  it('returns true when upstream returns ok with authenticated payload', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ authenticated: true, user: { id: 'user-1' } }),
+    });
     const result = await validateSessionToken('valid-token');
     expect(result).toBe(true);
+  });
+
+  it('returns true when upstream returns ok with user identity', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ user: { id: 'user-1' } }),
+    });
+    const result = await validateSessionToken('valid-token');
+    expect(result).toBe(true);
+  });
+
+  it('returns false when upstream returns HTTP 200 with authenticated: false (icommerce-server contract)', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ authenticated: false }),
+    });
+    const result = await validateSessionToken('forged-token');
+    expect(result).toBe(false);
+  });
+
+  it('returns false when upstream returns HTTP 200 with empty or malformed JSON', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+    });
+    expect(await validateSessionToken('forged-token')).toBe(false);
+
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+    expect(await validateSessionToken('forged-token')).toBe(false);
   });
 
   it('returns false when upstream returns non-ok', async () => {
@@ -349,7 +385,10 @@ describe('validateSessionToken', () => {
   });
 
   it('calls the correct upstream URL', async () => {
-    mockFetch.mockResolvedValue({ ok: true });
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ authenticated: true, user: { id: 'user-1' } }),
+    });
     await validateSessionToken('my-token');
     expect(mockFetch).toHaveBeenCalledWith(
       'https://api.sandbox.stateset.app/api/auth/me',
@@ -358,7 +397,7 @@ describe('validateSessionToken', () => {
         headers: expect.objectContaining({
           Authorization: 'Bearer my-token',
         }),
-      })
+      }),
     );
   });
 
@@ -368,5 +407,27 @@ describe('validateSessionToken', () => {
 
     expect(result).toBe(true);
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-admin roles even when upstream returns authenticated: true', async () => {
+    for (const role of ['customer', 'viewer', 'operator', 'user', '']) {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ authenticated: true, user: { id: 'user-1', role } }),
+      });
+      expect(await validateSessionToken('non-admin-token')).toBe(false);
+    }
+  });
+
+  it('accepts admin and owner roles', async () => {
+    for (const role of ['admin', 'owner', 'ADMIN']) {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ authenticated: true, user: { id: 'user-1', role } }),
+      });
+      expect(await validateSessionToken('admin-token')).toBe(true);
+    }
   });
 });

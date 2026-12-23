@@ -6,6 +6,7 @@ import {
   nowIso,
 } from './runtime.js';
 import { decimal, formatMoney as normalizeMoney, currencyCode } from './money.js';
+import { createProviderState } from './state-store.js';
 
 const DEFAULT_SHIPPING_PROVIDER = 'deterministic-mock';
 
@@ -78,12 +79,42 @@ const SHIPPING_PROVIDERS = Object.freeze([
   },
 ]);
 
-const labelsById = new Map();
-const quotesByRateId = new Map();
-const trackingNumberIndex = new Map();
-const labelIdempotencyKeys = new Map();
-const providerSequences = new Map();
-const processedWebhookEvents = new Map();
+const shippingState = createProviderState('shipping', {
+  labelsById: {
+    onEvict: (_labelId, label) => {
+      if (label?.trackingNumber) {
+        trackingNumberIndex.delete(label.trackingNumber);
+      }
+    },
+  },
+  quotesByRateId: {},
+  trackingNumberIndex: {},
+  labelIdempotencyKeys: {},
+  providerSequences: { maxSize: null },
+  processedWebhookEvents: {},
+});
+
+const {
+  labelsById,
+  quotesByRateId,
+  trackingNumberIndex,
+  labelIdempotencyKeys,
+  providerSequences,
+  processedWebhookEvents,
+} = shippingState.maps;
+
+const VALID_LABEL_STATUSES = new Set([
+  'label_created',
+  'in_transit',
+  'out_for_delivery',
+  'delivered',
+  'exception',
+  'voided',
+]);
+
+function setBounded(map, key, value) {
+  map.set(key, value);
+}
 
 function nextSequence(providerId) {
   const next = (providerSequences.get(providerId) || 0) + 1;
@@ -252,7 +283,8 @@ function resolveWebhookLabel(payload = {}) {
 
 function mapEventTypeToLabelStatus(eventType, payload = {}) {
   if (payload.status) {
-    return String(payload.status).toLowerCase();
+    const candidate = String(payload.status).trim().toLowerCase();
+    return VALID_LABEL_STATUSES.has(candidate) ? candidate : null;
   }
 
   const normalized = normalizeEventType(eventType);
@@ -282,7 +314,11 @@ export function listShippingProviders({ capability, mode } = {}) {
   return providers.map((provider) => clone(provider));
 }
 
-export function quoteShippingRates({
+export function quoteShippingRates(options = {}) {
+  return shippingState.transaction(() => quoteShippingRatesInner(options));
+}
+
+function quoteShippingRatesInner({
   providerId = DEFAULT_SHIPPING_PROVIDER,
   originAddress = {},
   destinationAddress = {},
@@ -350,7 +386,11 @@ export function quoteShippingRates({
   };
 }
 
-export function createShippingLabel({
+export function createShippingLabel(options = {}) {
+  return shippingState.transaction(() => createShippingLabelInner(options));
+}
+
+function createShippingLabelInner({
   providerId = DEFAULT_SHIPPING_PROVIDER,
   rateId,
   serviceCode,
@@ -462,6 +502,7 @@ export function createShippingLabel({
 }
 
 export function getShippingLabel(labelId) {
+  shippingState.ensureLoaded();
   const label = labelsById.get(labelId);
   return label ? clone(label) : null;
 }
@@ -474,6 +515,7 @@ export function listShippingLabels({
   trackingNumber,
   limit = 100,
 } = {}) {
+  shippingState.ensureLoaded();
   const boundedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
   let labels = Array.from(labelsById.values());
   if (providerId) {
@@ -496,45 +538,61 @@ export function listShippingLabels({
 }
 
 export function voidShippingLabel({ labelId, reason } = {}) {
-  const label = ensureLabelByLookup({ labelId });
+  return shippingState.transaction(() => {
+    const label = ensureLabelByLookup({ labelId });
 
-  if (label.status === 'voided') {
-    return { label: clone(label), idempotent: true };
-  }
+    if (label.status === 'voided') {
+      return { label: clone(label), idempotent: true };
+    }
 
-  if (label.status === 'delivered') {
-    throw new Error(`Delivered label "${label.id}" cannot be voided`);
-  }
+    if (label.status === 'delivered') {
+      throw new Error(`Delivered label "${label.id}" cannot be voided`);
+    }
 
-  const createdAt = nowIso();
-  label.status = 'voided';
-  label.voidReason = reason || null;
-  label.voidedAt = createdAt;
-  label.updatedAt = createdAt;
-  label.events.push({
-    timestamp: createdAt,
-    status: 'voided',
-    description: reason || 'Label voided',
-    location: label.originAddress?.city || label.originAddress?.country || null,
+    shippingState.touch('labelsById', label.id);
+    const createdAt = nowIso();
+    label.status = 'voided';
+    label.voidReason = reason || null;
+    label.voidedAt = createdAt;
+    label.updatedAt = createdAt;
+    label.events.push({
+      timestamp: createdAt,
+      status: 'voided',
+      description: reason || 'Label voided',
+      location: label.originAddress?.city || label.originAddress?.country || null,
+    });
+
+    return { label: clone(label), idempotent: false };
   });
-
-  return { label: clone(label), idempotent: false };
 }
 
 export function trackShippingLabel({ labelId, trackingNumber, advanceStatus = false } = {}) {
-  const label = ensureLabelByLookup({ labelId, trackingNumber });
-  if (advanceStatus) {
-    progressLabelStatus(label);
+  if (!advanceStatus) {
+    shippingState.ensureLoaded();
+    const label = ensureLabelByLookup({ labelId, trackingNumber });
+    const latestEvent = label.events[label.events.length - 1] || null;
+    return {
+      label: clone(label),
+      latestEvent: latestEvent ? clone(latestEvent) : null,
+    };
   }
-
-  const latestEvent = label.events[label.events.length - 1] || null;
-  return {
-    label: clone(label),
-    latestEvent: latestEvent ? clone(latestEvent) : null,
-  };
+  return shippingState.transaction(() => {
+    const label = ensureLabelByLookup({ labelId, trackingNumber });
+    shippingState.touch('labelsById', label.id);
+    progressLabelStatus(label);
+    const latestEvent = label.events[label.events.length - 1] || null;
+    return {
+      label: clone(label),
+      latestEvent: latestEvent ? clone(latestEvent) : null,
+    };
+  });
 }
 
-export function ingestShippingProviderWebhook({
+export function ingestShippingProviderWebhook(options = {}) {
+  return shippingState.transaction(() => ingestShippingProviderWebhookInner(options));
+}
+
+function ingestShippingProviderWebhookInner({
   providerId = DEFAULT_SHIPPING_PROVIDER,
   eventType,
   eventId,
@@ -568,7 +626,7 @@ export function ingestShippingProviderWebhook({
       label: null,
       idempotent: false,
     };
-    processedWebhookEvents.set(webhookKey, clone(missingLabelResult));
+    setBounded(processedWebhookEvents, webhookKey, clone(missingLabelResult));
     return missingLabelResult;
   }
 
@@ -582,7 +640,11 @@ export function ingestShippingProviderWebhook({
   } else if (label.status === nextStatus) {
     action = 'already_in_status';
     reason = 'status_unchanged';
+  } else if (label.status === 'delivered' || label.status === 'voided') {
+    action = 'ignored';
+    reason = 'terminal_label_status';
   } else {
+    shippingState.touch('labelsById', label.id);
     action = 'status_updated';
     applied = true;
     label.status = nextStatus;
@@ -620,15 +682,26 @@ export function ingestShippingProviderWebhook({
     idempotent: false,
   };
 
-  processedWebhookEvents.set(webhookKey, clone(result));
+  setBounded(processedWebhookEvents, webhookKey, clone(result));
   return result;
 }
 
+export function configureShippingProviderState(options = {}) {
+  return shippingState.configure(options);
+}
+
+export function flushShippingProviderState() {
+  return shippingState.flush();
+}
+
+export function reloadShippingProviderState() {
+  return shippingState.reload();
+}
+
+export function closeShippingProviderState() {
+  return shippingState.close();
+}
+
 export function __resetShippingProviderState() {
-  labelsById.clear();
-  quotesByRateId.clear();
-  trackingNumberIndex.clear();
-  labelIdempotencyKeys.clear();
-  providerSequences.clear();
-  processedWebhookEvents.clear();
+  shippingState.reset();
 }

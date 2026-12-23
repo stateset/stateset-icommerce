@@ -51,8 +51,8 @@ impl JobStatus {
                 &[Self::Completed, Self::Failed, Self::TimedOut, Self::Retrying, Self::Cancelled]
             }
             Self::Retrying => &[Self::Running, Self::Cancelled, Self::Failed],
-            Self::Failed => &[Self::Retrying],
-            Self::TimedOut => &[Self::Retrying, Self::Failed],
+            Self::Failed => &[Self::Retrying, Self::Cancelled],
+            Self::TimedOut => &[Self::Retrying, Self::Failed, Self::Cancelled],
             Self::Completed | Self::Cancelled => &[],
         }
     }

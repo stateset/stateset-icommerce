@@ -229,10 +229,16 @@ pub struct PromotionLineItemInput {
     pub(crate) id: String,
     #[pyo3(get, set)]
     pub(crate) quantity: i32,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub(crate) unit_price: f64,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
+    pub(crate) unit_price_exact: String,
+    pub(crate) unit_price_decimal: Decimal,
+    #[pyo3(get)]
     pub(crate) line_total: f64,
+    #[pyo3(get)]
+    pub(crate) line_total_exact: String,
+    pub(crate) line_total_decimal: Decimal,
     #[pyo3(get, set)]
     pub(crate) product_id: Option<String>,
     #[pyo3(get, set)]
@@ -251,14 +257,47 @@ impl PromotionLineItemInput {
     fn new(
         id: String,
         quantity: i32,
-        unit_price: f64,
-        line_total: f64,
+        unit_price: &Bound<'_, PyAny>,
+        line_total: &Bound<'_, PyAny>,
         product_id: Option<String>,
         variant_id: Option<String>,
         sku: Option<String>,
         category_ids: Option<Vec<String>>,
-    ) -> Self {
-        Self { id, quantity, unit_price, line_total, product_id, variant_id, sku, category_ids }
+    ) -> PyResult<Self> {
+        let unit_price_decimal = parse_decimal_any(unit_price, "unit_price")?;
+        let line_total_decimal = parse_decimal_any(line_total, "line_total")?;
+        Ok(Self {
+            id,
+            quantity,
+            unit_price: to_f64_result(unit_price_decimal, "unit_price")?,
+            unit_price_exact: unit_price_decimal.to_string(),
+            unit_price_decimal,
+            line_total: to_f64_result(line_total_decimal, "line_total")?,
+            line_total_exact: line_total_decimal.to_string(),
+            line_total_decimal,
+            product_id,
+            variant_id,
+            sku,
+            category_ids,
+        })
+    }
+
+    #[setter]
+    fn set_unit_price(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let dec = parse_decimal_any(value, "unit_price")?;
+        self.unit_price = to_f64_result(dec, "unit_price")?;
+        self.unit_price_exact = dec.to_string();
+        self.unit_price_decimal = dec;
+        Ok(())
+    }
+
+    #[setter]
+    fn set_line_total(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let dec = parse_decimal_any(value, "line_total")?;
+        self.line_total = to_f64_result(dec, "line_total")?;
+        self.line_total_exact = dec.to_string();
+        self.line_total_decimal = dec;
+        Ok(())
     }
 }
 
@@ -275,8 +314,8 @@ impl PromotionLineItemInput {
                 "category_ids",
             )?,
             quantity: self.quantity,
-            unit_price: decimal_from_f64(self.unit_price, "promotion line item unit_price")?,
-            line_total: decimal_from_f64(self.line_total, "promotion line item line_total")?,
+            unit_price: self.unit_price_decimal,
+            line_total: self.line_total_decimal,
         })
     }
 }
@@ -328,8 +367,11 @@ pub struct CreateOrderItemInput {
     pub(crate) name: String,
     #[pyo3(get, set)]
     pub(crate) quantity: i32,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub(crate) unit_price: f64,
+    #[pyo3(get)]
+    pub(crate) unit_price_exact: String,
+    pub(crate) unit_price_decimal: Decimal,
     #[pyo3(get, set)]
     pub(crate) product_id: Option<String>,
     #[pyo3(get, set)]
@@ -344,11 +386,30 @@ impl CreateOrderItemInput {
         sku: String,
         name: String,
         quantity: i32,
-        unit_price: f64,
+        unit_price: &Bound<'_, PyAny>,
         product_id: Option<String>,
         variant_id: Option<String>,
-    ) -> Self {
-        Self { sku, name, quantity, unit_price, product_id, variant_id }
+    ) -> PyResult<Self> {
+        let unit_price_decimal = parse_decimal_any(unit_price, "unit_price")?;
+        Ok(Self {
+            sku,
+            name,
+            quantity,
+            unit_price: to_f64_result(unit_price_decimal, "unit_price")?,
+            unit_price_exact: unit_price_decimal.to_string(),
+            unit_price_decimal,
+            product_id,
+            variant_id,
+        })
+    }
+
+    #[setter]
+    fn set_unit_price(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let dec = parse_decimal_any(value, "unit_price")?;
+        self.unit_price = to_f64_result(dec, "unit_price")?;
+        self.unit_price_exact = dec.to_string();
+        self.unit_price_decimal = dec;
+        Ok(())
     }
 }
 
@@ -423,7 +484,7 @@ impl Orders {
                     sku: i.sku,
                     name: i.name,
                     quantity: i.quantity,
-                    unit_price: decimal_from_f64(i.unit_price, "unit_price")?,
+                    unit_price: i.unit_price_decimal,
                     ..Default::default()
                 })
             })
@@ -481,7 +542,7 @@ impl Orders {
                     sku: i.sku,
                     name: i.name,
                     quantity: i.quantity,
-                    unit_price: decimal_from_f64(i.unit_price, "unit_price")?,
+                    unit_price: i.unit_price_decimal,
                     ..Default::default()
                 })
             })
@@ -692,7 +753,7 @@ impl Orders {
                     sku: i.sku,
                     name: i.name,
                     quantity: i.quantity,
-                    unit_price: decimal_from_f64(i.unit_price, "unit_price")?,
+                    unit_price: i.unit_price_decimal,
                     ..Default::default()
                 })
             })
@@ -808,7 +869,7 @@ impl Orders {
                     sku: item.sku,
                     name: item.name,
                     quantity: item.quantity,
-                    unit_price: decimal_from_f64(item.unit_price, "unit_price")?,
+                    unit_price: item.unit_price_decimal,
                     ..Default::default()
                 },
             )

@@ -2,7 +2,7 @@
 //!
 //! All functions are pure — no side effects, fully deterministic.
 
-use crate::arithmetic::{add, mul, sum};
+use crate::arithmetic::{add, mul};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -161,23 +161,43 @@ pub fn try_calculate_tax(
     }
 
     let mut tax_lines = Vec::new();
-    let mut cumulative_tax = Decimal::ZERO;
+    let mut total_tax = Decimal::ZERO;
+    let mut item_taxes = vec![Decimal::ZERO; context.items.len()];
+    let mut shipping_tax = Decimal::ZERO;
 
     for rule in rules {
-        let taxable_base = compute_taxable_base(rule, context)?;
+        let (taxable_base, prior_scoped_tax, matched_indices) =
+            compute_scoped_base(rule, context, &item_taxes, shipping_tax)?;
 
         if taxable_base.is_zero() {
             continue;
         }
 
-        // For compound taxes, add previously computed taxes to the base
+        // For compound taxes, add only previously computed taxes that applied
+        // to the same taxable scope (matching items or shipping).
         let effective_base =
-            if rule.compound { add(taxable_base, cumulative_tax)? } else { taxable_base };
+            if rule.compound { add(taxable_base, prior_scoped_tax)? } else { taxable_base };
 
         let tax_amount = round(mul(effective_base, rule.rate)?, rounding);
 
         if !tax_amount.is_zero() {
-            cumulative_tax = add(cumulative_tax, tax_amount)?;
+            total_tax = add(total_tax, tax_amount)?;
+            match &rule.applies_to {
+                TaxAppliesTo::ShippingOnly => {
+                    shipping_tax = add(shipping_tax, tax_amount)?;
+                }
+                TaxAppliesTo::AllItems | TaxAppliesTo::SpecificCategories(_) => {
+                    allocate_item_taxes(
+                        &matched_indices,
+                        context,
+                        rule.compound,
+                        effective_base,
+                        tax_amount,
+                        rounding,
+                        &mut item_taxes,
+                    )?;
+                }
+            }
             tax_lines.push(TaxLine {
                 jurisdiction: rule.jurisdiction.clone(),
                 rate: rule.rate,
@@ -187,24 +207,83 @@ pub fn try_calculate_tax(
         }
     }
 
-    let total_tax = cumulative_tax;
-
     Ok(TaxResult { tax_lines, total_tax })
 }
 
-/// Compute the taxable base amount for a given rule.
-fn compute_taxable_base(rule: &TaxRule, context: &TaxContext) -> PricingResult<Decimal> {
+/// Compute the taxable base, prior tax accumulated on that same scope, and
+/// matching item indices for a given rule.
+fn compute_scoped_base(
+    rule: &TaxRule,
+    context: &TaxContext,
+    item_taxes: &[Decimal],
+    shipping_tax: Decimal,
+) -> PricingResult<(Decimal, Decimal, Vec<usize>)> {
     match &rule.applies_to {
-        TaxAppliesTo::AllItems => {
-            sum(context.items.iter().filter(|item| !item.exempt).map(|item| item.amount))
+        TaxAppliesTo::ShippingOnly => Ok((context.shipping, shipping_tax, Vec::new())),
+        TaxAppliesTo::AllItems | TaxAppliesTo::SpecificCategories(_) => {
+            let mut matched_indices = Vec::new();
+            let mut base = Decimal::ZERO;
+            let mut prior = Decimal::ZERO;
+            for (idx, item) in context.items.iter().enumerate() {
+                if item.exempt {
+                    continue;
+                }
+                let matches = match &rule.applies_to {
+                    TaxAppliesTo::AllItems => true,
+                    TaxAppliesTo::SpecificCategories(cats) => {
+                        item.category.as_ref().is_some_and(|c| cats.contains(c))
+                    }
+                    TaxAppliesTo::ShippingOnly => false,
+                };
+                if matches {
+                    matched_indices.push(idx);
+                    base = add(base, item.amount)?;
+                    prior = add(prior, item_taxes[idx])?;
+                }
+            }
+            Ok((base, prior, matched_indices))
         }
-        TaxAppliesTo::SpecificCategories(cats) => sum(context
-            .items
-            .iter()
-            .filter(|item| !item.exempt && item.category.as_ref().is_some_and(|c| cats.contains(c)))
-            .map(|item| item.amount)),
-        TaxAppliesTo::ShippingOnly => Ok(context.shipping),
     }
+}
+
+/// Attribute a rounded line tax back across its matching items proportionally
+/// so later compound rules only compound tax on items that actually bore it.
+fn allocate_item_taxes(
+    matched_indices: &[usize],
+    context: &TaxContext,
+    compound: bool,
+    effective_base: Decimal,
+    tax_amount: Decimal,
+    rounding: &RoundingPolicy,
+    item_taxes: &mut [Decimal],
+) -> PricingResult<()> {
+    if matched_indices.is_empty() || effective_base.is_zero() {
+        return Ok(());
+    }
+    if matched_indices.len() == 1 {
+        let idx = matched_indices[0];
+        item_taxes[idx] = add(item_taxes[idx], tax_amount)?;
+        return Ok(());
+    }
+    let mut allocated = Decimal::ZERO;
+    let last_pos = matched_indices.len() - 1;
+    for (pos, &idx) in matched_indices.iter().enumerate() {
+        let share = if pos == last_pos {
+            crate::arithmetic::sub(tax_amount, allocated)?
+        } else {
+            let item_base = if compound {
+                add(context.items[idx].amount, item_taxes[idx])?
+            } else {
+                context.items[idx].amount
+            };
+            let exact = crate::arithmetic::div(mul(tax_amount, item_base)?, effective_base)?;
+            let rounded = round(exact, rounding);
+            allocated = add(allocated, rounded)?;
+            rounded
+        };
+        item_taxes[idx] = add(item_taxes[idx], share)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -621,8 +700,8 @@ mod tests {
 
     #[test]
     fn compound_does_not_apply_to_shipping_base() {
-        // Compound tax should compound on previously computed tax amounts,
-        // not cross between items and shipping
+        // Compound tax must only compound on previously computed taxes within
+        // the same scope, never crossing between shipping and items.
         let ctx = TaxContext {
             items: vec![TaxableItem { amount: dec!(100.00), category: None, exempt: false }],
             shipping: dec!(10.00),
@@ -643,10 +722,66 @@ mod tests {
         ];
         let result = calculate_tax(&rules, &ctx, &usd());
         // Shipping: 10 * 0.05 = 0.50
-        // Items (compound): (100 + 0.50) * 0.10 = 10.05
+        // Items (compound): 100 * 0.10 = 10.00 (shipping tax is NOT included)
         assert_eq!(result.tax_lines[0].tax_amount, dec!(0.50));
-        assert_eq!(result.tax_lines[1].tax_amount, dec!(10.05));
-        assert_eq!(result.total_tax, dec!(10.55));
+        assert_eq!(result.tax_lines[1].taxable_amount, dec!(100.00));
+        assert_eq!(result.tax_lines[1].tax_amount, dec!(10.00));
+        assert_eq!(result.total_tax, dec!(10.50));
+    }
+
+    #[test]
+    fn compound_does_not_cross_disjoint_categories_or_items_to_shipping() {
+        let ctx = TaxContext {
+            items: vec![
+                TaxableItem {
+                    amount: dec!(100.00),
+                    category: Some("alcohol".into()),
+                    exempt: false,
+                },
+                TaxableItem { amount: dec!(50.00), category: Some("food".into()), exempt: false },
+            ],
+            shipping: dec!(20.00),
+        };
+        let rules = vec![
+            TaxRule {
+                jurisdiction: "AlcoholExcise".into(),
+                rate: dec!(0.20),
+                applies_to: TaxAppliesTo::SpecificCategories(vec!["alcohol".into()]),
+                compound: false,
+            },
+            TaxRule {
+                jurisdiction: "FoodCompound".into(),
+                rate: dec!(0.10),
+                applies_to: TaxAppliesTo::SpecificCategories(vec!["food".into()]),
+                compound: true,
+            },
+            TaxRule {
+                jurisdiction: "ShippingCompound".into(),
+                rate: dec!(0.05),
+                applies_to: TaxAppliesTo::ShippingOnly,
+                compound: true,
+            },
+            TaxRule {
+                jurisdiction: "AllItemsCompound".into(),
+                rate: dec!(0.10),
+                applies_to: TaxAppliesTo::AllItems,
+                compound: true,
+            },
+        ];
+        let result = calculate_tax(&rules, &ctx, &usd());
+        // AlcoholExcise: 100 * 0.20 = 20.00
+        assert_eq!(result.tax_lines[0].taxable_amount, dec!(100.00));
+        assert_eq!(result.tax_lines[0].tax_amount, dec!(20.00));
+        // FoodCompound: 50 * 0.10 = 5.00 (does NOT include alcohol excise)
+        assert_eq!(result.tax_lines[1].taxable_amount, dec!(50.00));
+        assert_eq!(result.tax_lines[1].tax_amount, dec!(5.00));
+        // ShippingCompound: 20 * 0.05 = 1.00 (does NOT include item taxes)
+        assert_eq!(result.tax_lines[2].taxable_amount, dec!(20.00));
+        assert_eq!(result.tax_lines[2].tax_amount, dec!(1.00));
+        // AllItemsCompound: (150 + 20 + 5) * 0.10 = 17.50 (includes item taxes, not shipping tax)
+        assert_eq!(result.tax_lines[3].taxable_amount, dec!(175.00));
+        assert_eq!(result.tax_lines[3].tax_amount, dec!(17.50));
+        assert_eq!(result.total_tax, dec!(43.50));
     }
 
     #[test]

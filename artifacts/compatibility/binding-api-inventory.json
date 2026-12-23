@@ -48,7 +48,7 @@
       "readmePath": "bindings/dotnet/README.md",
       "coverageLevel": "detailed",
       "packageName": "StateSet.Embedded",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "sourceFiles": [
         "bindings/dotnet/dotnet/StateSet/StateSetCommerce.cs",
         "bindings/dotnet/dotnet/StateSet/APIs.cs",
@@ -1345,10 +1345,10 @@
         "bindings/go/stateset/crypto.go",
         "bindings/go/stateset/models.go"
       ],
-      "exportedTypeCount": 727,
-      "apiTypeCount": 70,
-      "rootAccessorCount": 84,
-      "apiMethodCount": 1249,
+      "exportedTypeCount": 730,
+      "apiTypeCount": 72,
+      "rootAccessorCount": 86,
+      "apiMethodCount": 1267,
       "exportedTypes": [
         "A2AAgentMessage",
         "A2AAgentMessageFilter",
@@ -1406,6 +1406,7 @@
         "ApplyPrepaymentInput",
         "ApplyPromotionsRequest",
         "ApplyVendorCreditInput",
+        "ApprovalsAPI",
         "ArAgingSummary",
         "ArCreditMemo",
         "ArPaymentApplication",
@@ -1711,6 +1712,7 @@
         "JournalEntry",
         "JournalEntryLine",
         "KernelAuditAPI",
+        "KernelOutboxHealth",
         "LocationFilter",
         "LocationInventory",
         "LocationInventoryFilter",
@@ -1747,6 +1749,7 @@
         "OrdersAPI",
         "OrderStatus",
         "OrderStatusBreakdown",
+        "OutboxAPI",
         "PackTask",
         "PackTaskFilter",
         "PaidMembershipRenewalInput",
@@ -2083,6 +2086,7 @@
         "AccountsReceivableAPI",
         "ActivityLogsAPI",
         "AnalyticsAPI",
+        "ApprovalsAPI",
         "BackorderAPI",
         "BOMAPI",
         "CartsAPI",
@@ -2111,6 +2115,7 @@
         "LoyaltyAPI",
         "MaintenanceAPI",
         "OrdersAPI",
+        "OutboxAPI",
         "PaymentObligationsAPI",
         "PaymentsAPI",
         "PrepaymentsAPI",
@@ -2176,6 +2181,7 @@
         "Agent",
         "Analytics",
         "ApplyCartPromotions",
+        "Approvals",
         "Backend",
         "Backorder",
         "BeginKernelHostEffect",
@@ -2214,6 +2220,7 @@
         "Maintenance",
         "MetricsSnapshot",
         "Orders",
+        "Outbox",
         "PaymentObligations",
         "Payments",
         "Prepayments",
@@ -2607,6 +2614,38 @@
         {
           "receiver": "AnalyticsAPI",
           "name": "RevenueForecast"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "Approve"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "Deny"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "EvidenceFor"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "ExpireStale"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "GetByIdempotencyKey"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "List"
         },
         {
           "receiver": "BackorderAPI",
@@ -4326,6 +4365,10 @@
         },
         {
           "receiver": "KernelAuditAPI",
+          "name": "SignedCheckpointEd25519Hex"
+        },
+        {
+          "receiver": "KernelAuditAPI",
           "name": "SignedCheckpointHybridSha384"
         },
         {
@@ -4655,6 +4698,42 @@
         {
           "receiver": "OrdersAPI",
           "name": "UpdateStatus"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "ClaimPending"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "DeadLetters"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "DeliveryHealth"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "MarkPublished"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "MarkPublishedBy"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "Pending"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "RecordFailure"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "RecordFailureBy"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "RedriveDeadLetter"
         },
         {
           "receiver": "PaymentObligationsAPI",
@@ -7262,7 +7341,7 @@
       "readmePath": "bindings/java/README.md",
       "coverageLevel": "package-manifest",
       "packageName": "com.stateset:embedded",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "targetJava": "11"
     },
     {
@@ -7273,7 +7352,7 @@
       "readmePath": null,
       "coverageLevel": "package-manifest",
       "packageName": "com.stateset:embedded-kotlin",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "targetJava": "11"
     },
     {
@@ -7284,7 +7363,7 @@
       "readmePath": "bindings/node/README.md",
       "coverageLevel": "detailed",
       "packageName": "@stateset/embedded",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "runtime": "napi-rs",
       "entrypointCount": 12,
       "packedFilePatternCount": 12,
@@ -7362,7 +7441,7 @@
       "readmePath": "bindings/php/README.md",
       "coverageLevel": "package-manifest",
       "packageName": "stateset/embedded",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "requiresPhp": ">=8.1",
       "autoloadFiles": [
         "stubs/StateSet.php"
@@ -7379,7 +7458,7 @@
       "readmePath": "bindings/python/README.md",
       "coverageLevel": "detailed",
       "packageName": "stateset-embedded",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "requiresPython": ">=3.9",
       "optionalDependencyGroups": [
         "agents",
@@ -7389,7 +7468,7 @@
         "langchain"
       ],
       "moduleCount": 7,
-      "publicSymbolCount": 393,
+      "publicSymbolCount": 398,
       "helperModules": [
         "agent_toolkit",
         "autogen",
@@ -7412,6 +7491,8 @@
         "AgentValidationResponse",
         "AgentValidationStatus",
         "Analytics",
+        "ApprovalRequest",
+        "Approvals",
         "ArPaymentApplication",
         "AssetDisposal",
         "BackorderAllocation",
@@ -7572,6 +7653,8 @@
         "Invoices",
         "jcs_canonicalize",
         "KernelAudit",
+        "KernelOutboxEvent",
+        "KernelOutboxHealth",
         "LocationBatchError",
         "LocationBatchResult",
         "LocationInventory",
@@ -7598,6 +7681,7 @@
         "Orders",
         "OrderSearchResult",
         "OrderStatusBreakdown",
+        "Outbox",
         "PackTask",
         "PairStationResult",
         "payload_plain_hash",
@@ -7803,7 +7887,7 @@
       "readmePath": "bindings/ruby/README.md",
       "coverageLevel": "package-manifest",
       "packageName": "stateset_embedded",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "requiredVersion": ">= 3.0",
       "nativeExtensions": [
         "ext/stateset_embedded/extconf.rb"
@@ -8364,7 +8448,7 @@
       "readmePath": "bindings/wasm/README.md",
       "coverageLevel": "package-manifest",
       "packageName": "@stateset/embedded-wasm",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "entrypoints": {
         "main": "pkg/stateset_embedded_wasm.js",
         "module": "pkg/stateset_embedded_wasm.js",

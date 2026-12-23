@@ -80,8 +80,8 @@ export function createReplayLog({
   signAuditArtifact,
   mcpEventStream = null,
 }) {
-  if (typeof logPath !== 'string' || !logPath) {
-    throw new TypeError('createReplayLog requires `logPath` (absolute path)');
+  if (logPath !== null && (typeof logPath !== 'string' || !logPath)) {
+    throw new TypeError('createReplayLog requires `logPath` (absolute path or null)');
   }
   if (typeof signAuditArtifact !== 'function') {
     throw new TypeError('createReplayLog requires `signAuditArtifact(payload)`');
@@ -92,6 +92,9 @@ export function createReplayLog({
   const publishToEventStream = createEventStreamPublisher(mcpEventStream);
 
   const persistEvent = async (event) => {
+    if (!logPath) {
+      return;
+    }
     pendingAppend = pendingAppend
       .catch((err) => {
         console.debug('replay log append failed:', err.message);
@@ -194,28 +197,30 @@ export function createReplayLog({
     };
 
     let fileEvents = [];
-    try {
-      const raw = await fs.readFile(logPath, 'utf8');
-      if (raw?.trim()) {
-        fileEvents = raw
-          .split('\n')
-          .filter((line) => line.trim())
-          .map((line) => {
-            try {
-              return JSON.parse(line);
-            } catch (error) {
-              return { _parseError: error.message, raw: line };
-            }
-          })
-          .filter(matches);
-      }
-    } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        if (telemetry) {
-          telemetry.logCustomEvent('agentic_replay_read_error', {
-            error: error.message,
-            path: logPath,
-          });
+    if (logPath) {
+      try {
+        const raw = await fs.readFile(logPath, 'utf8');
+        if (raw?.trim()) {
+          fileEvents = raw
+            .split('\n')
+            .filter((line) => line.trim())
+            .map((line) => {
+              try {
+                return JSON.parse(line);
+              } catch (error) {
+                return { _parseError: error.message, raw: line };
+              }
+            })
+            .filter(matches);
+        }
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          if (telemetry) {
+            telemetry.logCustomEvent('agentic_replay_read_error', {
+              error: error.message,
+              path: logPath,
+            });
+          }
         }
       }
     }

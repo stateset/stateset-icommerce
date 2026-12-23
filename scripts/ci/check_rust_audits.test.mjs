@@ -56,7 +56,7 @@ case "$operation" in
   tree)
     [ "$subject" != "$FAIL_GRAPH" ] || exit 1
     if [ "$subject" = "$COMPILED_EXCEPTION" ]; then
-      printf 'rsa v0.9.10\\n'
+      printf 'rkyv v0.7.46\\n'
     else
       printf 'stateset-core v2.0.0\\n'
     fi
@@ -112,6 +112,20 @@ test('audits every tracked lockfile and checks each complete build graph', (t) =
     assert.ok(args.includes('--locked') && args.includes('--all-features'));
     assert.equal(args[args.indexOf('--target') + 1], 'all');
     assert.equal(args[args.indexOf('--edges') + 1], 'normal,build');
+  }
+});
+
+test('every audit denies warnings and ignores only the two documented advisories', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run().status, 0);
+  const audits = f.calls().filter((args) => args[0] === 'audit');
+  assert.equal(audits.length, locks.length);
+  for (const args of audits) {
+    assert.equal(args[args.indexOf('--deny') + 1], 'warnings');
+    assert.deepEqual(
+      args.flatMap((arg, i) => (arg === '--ignore' ? [args[i + 1]] : [])),
+      ['RUSTSEC-2026-0235', 'RUSTSEC-2026-0543'],
+    );
   }
 });
 

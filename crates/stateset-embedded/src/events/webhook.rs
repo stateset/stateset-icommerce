@@ -265,20 +265,7 @@ impl WebhookManager {
         };
         config.outbound_allowlist = normalize_allowlist(config.outbound_allowlist.iter());
 
-        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-        provider.kx_groups = vec![
-            rustls::crypto::aws_lc_rs::kx_group::MLKEM1024,
-            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
-            rustls::crypto::aws_lc_rs::kx_group::X25519,
-        ];
-        provider.cipher_suites = vec![
-            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
-            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
-            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
-        ];
-        let _ = provider.install_default();
-        let client = reqwest::Client::builder()
+        let client = crate::outbound_tls::client_builder()
             .timeout(std::time::Duration::from_secs(config.timeout_secs))
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -626,10 +613,10 @@ async fn deliver_to_webhook(
             .header("X-Delivery-Attempt", (attempt + 1).to_string());
 
         // Add HMAC signature if secret is configured
-        if let Some(ref secret) = webhook.secret {
-            if let Some(signature) = compute_signature(secret, &body) {
-                request = request.header("X-Signature", signature);
-            }
+        if let Some(ref secret) = webhook.secret
+            && let Some(signature) = compute_signature(secret, &body)
+        {
+            request = request.header("X-Signature", signature);
         }
 
         // Add custom headers
@@ -658,7 +645,21 @@ async fn deliver_to_webhook(
                     );
                     return;
                 } else {
-                    let response_body = response.text().await.unwrap_or_default();
+                    const MAX_WEBHOOK_ERROR_BODY_BYTES: usize = 16 * 1024;
+                    let mut limited = Vec::new();
+                    let mut stream_resp = response;
+                    while let Ok(Some(chunk)) = stream_resp.chunk().await {
+                        let remaining = MAX_WEBHOOK_ERROR_BODY_BYTES.saturating_sub(limited.len());
+                        if remaining == 0 {
+                            break;
+                        }
+                        let take = chunk.len().min(remaining);
+                        limited.extend_from_slice(&chunk[..take]);
+                        if limited.len() >= MAX_WEBHOOK_ERROR_BODY_BYTES {
+                            break;
+                        }
+                    }
+                    let response_body = String::from_utf8_lossy(&limited).into_owned();
                     delivery.response_body = Some(response_body.clone());
                     if attempt >= config.max_retries {
                         delivery.status = DeliveryStatus::Failed;
@@ -1081,6 +1082,30 @@ const fn is_public_ipv6(addr: Ipv6Addr) -> bool {
     let is_site_local = (first & 0xffc0) == 0xfec0;
     // 2001:db8::/32 documentation
     let is_documentation = first == 0x2001 && segments[1] == 0x0db8;
+    // 64:ff9b::/96 (RFC 6052 well-known NAT64) and 64:ff9b:1::/48 (RFC 8215 local NAT64)
+    let is_nat64 = first == 0x0064
+        && segments[1] == 0xff9b
+        && ((segments[2] == 0 && segments[3] == 0 && segments[4] == 0 && segments[5] == 0)
+            || segments[2] == 0x0001);
+    // ::/96 deprecated IPv4-compatible IPv6
+    let is_ipv4_compatible = segments[0] == 0
+        && segments[1] == 0
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0
+        && segments[5] == 0;
+    // ::ffff:0:0:0/96 IPv4-translated (SIIT)
+    let is_ipv4_translated = segments[0] == 0
+        && segments[1] == 0
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0xffff
+        && segments[5] == 0;
+    // 2002::/16 6to4, 2001:0000::/32 Teredo, 2001:0002::/48 benchmarking, 0100::/64 discard
+    let is_6to4 = first == 0x2002;
+    let is_teredo = first == 0x2001 && segments[1] == 0x0000;
+    let is_benchmarking = first == 0x2001 && segments[1] == 0x0002 && segments[2] == 0;
+    let is_discard = first == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0;
 
     !addr.is_loopback()
         && !addr.is_unspecified()
@@ -1089,6 +1114,13 @@ const fn is_public_ipv6(addr: Ipv6Addr) -> bool {
         && !is_link_local
         && !is_site_local
         && !is_documentation
+        && !is_nat64
+        && !is_ipv4_compatible
+        && !is_ipv4_translated
+        && !is_6to4
+        && !is_teredo
+        && !is_benchmarking
+        && !is_discard
 }
 
 /// Webhook payload wrapper

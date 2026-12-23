@@ -296,10 +296,10 @@ impl TaxJurisdiction {
         if !self.active || !same(&self.country_code, &address.country) {
             return false;
         }
-        if let Some(state) = &self.state_code {
-            if !address.state.as_deref().is_some_and(|a| same(a, state)) {
-                return false;
-            }
+        if let Some(state) = &self.state_code
+            && !address.state.as_deref().is_some_and(|a| same(a, state))
+        {
+            return false;
         }
         let city_matched = match &self.city {
             Some(city) => {
@@ -695,7 +695,7 @@ pub struct JurisdictionSummary {
 // ============================================================================
 
 /// Store-level tax configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TaxSettings {
     pub id: Uuid,
     /// Whether tax calculation is enabled
@@ -734,6 +734,32 @@ pub struct TaxSettings {
     pub provider_credentials: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for TaxSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaxSettings")
+            .field("id", &self.id)
+            .field("enabled", &self.enabled)
+            .field("calculation_method", &self.calculation_method)
+            .field("compound_method", &self.compound_method)
+            .field("tax_shipping", &self.tax_shipping)
+            .field("tax_handling", &self.tax_handling)
+            .field("tax_gift_wrap", &self.tax_gift_wrap)
+            .field("origin_address", &self.origin_address)
+            .field("default_product_category", &self.default_product_category)
+            .field("rounding_mode", &self.rounding_mode)
+            .field("decimal_places", &self.decimal_places)
+            .field("validate_addresses", &self.validate_addresses)
+            .field("tax_provider", &self.tax_provider)
+            .field(
+                "provider_credentials",
+                &self.provider_credentials.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 impl Default for TaxSettings {
@@ -1227,17 +1253,32 @@ impl TaxAccumulator {
         base: Decimal,
         rates: &[&ResolvedTaxRate],
     ) -> (Decimal, Vec<RateShare>, Vec<Decimal>) {
+        if base <= Decimal::ZERO {
+            return (Decimal::ZERO, Vec::new(), Vec::new());
+        }
         let mut shares = rate_shares(base, rates.iter().map(|r| &r.rate));
         let mut raw: Vec<Decimal> = shares.iter().map(|s| s.raw_tax).collect();
         let mut raw_total: Decimal = raw.iter().sum();
         if self.inclusive && !raw_total.is_zero() {
-            // tax_on_gross = k * gross  =>  tax_in_gross = gross * k / (1 + k)
-            //                            = gross * tax_on_gross / (gross + tax_on_gross)
-            let factor = base / (base + raw_total);
-            for (part, share) in raw.iter_mut().zip(shares.iter_mut()) {
-                *part *= factor;
-                share.raw_tax = *part;
-                share.taxable_amount *= factor;
+            // Fixed-amount taxes embedded in gross are subtracted before backing out
+            // percentage-based taxes; percentage shares scale by remaining_gross / (remaining_gross + rate_tax).
+            let fixed_total: Decimal = shares
+                .iter()
+                .filter(|s| rates[s.index].rate.fixed_amount.is_some())
+                .map(|s| s.raw_tax)
+                .sum();
+            let rate_raw_total = raw_total - fixed_total;
+            let gross_for_rates = (base - fixed_total).max(Decimal::ZERO);
+            let denom = gross_for_rates + rate_raw_total;
+            if !rate_raw_total.is_zero() && denom > Decimal::ZERO {
+                let factor = gross_for_rates / denom;
+                for (part, share) in raw.iter_mut().zip(shares.iter_mut()) {
+                    if rates[share.index].rate.fixed_amount.is_none() {
+                        *part *= factor;
+                        share.raw_tax = *part;
+                        share.taxable_amount *= factor;
+                    }
+                }
             }
             raw_total = raw.iter().sum();
         }

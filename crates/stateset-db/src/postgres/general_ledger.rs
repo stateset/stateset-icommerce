@@ -2554,6 +2554,18 @@ impl PgGeneralLedgerRepository {
         );
         builder.push_bind(account_id);
 
+        // The entry-level filters mean what they mean in
+        // `list_journal_entries_async`. `filter.account_id` is not read: the
+        // account is this method's own argument.
+        if let Some(period_id) = filter.period_id {
+            builder.push(" AND je.period_id = ").push_bind(period_id);
+        }
+        if let Some(entry_type) = filter.entry_type {
+            builder.push(" AND je.entry_type = ").push_bind(entry_type.to_string());
+        }
+        if let Some(source) = filter.source {
+            builder.push(" AND je.source = ").push_bind(source.to_string());
+        }
         if let Some(status) = filter.status {
             builder.push(" AND je.status = ").push_bind(status.to_string());
         }
@@ -2563,10 +2575,29 @@ impl PgGeneralLedgerRepository {
         if let Some(to_date) = filter.to_date {
             builder.push(" AND je.entry_date <= ").push_bind(to_date);
         }
+        if let Some(doc_type) = filter.source_document_type {
+            builder.push(" AND je.source_document_type = ").push_bind(doc_type);
+        }
+        if let Some(doc_id) = filter.source_document_id {
+            builder.push(" AND je.source_document_id = ").push_bind(doc_id);
+        }
+        if let Some(search) = filter.search {
+            let term = format!("%{search}%");
+            builder
+                .push(" AND (je.entry_number ILIKE ")
+                .push_bind(term.clone())
+                .push(" OR je.description ILIKE ")
+                .push_bind(term)
+                .push(")");
+        }
 
-        builder.push(" ORDER BY je.entry_date DESC, l.line_number");
-
-        builder.push(" LIMIT ").push_bind(super::effective_limit(filter.limit));
+        // Newest entry first, an entry's lines together and in line order, so
+        // a page boundary never falls differently between two calls.
+        builder
+            .push(" ORDER BY je.entry_date DESC, je.entry_number DESC, l.line_number, l.id LIMIT ")
+            .push_bind(super::effective_limit(filter.limit))
+            .push(" OFFSET ")
+            .push_bind(i64::from(filter.offset.unwrap_or(0)));
 
         let rows = builder
             .build_query_as::<JournalEntryLineRow>()

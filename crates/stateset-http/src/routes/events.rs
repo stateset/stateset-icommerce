@@ -74,6 +74,10 @@ pub(crate) async fn event_stream(
         Ok(Event::default().event(STREAM_RESET_EVENT).data(payload))
     });
 
+    // The highest id we will have replayed; live frames at or below it are
+    // duplicates and must be dropped to avoid re-delivering replayed events.
+    let live_floor = plan.events.last().map_or(last_event_id.unwrap_or(0), |seq| seq.id);
+
     // Replay buffered events (already filtered to id > last_event_id).
     let replay_filter = filter.clone();
     let replay_frames = plan
@@ -86,9 +90,6 @@ pub(crate) async fn event_stream(
         })
         .map(|seq| Ok(sequenced_to_frame(&seq)));
 
-    // The highest id we will have replayed; live frames at or below it are
-    // duplicates and must be dropped to avoid re-delivering replayed events.
-    let live_floor = last_event_id.unwrap_or(0);
     let live_frames = live.filter_map(move |item| {
         let seq = item.ok()?;
         if seq.id <= live_floor {

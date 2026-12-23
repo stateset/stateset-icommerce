@@ -316,11 +316,31 @@ struct StripeTaxTransactionResponse {
 
 /// Stripe Tax provider (`POST /v1/tax/calculations` & `POST /v1/tax/transactions/create_from_calculation`).
 #[cfg(feature = "events")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct StripeTaxProvider {
     api_key: String,
     base_url: String,
     client: reqwest::blocking::Client,
+}
+
+#[cfg(feature = "events")]
+impl std::fmt::Debug for StripeTaxProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StripeTaxProvider")
+            .field("api_key", &"[REDACTED]")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "events")]
+fn currency_minor_decimals(currency: &str) -> u32 {
+    match currency.trim().to_ascii_uppercase().as_str() {
+        "BIF" | "CLP" | "DJF" | "GNF" | "JPY" | "KMF" | "KRW" | "MGA" | "PYG" | "RWF" | "UGX"
+        | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "JOD" | "KWD" | "OMR" | "TND" => 3,
+        _ => 2,
+    }
 }
 
 #[cfg(feature = "events")]
@@ -331,8 +351,9 @@ impl StripeTaxProvider {
         if key.trim().is_empty() {
             return Err(CommerceError::ValidationError("stripe api_key is required".into()));
         }
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| CommerceError::ExternalServiceError(format!("stripe_tax client: {e}")))?;
         Ok(Self { api_key: key, base_url: "https://api.stripe.com".into(), client })
@@ -345,13 +366,26 @@ impl StripeTaxProvider {
         self
     }
 
-    fn to_minor_units(amount: Decimal) -> i64 {
-        let scaled = (amount * Decimal::from(100)).round_dp(0);
-        scaled.to_string().parse::<i64>().unwrap_or(0)
+    fn to_minor_units(amount: Decimal, currency: &str) -> Result<i64> {
+        let decimals = currency_minor_decimals(currency);
+        let factor = Decimal::from(10_i64.pow(decimals));
+        let scaled = amount
+            .checked_mul(factor)
+            .ok_or_else(|| {
+                CommerceError::ValidationError(format!(
+                    "tax amount {amount} overflows minor units for {currency}"
+                ))
+            })?
+            .round_dp(0);
+        scaled.to_string().parse::<i64>().map_err(|_| {
+            CommerceError::ValidationError(format!(
+                "tax amount {amount} exceeds i64 minor-unit range for {currency}"
+            ))
+        })
     }
 
-    fn from_minor_units(minor: i64) -> Decimal {
-        Decimal::new(minor, 2)
+    fn from_minor_units(minor: i64, currency: &str) -> Decimal {
+        Decimal::new(minor, currency_minor_decimals(currency))
     }
 }
 
@@ -364,9 +398,10 @@ impl TaxProvider for StripeTaxProvider {
     fn calculate(&self, request: &TaxQuoteRequest) -> Result<TaxQuoteResult> {
         let subtotal = validate_quote_request(request)?;
         let currency = request.currency.trim().to_lowercase();
+        let decimals = currency_minor_decimals(&currency);
 
         let mut form: Vec<(String, String)> = vec![
-            ("currency".into(), currency),
+            ("currency".into(), currency.clone()),
             (
                 "customer_details[address][country]".into(),
                 request.shipping_address.country.trim().to_uppercase(),
@@ -374,6 +409,11 @@ impl TaxProvider for StripeTaxProvider {
             ("customer_details[address_source]".into(), "shipping".into()),
         ];
 
+        if let Some(customer_ref) =
+            request.customer_reference.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            form.push(("customer".into(), customer_ref.to_string()));
+        }
         if let Some(state) = &request.shipping_address.state {
             form.push(("customer_details[address][state]".into(), state.clone()));
         }
@@ -386,22 +426,46 @@ impl TaxProvider for StripeTaxProvider {
         if let Some(line1) = &request.shipping_address.line1 {
             form.push(("customer_details[address][line1]".into(), line1.clone()));
         }
+        if let Some(origin) = &request.origin_address {
+            if !origin.country.trim().is_empty() {
+                form.push((
+                    "ship_from_details[address][country]".into(),
+                    origin.country.trim().to_uppercase(),
+                ));
+            }
+            if let Some(state) = &origin.state {
+                form.push(("ship_from_details[address][state]".into(), state.clone()));
+            }
+            if let Some(city) = &origin.city {
+                form.push(("ship_from_details[address][city]".into(), city.clone()));
+            }
+            if let Some(postal) = &origin.postal_code {
+                form.push(("ship_from_details[address][postal_code]".into(), postal.clone()));
+            }
+            if let Some(line1) = &origin.line1 {
+                form.push(("ship_from_details[address][line1]".into(), line1.clone()));
+            }
+        }
         if request.shipping_amount > Decimal::ZERO {
             form.push((
                 "shipping_cost[amount]".into(),
-                Self::to_minor_units(request.shipping_amount).to_string(),
+                Self::to_minor_units(request.shipping_amount, &currency)?.to_string(),
             ));
         }
 
         for (idx, line) in request.line_items.iter().enumerate() {
-            let line_total = (line.quantity * line.unit_price).round_dp(2);
+            let line_total = (line.quantity * line.unit_price).round_dp(decimals);
             form.push((
                 format!("line_items[{idx}][amount]"),
-                Self::to_minor_units(line_total).to_string(),
+                Self::to_minor_units(line_total, &currency)?.to_string(),
             ));
             form.push((format!("line_items[{idx}][reference]"), line.id.clone()));
-            if let Some(code) = &line.tax_code {
-                form.push((format!("line_items[{idx}][tax_code]"), code.clone()));
+            let effective_tax_code = line.tax_code.as_deref().or(match line.tax_category {
+                ProductTaxCategory::Exempt => Some("txcd_00000000"),
+                _ => None,
+            });
+            if let Some(code) = effective_tax_code {
+                form.push((format!("line_items[{idx}][tax_code]"), code.to_string()));
             }
         }
 
@@ -423,8 +487,13 @@ impl TaxProvider for StripeTaxProvider {
             CommerceError::ExternalServiceError(format!("stripe_tax parse error: {e}"))
         })?;
 
-        let total_tax = Self::from_minor_units(parsed.tax_amount_exclusive);
-        let total = Self::from_minor_units(parsed.amount_total);
+        let resp_currency = if parsed.currency.trim().is_empty() {
+            currency.as_str()
+        } else {
+            parsed.currency.as_str()
+        };
+        let total_tax = Self::from_minor_units(parsed.tax_amount_exclusive, resp_currency);
+        let total = Self::from_minor_units(parsed.amount_total, resp_currency);
         let jurisdiction = jurisdiction_label(&request.shipping_address);
         let breakdown = parsed
             .tax_breakdown
@@ -450,7 +519,7 @@ impl TaxProvider for StripeTaxProvider {
                     jurisdiction: j,
                     name,
                     rate: pct,
-                    amount: Self::from_minor_units(item.amount),
+                    amount: Self::from_minor_units(item.amount, resp_currency),
                 }
             })
             .collect();
@@ -532,13 +601,25 @@ struct AvalaraSummaryItem {
 
 /// Avalara `AvaTax` REST v2 provider (Basic auth with account ID + license key).
 #[cfg(feature = "events")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AvalaraProvider {
     account_id: String,
     license_key: String,
     company_code: String,
     base_url: String,
     client: reqwest::blocking::Client,
+}
+
+#[cfg(feature = "events")]
+impl std::fmt::Debug for AvalaraProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AvalaraProvider")
+            .field("account_id", &self.account_id)
+            .field("license_key", &"[REDACTED]")
+            .field("company_code", &self.company_code)
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "events")]
@@ -560,8 +641,9 @@ impl AvalaraProvider {
                 "avalara account_id, license_key, and company_code are required".into(),
             ));
         }
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::outbound_tls::blocking_client_builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| CommerceError::ExternalServiceError(format!("avalara client: {e}")))?;
         Ok(Self {
@@ -599,40 +681,74 @@ impl TaxProvider for AvalaraProvider {
 
     fn calculate(&self, request: &TaxQuoteRequest) -> Result<TaxQuoteResult> {
         let subtotal = validate_quote_request(request)?;
-        let lines: Vec<serde_json::Value> = request
+        let decimals = currency_minor_decimals(&request.currency);
+        let mut lines: Vec<serde_json::Value> = request
             .line_items
             .iter()
             .map(|line| {
                 let mut obj = serde_json::json!({
                     "number": line.id,
                     "quantity": line.quantity,
-                    "amount": (line.quantity * line.unit_price).round_dp(2),
+                    "amount": (line.quantity * line.unit_price).round_dp(decimals),
                 });
-                if let Some(code) = &line.tax_code {
-                    obj["taxCode"] = serde_json::Value::String(code.clone());
+                let effective_tax_code = line.tax_code.as_deref().or(match line.tax_category {
+                    ProductTaxCategory::Exempt => Some("NT"),
+                    _ => None,
+                });
+                if let Some(code) = effective_tax_code {
+                    obj["taxCode"] = serde_json::Value::String(code.to_string());
                 }
                 obj
             })
             .collect();
 
-        let payload = serde_json::json!({
+        if request.shipping_amount > Decimal::ZERO {
+            lines.push(serde_json::json!({
+                "number": "shipping",
+                "quantity": 1,
+                "amount": request.shipping_amount.round_dp(decimals),
+                "taxCode": "FR020100",
+            }));
+        }
+
+        let ship_to = serde_json::json!({
+            "line1": request.shipping_address.line1.as_deref().unwrap_or(""),
+            "city": request.shipping_address.city.as_deref().unwrap_or(""),
+            "region": request.shipping_address.state.as_deref().unwrap_or(""),
+            "country": request.shipping_address.country.to_uppercase(),
+            "postalCode": request.shipping_address.postal_code.as_deref().unwrap_or(""),
+        });
+        let addresses = if let Some(origin) = &request.origin_address {
+            serde_json::json!({
+                "shipFrom": {
+                    "line1": origin.line1.as_deref().unwrap_or(""),
+                    "city": origin.city.as_deref().unwrap_or(""),
+                    "region": origin.state.as_deref().unwrap_or(""),
+                    "country": origin.country.to_uppercase(),
+                    "postalCode": origin.postal_code.as_deref().unwrap_or(""),
+                },
+                "shipTo": ship_to,
+            })
+        } else {
+            serde_json::json!({
+                "singleLocation": ship_to,
+            })
+        };
+
+        let mut payload = serde_json::json!({
             "type": "SalesOrder",
             "companyCode": self.company_code,
             "date": chrono::Utc::now().format("%Y-%m-%d").to_string(),
             "customerCode": request.customer_reference.as_deref().unwrap_or("GUEST"),
             "currencyCode": request.currency.to_uppercase(),
             "commit": false,
-            "addresses": {
-                "singleLocation": {
-                    "line1": request.shipping_address.line1.as_deref().unwrap_or(""),
-                    "city": request.shipping_address.city.as_deref().unwrap_or(""),
-                    "region": request.shipping_address.state.as_deref().unwrap_or(""),
-                    "country": request.shipping_address.country.to_uppercase(),
-                    "postalCode": request.shipping_address.postal_code.as_deref().unwrap_or(""),
-                }
-            },
+            "addresses": addresses,
             "lines": lines,
         });
+        if let Some(code) = request.reference_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            payload["code"] = serde_json::Value::String(code.to_string());
+        }
 
         let url = format!("{}/api/v2/transactions/create", self.base_url);
         let resp = self

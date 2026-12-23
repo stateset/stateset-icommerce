@@ -52,7 +52,8 @@ For the current audit, formal-verification, and trust-assumption status of the r
 
 - **SQLite**: Database files should be protected with appropriate file system permissions
 - **PostgreSQL**: Use strong credentials and secure connection strings
-- **MySQL is not supported.** The `sqlx` dependency excludes MySQL at the workspace level (`default-features = false`, features list does not include `mysql`). Do not enable the MySQL driver in downstream crates — see the Vulnerability History entry for RUSTSEC-2023-0071.
+- **MySQL is not supported.** The workspace enables only the PostgreSQL driver of `sqlx`, and neither `sqlx-mysql` nor its `rsa` dependency (RUSTSEC-2023-0071) is in the lockfile. Do not enable the MySQL driver in downstream crates.
+- **Your own `sqlx` 0.8 next to the SQLite backend.** Declare it with `default-features = false` and without the `json`, `uuid`, `chrono`, `time`, `migrate`, `any` and `sqlite` features. Each of those puts `sqlx-sqlite` 0.8 in your lockfile, which needs the SQLite that CVE-2026-119375 affects, and Cargo then refuses to resolve. Turn the value types on in `sqlx-postgres` instead, as the workspace `Cargo.toml` does.
 - Never commit database files or credentials to version control
 
 ### API Keys & Credentials
@@ -211,18 +212,36 @@ publicly recorded in Rekor.
 
 ## Known Advisories
 
-### RUSTSEC-2023-0071 — Marvin Attack (rsa crate)
+CI audits every tracked Rust lockfile with `scripts/ci/check_rust_audits.sh` and fails on any advisory, including unmaintained and unsound notices. It carries two exceptions, each for one advisory ID.
 
-- **Affected crate**: `rsa` (transitive dependency of `sqlx-mysql`)
-- **Severity**: Medium (CVSS 5.9) — timing sidechannel in RSA PKCS#1 v1.5 decryption
-- **Upstream fix**: None available at the time of v1.0.0
-- **Impact on this workspace**: **None at default settings.** `sqlx` is declared with `default-features = false` and the `mysql` feature is not enabled (`Cargo.toml` workspace dependency). The vulnerable code is compiled out.
-- **Mitigation**: MySQL support is not a supported backend for StateSet iCommerce. Downstream crates and bindings must not enable `sqlx`'s `mysql` feature. CI enforces this via `cargo audit --ignore RUSTSEC-2023-0071` (`.github/workflows/ci.yml`) with the ignore justified by non-use rather than acceptance.
-- **Recommended action**: Use SQLite (default) or PostgreSQL. If you need MySQL, evaluate the advisory independently before enabling the feature.
+### RUSTSEC-2026-0543 — chrono is unmaintained
+
+- **Affected crate**: `chrono` (direct dependency; `DateTime<Utc>` is in the public API)
+- **Severity**: Informational. The advisory reports no vulnerability. The maintainer stopped work on the crate and recommends `jiff`.
+- **Upstream fix**: None. No release clears the advisory.
+- **Impact on this workspace**: None known. A later vulnerability in `chrono` would have a different advisory ID and would fail the audit.
+- **Planned action**: Replace `chrono` with `jiff`. That changes the public API of every model, both database drivers and every binding, so it needs a major release.
+
+### RUSTSEC-2026-0235 — rkyv 0.7 archive validation
+
+- **Affected crate**: `rkyv` 0.7 (optional dependency of `rust_decimal`)
+- **Severity**: Out-of-bounds read when a program validates an untrusted archive
+- **Impact on this workspace**: **None.** No feature or target builds `rkyv`; Cargo only writes it into the lockfile. The audit script checks the complete normal and build graph of every manifest and fails if `rkyv` is ever compiled.
 
 ## Vulnerability History
 
-No security vulnerabilities affecting the supported surface (SQLite/PostgreSQL, default features) have been reported to date. See "Known Advisories" above for non-impacting transitive findings.
+### CVE-2026-119375 (RUSTSEC-2026-0459) — bundled SQLite returns uninitialized memory
+
+- **Affected versions**: 2.8.0 and earlier. They bundle SQLite 3.46.0 through `libsqlite3-sys` 0.30.
+- **Fixed**: in the release after 2.8.0, which bundles SQLite 3.54.1 (`rusqlite` 0.43, `libsqlite3-sys` 0.40).
+- **Impact**: A process that opens a database file together with a crafted `-wal` file of a different page size can return stale bytes of its own memory from ordinary queries. The attack is local: the attacker must be able to write both files, and the store must open them. A store that only opens database files it created is not exposed.
+- **Workaround for older versions**: Do not open a database file, or a `-wal` file beside it, that an untrusted party could have written.
+
+### RUSTSEC-2026-0620 — curve25519-dalek AVX-512 scalar multiplication
+
+- **Affected versions**: 2.8.0 and earlier depend on `curve25519-dalek` 4.1.3.
+- **Fixed**: in the release after 2.8.0 (`curve25519-dalek` 5.1.0 through `ed25519-dalek` 3 and `x25519-dalek` 3).
+- **Impact**: None for the published artifacts. The defect is in the AVX-512 backend, which `curve25519-dalek` 4 selects only when it is built with a nightly compiler. Every published crate and binding is built with the stable toolchain that `rust-toolchain.toml` pins.
 
 ---
 

@@ -52,7 +52,10 @@ impl From<stateset_core::Supplier> for SupplierOutput {
 pub struct CreatePurchaseOrderItemInput {
     pub sku: String,
     pub name: String,
-    pub quantity: f64,
+    /// Legacy float quantity. Prefer `quantityExact` for exact decimal quantities.
+    pub quantity: Option<f64>,
+    /// Exact base-10 quantity; takes precedence over `quantity`.
+    pub quantity_exact: Option<String>,
     /// Legacy float input. Prefer `unitCostExact` for money.
     pub unit_cost: Option<f64>,
     /// Exact base-10 unit cost; takes precedence over `unitCost`.
@@ -192,7 +195,8 @@ impl From<stateset_core::PurchaseOrderItem> for PurchaseOrderItemOutput {
 fn po_item_from_input(
     i: CreatePurchaseOrderItemInput,
 ) -> Result<stateset_core::CreatePurchaseOrderItem> {
-    let quantity = decimal_from_f64(i.quantity, "purchase order item quantity")?;
+    let quantity =
+        money_input(i.quantity_exact.as_deref(), i.quantity, "purchase order item quantity")?;
     let unit_cost =
         money_input(i.unit_cost_exact.as_deref(), i.unit_cost, "purchase order item unit cost")?;
     if quantity <= Decimal::ZERO || unit_cost < Decimal::ZERO {
@@ -281,7 +285,11 @@ impl PurchaseOrders {
             .items
             .into_iter()
             .map(|i| {
-                let quantity = decimal_from_f64(i.quantity, "purchase order item quantity")?;
+                let quantity = money_input(
+                    i.quantity_exact.as_deref(),
+                    i.quantity,
+                    "purchase order item quantity",
+                )?;
                 let unit_cost = money_input(
                     i.unit_cost_exact.as_deref(),
                     i.unit_cost,

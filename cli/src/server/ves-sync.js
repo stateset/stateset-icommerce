@@ -8,6 +8,7 @@
  */
 
 import crypto from 'node:crypto';
+import { assertOutboundUrlSafeAtDispatch } from './outbound-webhooks.js';
 
 const ZERO_HASH_256 = '0'.repeat(64);
 const ZERO_HASH_384 = '0'.repeat(96);
@@ -55,6 +56,7 @@ function zeroHashForProfile(securityProfile) {
  */
 export const REPLICATED_SERVER_EVENTS = Object.freeze(
   new Set([
+    // Legacy short event names (kept for backward compatibility & direct recordEvent callers)
     'pos.checkout',
     'pos.refund',
     'pos.shift.opened',
@@ -65,6 +67,17 @@ export const REPLICATED_SERVER_EVENTS = Object.freeze(
     'transfer.cancelled',
     'wholesale.quote.converted',
     'storefront.checkout',
+    // Real stateset-server EventBus event names
+    'commerce.pos.sale_completed',
+    'commerce.pos.refund_completed',
+    'commerce.pos.shift_opened',
+    'commerce.pos.shift_closed',
+    'commerce.pos.pickup_completed',
+    'commerce.order.created',
+    'commerce.transfer.dispatched',
+    'commerce.transfer.received',
+    'commerce.transfer.cancelled',
+    'commerce.b2b.quote_converted',
   ]),
 );
 
@@ -496,6 +509,38 @@ export function createServerVesSync({
         continue;
       }
 
+      // Verify canonical chain_hash on new events when complete chain headers are supplied.
+      if (
+        typeof evt.prev_hash === 'string' &&
+        typeof evt.chain_hash === 'string' &&
+        typeof evt.created_at === 'string' &&
+        typeof evt.node_id === 'string'
+      ) {
+        const expectedChainInput = canonicalJson({
+          event_id: evt.event_id,
+          node_id: evt.node_id,
+          store_id: evt.store_id || storeId,
+          location_id: evt.location_id ?? null,
+          event_type: evt.event_type || 'unknown',
+          aggregate_type: evt.aggregate_type || 'commerce',
+          aggregate_id: String(evt.aggregate_id || 'global'),
+          payload_hash: evt.payload_hash,
+          hash_algorithm: evt.hash_algorithm || 'sha256-jcs-v1',
+          prev_hash: evt.prev_hash,
+          created_at: evt.created_at,
+        });
+        const expectedChainHash = digestForProfile(evtProfile, expectedChainInput);
+        if (expectedChainHash !== evt.chain_hash) {
+          rejected += 1;
+          acks.push({
+            event_id: evt.event_id,
+            status: 'rejected',
+            reason: 'chain_hash_mismatch',
+          });
+          continue;
+        }
+      }
+
       const info = db
         .prepare(
           `INSERT INTO server_ves_inbox (
@@ -561,12 +606,17 @@ export function createServerVesSync({
     }
 
     const endpoint = `${String(targetHubUrl).replace(/\/+$/, '')}/api/ops/sync/ingest`;
+    await assertOutboundUrlSafeAtDispatch(endpoint, {
+      allowHttpLoopback: true,
+      skipDns: fetchImpl !== globalThis.fetch,
+    });
     const headers = { 'content-type': 'application/json' };
     if (targetHubToken) headers.authorization = `Bearer ${targetHubToken}`;
 
     const response = await fetchImpl(endpoint, {
       method: 'POST',
       headers,
+      redirect: 'error',
       body: JSON.stringify({
         sourceNodeId: resolvedNodeId,
         storeId,
@@ -635,10 +685,14 @@ export function createServerVesSync({
     const endpoint = `${String(targetHubUrl).replace(/\/+$/, '')}/api/ops/sync/events?after=${encodeURIComponent(
       String(afterSeq),
     )}&limit=${encodeURIComponent(String(limit))}&excludeNode=${encodeURIComponent(resolvedNodeId)}`;
+    await assertOutboundUrlSafeAtDispatch(endpoint, {
+      allowHttpLoopback: true,
+      skipDns: fetchImpl !== globalThis.fetch,
+    });
     const headers = {};
     if (targetHubToken) headers.authorization = `Bearer ${targetHubToken}`;
 
-    const response = await fetchImpl(endpoint, { method: 'GET', headers });
+    const response = await fetchImpl(endpoint, { method: 'GET', headers, redirect: 'error' });
     if (!response.ok) {
       throw new Error(`Hub pull failed with HTTP ${response.status}`);
     }
@@ -714,11 +768,22 @@ export function createServerVesSync({
       const reason = `ves-replay:${row.event_id}`;
       let action = 'audit_only';
 
-      if (
-        (row.event_type === 'pos.checkout' || row.event_type === 'storefront.checkout') &&
-        items.length > 0 &&
-        commerce.inventory?.adjust
-      ) {
+      const isSaleDeduct =
+        row.event_type === 'pos.checkout' ||
+        row.event_type === 'storefront.checkout' ||
+        row.event_type === 'commerce.pos.sale_completed' ||
+        row.event_type === 'commerce.order.created';
+      const isRestockEvent =
+        row.event_type === 'pos.refund' ||
+        row.event_type === 'transfer.received' ||
+        row.event_type === 'commerce.pos.refund_completed' ||
+        row.event_type === 'commerce.transfer.received';
+      const isPickupEvent =
+        row.event_type === 'bopis.pickup.completed' ||
+        row.event_type === 'commerce.pos.pickup_completed';
+      const pickupOrderId = payload.orderId || payload.order_id;
+
+      if (isSaleDeduct && items.length > 0 && commerce.inventory?.adjust) {
         action = `inventory_deduct:${items.length}_line(s)`;
         if (allowApply) {
           for (const item of items) {
@@ -729,11 +794,7 @@ export function createServerVesSync({
             }
           }
         }
-      } else if (
-        (row.event_type === 'pos.refund' || row.event_type === 'transfer.received') &&
-        items.length > 0 &&
-        commerce.inventory?.adjust
-      ) {
+      } else if (isRestockEvent && items.length > 0 && commerce.inventory?.adjust) {
         action = `inventory_restock:${items.length}_line(s)`;
         if (allowApply) {
           for (const item of items) {
@@ -744,14 +805,10 @@ export function createServerVesSync({
             }
           }
         }
-      } else if (
-        row.event_type === 'bopis.pickup.completed' &&
-        payload.orderId &&
-        commerce.orders?.updateStatus
-      ) {
-        action = `order_delivered:${payload.orderId}`;
+      } else if (isPickupEvent && pickupOrderId && commerce.orders?.updateStatus) {
+        action = `order_delivered:${pickupOrderId}`;
         if (allowApply) {
-          await commerce.orders.updateStatus(payload.orderId, 'delivered');
+          await commerce.orders.updateStatus(pickupOrderId, 'delivered');
         }
       } else {
         skipped += 1;
@@ -791,29 +848,58 @@ export function createServerVesSync({
   }
 
   /**
-   * Attach automatic capture to a server `EventBus` so multi-store / POS / BOPIS
-   * mutations are recorded into the durable VES outbox automatically.
+   * Attach automatic capture to a server `EventBus` (supporting both custom
+   * `.subscribe(fn)` buses and Node `EventEmitter` buses emitting `'event'`).
    */
   function attachToEventBus(eventBus) {
-    if (!eventBus || typeof eventBus.subscribe !== 'function') return () => {};
-    return eventBus.subscribe((event) => {
+    if (!eventBus) return () => {};
+    const handleEvent = (event) => {
       if (!event || !REPLICATED_SERVER_EVENTS.has(event.type)) return;
       const payload = event.payload || {};
+      // POS sales already emit `commerce.pos.sale_completed`; skip the companion
+      // `commerce.order.created` (source === 'pos') so a sale is never replicated twice.
+      if (event.type === 'commerce.order.created' && payload.source === 'pos') return;
+      const parts = String(event.type).split('.');
+      const aggregateType = parts[0] === 'commerce' && parts[1] ? parts[1] : parts[0] || 'commerce';
       recordEvent({
         eventType: event.type,
-        aggregateType: event.type.split('.')[0] || 'commerce',
+        aggregateType,
         aggregateId:
           payload.orderId ||
+          payload.order_id ||
           payload.transferId ||
+          payload.transfer_id ||
           payload.shiftId ||
+          payload.shift_id ||
           payload.quoteRef ||
+          payload.quote_ref ||
           payload.refundId ||
+          payload.refund_id ||
           payload.id ||
           String(event.seq || 'global'),
-        locationId: payload.locationId || payload.fromLocationId || null,
+        locationId:
+          payload.locationId ||
+          payload.location_id ||
+          payload.fromLocationId ||
+          payload.from_location_id ||
+          null,
         payload,
       });
-    });
+    };
+    if (typeof eventBus.subscribe === 'function') {
+      return eventBus.subscribe(handleEvent);
+    }
+    if (typeof eventBus.on === 'function') {
+      eventBus.on('event', handleEvent);
+      return () => {
+        if (typeof eventBus.off === 'function') {
+          eventBus.off('event', handleEvent);
+        } else if (typeof eventBus.removeListener === 'function') {
+          eventBus.removeListener('event', handleEvent);
+        }
+      };
+    }
+    return () => {};
   }
 
   return {

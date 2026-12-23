@@ -97,6 +97,7 @@ async function proxyToGateway(request: NextRequest, path: string): Promise<NextR
     const response = await fetch(url.toString(), {
       method: request.method,
       headers,
+      redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
       ...(request.method !== 'GET' && request.method !== 'HEAD'
         ? { body: await request.text() }

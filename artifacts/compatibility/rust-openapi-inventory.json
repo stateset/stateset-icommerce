@@ -7,9 +7,9 @@
   "openapiVersion": "3.1.0",
   "title": "StateSet Commerce API",
   "version": "1.0.4",
-  "totalPaths": 414,
-  "totalOperations": 547,
-  "totalSchemas": 504,
+  "totalPaths": 421,
+  "totalOperations": 555,
+  "totalSchemas": 515,
   "totalTags": 67,
   "methods": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "name": "GET",
-      "count": 216
+      "count": 220
     },
     {
       "name": "PATCH",
@@ -26,7 +26,7 @@
     },
     {
       "name": "POST",
-      "count": 276
+      "count": 280
     },
     {
       "name": "PUT",
@@ -167,7 +167,7 @@
     {
       "name": "kernel",
       "description": "Kernel receipt audit chain verification, portable bundle export, and durable economic budgets",
-      "count": 12
+      "count": 20
     },
     {
       "name": "lots",
@@ -397,6 +397,11 @@
     "ApplyPrepaymentRequest",
     "ApplyStoreCreditRequest",
     "ApplyVendorCreditRequest",
+    "ApprovalDecisionRequestDto",
+    "ApprovalDecisionResponse",
+    "ApprovalEvidenceResponse",
+    "ApprovalRequestListResponse",
+    "ApprovalRequestResponse",
     "ApproveApBillRequest",
     "ApprovePaymentRunRequest",
     "ApprovePurchaseOrderRequest",
@@ -489,6 +494,7 @@
     "CreateApBillRequest",
     "CreateApPaymentRequest",
     "CreateApPaymentRunRequest",
+    "CreateApprovalRequestDto",
     "CreateArCollectionActivityRequest",
     "CreateArCreditMemoRequest",
     "CreateArWriteOffRequest",
@@ -653,6 +659,8 @@
     "KernelAuditBundleResponse",
     "KernelAuditCheckpointResponse",
     "KernelAuditVerificationResponse",
+    "KernelOutboxEventResponse",
+    "KernelOutboxHealthResponse",
     "LastCostRequest",
     "LinkBillRequest",
     "ListPqFinalityCheckpointsResponse",
@@ -686,6 +694,7 @@
     "OrderItemResponse",
     "OrderListResponse",
     "OrderResponse",
+    "OutboxDeadLetterListResponse",
     "PackTaskListResponse",
     "PackTaskResponse",
     "PairResponse",
@@ -746,6 +755,8 @@
     "RecordInspectionResultRequest",
     "RecordInvoicePaymentRequest",
     "RecordPaymentRequest",
+    "RedriveDeadLetterRequest",
+    "RedriveDeadLetterResponse",
     "RejectReturnRequest",
     "ReleaseQualityHoldRequest",
     "ReservationListResponse",
@@ -3002,6 +3013,51 @@
       "summary": "`POST /api/v1/invoices/:id/send`"
     },
     {
+      "path": "/api/v1/kernel/approvals",
+      "method": "GET",
+      "operationId": "kernel_list_approval_requests",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/approvals` — list persisted multi-agent approval requests."
+    },
+    {
+      "path": "/api/v1/kernel/approvals",
+      "method": "POST",
+      "operationId": "kernel_create_approval_request",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`POST /api/v1/kernel/approvals` — enqueue a durable approval request for a policy-gated command."
+    },
+    {
+      "path": "/api/v1/kernel/approvals/{id}",
+      "method": "GET",
+      "operationId": "kernel_get_approval_request",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/approvals/{id}` — inspect a single persisted approval request."
+    },
+    {
+      "path": "/api/v1/kernel/approvals/{id}/approve",
+      "method": "POST",
+      "operationId": "kernel_approve_approval_request",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`POST /api/v1/kernel/approvals/{id}/approve` — approve a pending request and mint `ApprovalEvidence` (Admin / `ManageFinance` only)."
+    },
+    {
+      "path": "/api/v1/kernel/approvals/{id}/deny",
+      "method": "POST",
+      "operationId": "kernel_deny_approval_request",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`POST /api/v1/kernel/approvals/{id}/deny` — deny a pending approval request (Admin / `ManageFinance` only)."
+    },
+    {
       "path": "/api/v1/kernel/audit",
       "method": "GET",
       "operationId": "kernel_verify_audit_chain",
@@ -3063,6 +3119,33 @@
         "kernel"
       ],
       "summary": "`GET /api/v1/kernel/budgets/{budget_id}/commitments` — list immutable debits recorded against a budget."
+    },
+    {
+      "path": "/api/v1/kernel/outbox/dead-letters",
+      "method": "GET",
+      "operationId": "kernel_list_outbox_dead_letters",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/outbox/dead-letters` — list dead-lettered outbox events."
+    },
+    {
+      "path": "/api/v1/kernel/outbox/dead-letters/{id}/redrive",
+      "method": "POST",
+      "operationId": "kernel_redrive_outbox_dead_letter",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`POST /api/v1/kernel/outbox/dead-letters/{id}/redrive` — return a dead-lettered event to ready (Admin / `ManageFinance` only)."
+    },
+    {
+      "path": "/api/v1/kernel/outbox/health",
+      "method": "GET",
+      "operationId": "kernel_outbox_health",
+      "tags": [
+        "kernel"
+      ],
+      "summary": "`GET /api/v1/kernel/outbox/health` — inspect live delivery counts for the durable outbox."
     },
     {
       "path": "/api/v1/kernel/pq-finality/checkpoints",
