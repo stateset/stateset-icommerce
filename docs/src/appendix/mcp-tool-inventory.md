@@ -13,11 +13,11 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1200 |
+| Total tools | 1232 |
 | MCP servers | 3 |
 | Policy domains | 91 |
-| Read tools | 570 |
-| Write tools | 478 |
+| Read tools | 571 |
+| Write tools | 509 |
 | Delete tools | 24 |
 | Admin tools | 128 |
 | Unknown permission | 0 |
@@ -26,7 +26,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1182 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1214 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -68,7 +68,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | explain | 2 |
 | fixed_assets | 9 |
 | fraud | 6 |
-| fulfillment | 20 |
+| fulfillment | 37 |
 | general_ledger | 29 |
 | gift_cards | 7 |
 | import | 12 |
@@ -102,7 +102,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | scaffold | 13 |
 | search-config | 7 |
 | segments | 5 |
-| serials | 10 |
+| serials | 25 |
 | shipments | 21 |
 | shipping_zones | 7 |
 | simulations | 6 |
@@ -132,8 +132,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | --- | --- |
 | admin | 128 |
 | delete | 24 |
-| read | 570 |
-| write | 478 |
+| read | 571 |
+| write | 509 |
 
 ## Tool Registry
 
@@ -282,14 +282,17 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `activate_bom` | `stateset-commerce` | `manufacturing` | `write` |
 | `activate_product` | `stateset-commerce` | `products` | `write` |
 | `activate_promotion` | `stateset-commerce` | `promotions` | `write` |
+| `activate_serial` | `stateset-commerce` | `serials` | `write` |
 | `activate_subscription_plan` | `stateset-commerce` | `subscriptions` | `write` |
 | `add_bill_item` | `stateset-commerce` | `accounts_payable` | `write` |
 | `add_bom_component` | `stateset-commerce` | `manufacturing` | `write` |
 | `add_cart_item` | `stateset-commerce` | `carts` | `write` |
+| `add_carton_item` | `stateset-commerce` | `fulfillment` | `write` |
 | `add_customer_address` | `stateset-commerce` | `customers` | `write` |
 | `add_invoice_item` | `stateset-commerce` | `invoices` | `write` |
 | `add_lot_certificate` | `stateset-commerce` | `lots` | `write` |
 | `add_order_item` | `stateset-commerce` | `orders` | `write` |
+| `add_pack_carton` | `stateset-commerce` | `fulfillment` | `write` |
 | `add_product_variant` | `stateset-commerce` | `products` | `write` |
 | `add_production_batch_work_orders` | `stateset-commerce` | `production_batches` | `write` |
 | `add_promotion_condition` | `stateset-commerce` | `promotions` | `write` |
@@ -394,8 +397,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `archive_subscription_plan` | `stateset-commerce` | `subscriptions` | `delete` |
 | `assess_order_fraud` | `stateset-commerce` | `fraud` | `write` |
 | `assess_wasm_connector_safety` | `stateset-commerce` | `connectors` | `read` |
+| `assign_pack_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `assign_pick_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `assign_put_away` | `stateset-commerce` | `receiving` | `write` |
+| `assign_ship_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `audit_anchor_pq_finality` | `stateset-commerce` | `audit` | `admin` |
 | `audit_export` | `stateset-commerce` | `audit` | `admin` |
 | `audit_export_state_proof` | `stateset-commerce` | `audit` | `read` |
@@ -428,6 +433,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `cancel_inbound_shipment` | `stateset-commerce` | `inbound_shipments` | `write` |
 | `cancel_ncr` | `stateset-commerce` | `quality` | `delete` |
 | `cancel_order` | `stateset-commerce` | `orders` | `delete` |
+| `cancel_pack_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `cancel_payment` | `stateset-commerce` | `payments` | `delete` |
 | `cancel_payment_intent` | `stateset-commerce` | `payments` | `delete` |
 | `cancel_pick_task` | `stateset-commerce` | `fulfillment` | `write` |
@@ -435,6 +441,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `cancel_put_away` | `stateset-commerce` | `receiving` | `write` |
 | `cancel_receipt` | `stateset-commerce` | `receiving` | `write` |
 | `cancel_return` | `stateset-commerce` | `returns` | `write` |
+| `cancel_ship_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `cancel_shipment` | `stateset-commerce` | `shipments` | `delete` |
 | `cancel_subscription` | `stateset-commerce` | `subscriptions` | `delete` |
 | `cancel_transfer_order` | `stateset-commerce` | `transfer_orders` | `write` |
@@ -446,6 +453,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `capture_stock_snapshot` | `stateset-commerce` | `stock-snapshots` | `write` |
 | `capture_topology_snapshot` | `stateset-commerce` | `topology-snapshots` | `write` |
 | `certify_wasm_connector` | `stateset-commerce` | `connectors` | `admin` |
+| `change_serial_status` | `stateset-commerce` | `serials` | `write` |
 | `charge_credit` | `stateset-commerce` | `credit` | `admin` |
 | `charge_gift_card` | `stateset-commerce` | `gift_cards` | `write` |
 | `check_activity_logs_supported` | `stateset-commerce` | `activity_logs` | `read` |
@@ -482,13 +490,16 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `complete_cycle_count` | `stateset-commerce` | `cycle_counts` | `write` |
 | `complete_fulfillment_wave` | `stateset-commerce` | `fulfillment` | `write` |
 | `complete_inspection` | `stateset-commerce` | `quality` | `write` |
+| `complete_pack_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `complete_payment` | `stateset-commerce` | `payments` | `write` |
+| `complete_pick_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `complete_print_job` | `stateset-commerce` | `print-stations` | `write` |
 | `complete_purchase_order` | `stateset-commerce` | `suppliers` | `write` |
 | `complete_put_away` | `stateset-commerce` | `receiving` | `write` |
 | `complete_receiving` | `stateset-commerce` | `receiving` | `write` |
 | `complete_refund` | `stateset-commerce` | `payments` | `write` |
 | `complete_return` | `stateset-commerce` | `returns` | `write` |
+| `complete_ship_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `complete_transfer_order_receiving` | `stateset-commerce` | `transfer_orders` | `write` |
 | `complete_warranty_claim` | `stateset-commerce` | `warranties` | `write` |
 | `complete_work_order` | `stateset-commerce` | `manufacturing` | `write` |
@@ -502,6 +513,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `confirm_backorder_allocation` | `stateset-commerce` | `backorders` | `write` |
 | `confirm_lot_reservation` | `stateset-commerce` | `lots` | `write` |
 | `confirm_reservation` | `stateset-commerce` | `inventory` | `write` |
+| `confirm_serial_reservation` | `stateset-commerce` | `serials` | `write` |
 | `consume_lot` | `stateset-commerce` | `lots` | `write` |
 | `consume_work_order_material` | `stateset-commerce` | `manufacturing` | `write` |
 | `convert_currency` | `stateset-commerce` | `currency` | `read` |
@@ -552,11 +564,14 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `create_loyalty_program` | `stateset-commerce` | `loyalty` | `admin` |
 | `create_ncr` | `stateset-commerce` | `quality` | `write` |
 | `create_order` | `stateset-commerce` | `orders` | `write` |
+| `create_pack_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `create_payment` | `stateset-commerce` | `payments` | `write` |
 | `create_payment_intent` | `stateset-commerce` | `payments` | `write` |
 | `create_payment_link` | `stateset-commerce` | `checkout` | `write` |
 | `create_payment_obligation` | `stateset-commerce` | `payment-obligations` | `admin` |
 | `create_payment_settlement_batch` | `stateset-commerce` | `payments` | `write` |
+| `create_pick_task` | `stateset-commerce` | `fulfillment` | `write` |
+| `create_picks_for_order` | `stateset-commerce` | `fulfillment` | `write` |
 | `create_prepayment` | `stateset-commerce` | `prepayments` | `admin` |
 | `create_price_level` | `stateset-commerce` | `price_levels` | `write` |
 | `create_price_schedule` | `stateset-commerce` | `price_schedules` | `write` |
@@ -576,6 +591,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `create_search_config` | `stateset-commerce` | `search-config` | `write` |
 | `create_segment` | `stateset-commerce` | `segments` | `write` |
 | `create_serial` | `stateset-commerce` | `serials` | `write` |
+| `create_ship_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `create_shipment` | `stateset-commerce` | `shipments` | `write` |
 | `create_shipping_label` | `stateset-commerce` | `shipments` | `write` |
 | `create_shipping_method` | `stateset-commerce` | `shipping_zones` | `write` |
@@ -1044,18 +1060,22 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `map_purgatory_line` | `stateset-commerce` | `purgatory` | `write` |
 | `mark_billing_cycle_paid` | `stateset-commerce` | `subscriptions` | `write` |
 | `mark_cart_ready_for_payment` | `stateset-commerce` | `carts` | `write` |
+| `mark_carton_label_printed` | `stateset-commerce` | `fulfillment` | `write` |
 | `mark_failed_payment` | `stateset-commerce` | `payments` | `write` |
 | `mark_inbound_shipment_arrived` | `stateset-commerce` | `inbound_shipments` | `write` |
 | `mark_inbound_shipment_in_transit` | `stateset-commerce` | `inbound_shipments` | `write` |
 | `mark_invoice_viewed` | `stateset-commerce` | `invoices` | `write` |
 | `mark_payment_processing` | `stateset-commerce` | `payments` | `write` |
 | `mark_return_received` | `stateset-commerce` | `returns` | `write` |
+| `mark_serial_returned` | `stateset-commerce` | `serials` | `write` |
+| `mark_serial_shipped` | `stateset-commerce` | `serials` | `write` |
 | `mark_serial_sold` | `stateset-commerce` | `serials` | `write` |
 | `match_agent_to_products` | `stateset-commerce` | `catalog` | `read` |
 | `match_product_to_agents` | `stateset-commerce` | `catalog` | `read` |
 | `merge_lots` | `stateset-commerce` | `lots` | `write` |
 | `move_between_bins` | `stateset-commerce` | `warehouse` | `write` |
 | `move_location_inventory` | `stateset-commerce` | `warehouse` | `write` |
+| `move_serial` | `stateset-commerce` | `serials` | `write` |
 | `open_gl_period` | `stateset-commerce` | `general_ledger` | `admin` |
 | `outbox_delivery_health` | `stateset-commerce` | `audit` | `read` |
 | `outbox_list_dead_letters` | `stateset-commerce` | `audit` | `read` |
@@ -1069,12 +1089,14 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `post_depreciation` | `stateset-commerce` | `fixed_assets` | `admin` |
 | `post_journal_entry` | `stateset-commerce` | `general_ledger` | `admin` |
 | `post_purgatory_order` | `stateset-commerce` | `purgatory` | `write` |
+| `print_ship_task_label` | `stateset-commerce` | `fulfillment` | `write` |
 | `process_bill_payment_run` | `stateset-commerce` | `accounts_payable` | `admin` |
 | `process_vendor_return` | `stateset-commerce` | `vendor-returns` | `write` |
 | `publish_product_catalog` | `stateset-commerce` | `catalog` | `write` |
 | `publish_wasm_connector` | `stateset-commerce` | `connectors` | `admin` |
 | `quarantine_lot` | `stateset-commerce` | `lots` | `write` |
 | `quarantine_serial` | `stateset-commerce` | `serials` | `write` |
+| `quarantine_serials_for_lot` | `stateset-commerce` | `serials` | `write` |
 | `query_agent_catalog` | `stateset-commerce` | `catalog` | `read` |
 | `quote_promotions` | `stateset-commerce` | `promotions` | `read` |
 | `quote_shipping_rates` | `stateset-commerce` | `shipments` | `read` |
@@ -1116,6 +1138,9 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `release_lot_reservation` | `stateset-commerce` | `lots` | `write` |
 | `release_quality_hold` | `stateset-commerce` | `quality` | `write` |
 | `release_reservation` | `stateset-commerce` | `inventory` | `write` |
+| `release_serial_quarantine` | `stateset-commerce` | `serials` | `write` |
+| `release_serial_reservation` | `stateset-commerce` | `serials` | `write` |
+| `release_serials_quarantine_for_lot` | `stateset-commerce` | `serials` | `write` |
 | `remove_bill_item` | `stateset-commerce` | `accounts_payable` | `write` |
 | `remove_bom_component` | `stateset-commerce` | `manufacturing` | `delete` |
 | `remove_cart_discount` | `stateset-commerce` | `carts` | `delete` |
@@ -1128,10 +1153,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `remove_shipment_item` | `stateset-commerce` | `shipments` | `write` |
 | `remove_work_order_task` | `stateset-commerce` | `manufacturing` | `delete` |
 | `reopen_gl_period` | `stateset-commerce` | `general_ledger` | `admin` |
+| `report_pick_short` | `stateset-commerce` | `fulfillment` | `write` |
 | `reserve_cart_inventory` | `stateset-commerce` | `carts` | `write` |
 | `reserve_credit` | `stateset-commerce` | `credit` | `admin` |
 | `reserve_inventory` | `stateset-commerce` | `inventory` | `write` |
 | `reserve_lot` | `stateset-commerce` | `lots` | `write` |
+| `reserve_serial` | `stateset-commerce` | `serials` | `write` |
 | `resolve_bill_dispute` | `stateset-commerce` | `accounts_payable` | `admin` |
 | `resolve_integration_mapping` | `stateset-commerce` | `integration-mappings` | `read` |
 | `resolve_payment_link` | `stateset-commerce` | `checkout` | `read` |
@@ -1148,6 +1175,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `review_flagged_order` | `stateset-commerce` | `fraud` | `write` |
 | `revoke_payment_link` | `stateset-commerce` | `checkout` | `write` |
 | `revoke_print_station` | `stateset-commerce` | `print-stations` | `write` |
+| `scrap_serial` | `stateset-commerce` | `serials` | `write` |
 | `search_products` | `stateset-commerce` | `products` | `read` |
 | `send_dunning_letter` | `stateset-commerce` | `accounts_receivable` | `write` |
 | `send_invoice` | `stateset-commerce` | `invoices` | `write` |
@@ -1184,6 +1212,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `split_lot` | `stateset-commerce` | `lots` | `write` |
 | `start_cycle_count` | `stateset-commerce` | `cycle_counts` | `write` |
 | `start_inspection` | `stateset-commerce` | `quality` | `write` |
+| `start_pack_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `start_pick_task` | `stateset-commerce` | `fulfillment` | `write` |
 | `start_put_away` | `stateset-commerce` | `receiving` | `write` |
 | `start_receiving` | `stateset-commerce` | `receiving` | `write` |
@@ -1212,6 +1241,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `trace_lot` | `stateset-commerce` | `lots` | `read` |
 | `track_shipping_label` | `stateset-commerce` | `shipments` | `read` |
 | `transfer_lot` | `stateset-commerce` | `lots` | `write` |
+| `transfer_serial_ownership` | `stateset-commerce` | `serials` | `write` |
 | `transfer_warranty` | `stateset-commerce` | `warranties` | `write` |
 | `treasury_balance` | `stateset-commerce` | `treasury` | `read` |
 | `treasury_buy` | `stateset-commerce` | `treasury` | `write` |
@@ -1260,6 +1290,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `update_return` | `stateset-commerce` | `returns` | `write` |
 | `update_search_config` | `stateset-commerce` | `search-config` | `write` |
 | `update_segment` | `stateset-commerce` | `segments` | `write` |
+| `update_serial` | `stateset-commerce` | `serials` | `write` |
 | `update_shipment` | `stateset-commerce` | `shipments` | `write` |
 | `update_shipping_zone` | `stateset-commerce` | `shipping_zones` | `write` |
 | `update_subscription` | `stateset-commerce` | `subscriptions` | `write` |
@@ -1274,6 +1305,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `update_warranty_claim` | `stateset-commerce` | `warranties` | `write` |
 | `update_work_order_task` | `stateset-commerce` | `manufacturing` | `write` |
 | `validate_coupon` | `stateset-commerce` | `promotions` | `read` |
+| `validate_serial` | `stateset-commerce` | `serials` | `read` |
 | `validate_tax_jurisdiction_compliance` | `stateset-commerce` | `tax` | `read` |
 | `vector_clear` | `stateset-commerce` | `vector` | `admin` |
 | `vector_clear_all` | `stateset-commerce` | `vector` | `admin` |

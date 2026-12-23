@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:5022bf579c1022db011f92807f9f05a5eb59f88851d43dca586fdbfbdf9c6ecb",
+  "digest": "sha256:f1b4b651d962c673bc4391abb4348da19f533969c22d640f19c0aba4f9731e26",
   "counts": {
-    "total": 1182,
-    "readOnly": 561,
-    "mutations": 621,
-    "governed": 619,
+    "total": 1214,
+    "readOnly": 562,
+    "mutations": 652,
+    "governed": 650,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -1122,6 +1122,13 @@
       "commandType": "promotions.activate"
     },
     {
+      "name": "activate_serial",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.activate"
+    },
+    {
       "name": "activate_subscription_plan",
       "permission": "write",
       "mutation": true,
@@ -1148,6 +1155,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "carts.item.add"
+    },
+    {
+      "name": "add_carton_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.carton.item.add"
     },
     {
       "name": "add_customer_address",
@@ -1178,6 +1192,13 @@
       "commandType": "host.add_order_item",
       "execution": "host_effect",
       "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "add_pack_carton",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.carton.add"
     },
     {
       "name": "add_product_variant",
@@ -1976,6 +1997,13 @@
       "commandType": null
     },
     {
+      "name": "assign_pack_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pack.assign"
+    },
+    {
       "name": "assign_pick_task",
       "permission": "write",
       "mutation": true,
@@ -1988,6 +2016,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "receiving.put_away.assign"
+    },
+    {
+      "name": "assign_ship_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.ship.assign"
     },
     {
       "name": "audit_anchor_pq_finality",
@@ -2222,6 +2257,13 @@
       "commandType": "orders.transition"
     },
     {
+      "name": "cancel_pack_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pack.cancel"
+    },
+    {
       "name": "cancel_payment",
       "permission": "delete",
       "mutation": true,
@@ -2271,6 +2313,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "returns.transition"
+    },
+    {
+      "name": "cancel_ship_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.ship.cancel"
     },
     {
       "name": "cancel_shipment",
@@ -2352,6 +2401,13 @@
       "commandType": "host.certify_wasm_connector",
       "execution": "host_effect",
       "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "change_serial_status",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.status.change"
     },
     {
       "name": "charge_credit",
@@ -2610,11 +2666,25 @@
       "commandType": "quality.inspection.complete"
     },
     {
+      "name": "complete_pack_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pack.complete"
+    },
+    {
       "name": "complete_payment",
       "permission": "write",
       "mutation": true,
       "disposition": "governed",
       "commandType": "payments.complete"
+    },
+    {
+      "name": "complete_pick_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pick.complete"
     },
     {
       "name": "complete_print_job",
@@ -2657,6 +2727,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "returns.transition"
+    },
+    {
+      "name": "complete_ship_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.ship.complete"
     },
     {
       "name": "complete_transfer_order_receiving",
@@ -2756,6 +2833,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "inventory.reservation.confirm"
+    },
+    {
+      "name": "confirm_serial_reservation",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.reservation.confirm"
     },
     {
       "name": "consume_lot",
@@ -3110,6 +3194,13 @@
       "commandType": "orders.create"
     },
     {
+      "name": "create_pack_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pack.create"
+    },
+    {
       "name": "create_payment",
       "permission": "write",
       "mutation": true,
@@ -3149,6 +3240,20 @@
       "commandType": "host.create_payment_settlement_batch",
       "execution": "host_effect",
       "adapterDelivery": "bundled-provider"
+    },
+    {
+      "name": "create_pick_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pick.create"
+    },
+    {
+      "name": "create_picks_for_order",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pick.create_for_order"
     },
     {
       "name": "create_prepayment",
@@ -3282,6 +3387,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "serials.create"
+    },
+    {
+      "name": "create_ship_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.ship.create"
     },
     {
       "name": "create_shipment",
@@ -6612,6 +6724,13 @@
       "commandType": "carts.ready_for_payment"
     },
     {
+      "name": "mark_carton_label_printed",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.carton.mark_label_printed"
+    },
+    {
       "name": "mark_failed_payment",
       "permission": "write",
       "mutation": true,
@@ -6656,6 +6775,20 @@
       "commandType": "returns.transition"
     },
     {
+      "name": "mark_serial_returned",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.return"
+    },
+    {
+      "name": "mark_serial_shipped",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.ship"
+    },
+    {
       "name": "mark_serial_sold",
       "permission": "write",
       "mutation": true,
@@ -6696,6 +6829,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "warehouse.inventory.move"
+    },
+    {
+      "name": "move_serial",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.move"
     },
     {
       "name": "open_gl_period",
@@ -6791,6 +6931,13 @@
       "commandType": "purgatory.post"
     },
     {
+      "name": "print_ship_task_label",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.ship.print_label"
+    },
+    {
       "name": "process_bill_payment_run",
       "permission": "admin",
       "mutation": true,
@@ -6835,6 +6982,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "serials.quarantine"
+    },
+    {
+      "name": "quarantine_serials_for_lot",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.lot.quarantine"
     },
     {
       "name": "query_agent_catalog",
@@ -7130,6 +7284,27 @@
       "commandType": "inventory.reservation.release"
     },
     {
+      "name": "release_serial_quarantine",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.release_quarantine"
+    },
+    {
+      "name": "release_serial_reservation",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.reservation.release"
+    },
+    {
+      "name": "release_serials_quarantine_for_lot",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.lot.release_quarantine"
+    },
+    {
       "name": "remove_bill_item",
       "permission": "write",
       "mutation": true,
@@ -7216,6 +7391,13 @@
       "commandType": "ledger.period.reopen"
     },
     {
+      "name": "report_pick_short",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pick.report_short"
+    },
+    {
       "name": "reserve_cart_inventory",
       "permission": "write",
       "mutation": true,
@@ -7242,6 +7424,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "lots.reserve"
+    },
+    {
+      "name": "reserve_serial",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.reserve"
     },
     {
       "name": "resolve_bill_dispute",
@@ -7358,6 +7547,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "print.station.revoke"
+    },
+    {
+      "name": "scrap_serial",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.scrap"
     },
     {
       "name": "search_products",
@@ -7618,6 +7814,13 @@
       "commandType": "quality.inspection.start"
     },
     {
+      "name": "start_pack_task",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "fulfillment.pack.start"
+    },
+    {
       "name": "start_pick_task",
       "permission": "write",
       "mutation": true,
@@ -7824,6 +8027,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "lots.transfer"
+    },
+    {
+      "name": "transfer_serial_ownership",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.ownership.transfer"
     },
     {
       "name": "transfer_warranty",
@@ -8183,6 +8393,13 @@
       "commandType": "segments.update"
     },
     {
+      "name": "update_serial",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "serials.update"
+    },
+    {
       "name": "update_shipment",
       "permission": "write",
       "mutation": true,
@@ -8277,6 +8494,13 @@
     },
     {
       "name": "validate_coupon",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "validate_serial",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",

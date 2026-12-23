@@ -151,6 +151,712 @@ impl SqliteSerialRepository {
         Self::load_in_tx(tx, id)
     }
 
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: UpdateSerialNumber,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, id)?;
+
+        let mut updates = vec!["updated_at = ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.clone())];
+
+        // A status change through `update` is a state-machine transition
+        // like any other; a same-status "change" is a no-op.
+        let status_change = match input.status {
+            Some(to) if to != serial.status => {
+                serial.ensure_can_transition_to(to)?;
+                updates.push("status = ?".to_string());
+                params.push(Box::new(to.to_string()));
+                Some(to)
+            }
+            _ => None,
+        };
+        if let Some(loc) = input.location_id {
+            updates.push("current_location_id = ?".to_string());
+            params.push(Box::new(loc));
+        }
+        if let Some(lot_id) = &input.lot_id {
+            updates.push("lot_id = ?".to_string());
+            params.push(Box::new(lot_id.to_string()));
+        }
+        if let Some(warranty_id) = &input.warranty_id {
+            updates.push("warranty_id = ?".to_string());
+            params.push(Box::new(warranty_id.to_string()));
+        }
+        if let Some(notes) = &input.notes {
+            updates.push("notes = ?".to_string());
+            params.push(Box::new(notes.clone()));
+        }
+        if let Some(attrs) = &input.attributes {
+            updates.push("attributes = ?".to_string());
+            params.push(Box::new(serde_json::to_string(attrs).unwrap_or_default()));
+        }
+
+        params.push(Box::new(id.to_string()));
+        params.push(Box::new(serial.status.to_string()));
+
+        let sql =
+            format!("UPDATE serial_numbers SET {} WHERE id = ? AND status = ?", updates.join(", "));
+        let rows = tx
+            .execute(
+                &sql,
+                rusqlite::params_from_iter(params.iter().map(std::convert::AsRef::as_ref)),
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "Serial {} ({}) changed concurrently during update",
+                serial.serial, serial.id
+            )));
+        }
+
+        if let Some(to) = status_change {
+            if serial.status == SerialStatus::Reserved {
+                Self::close_open_reservations(tx, serial.id, &now)?;
+            }
+            Self::record_history(
+                tx,
+                &serial,
+                SerialEventType::StatusChanged,
+                serial.status,
+                to,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .map_err(map_db_error)?;
+        }
+
+        let id_str = id.to_string();
+        let final_status = status_change.unwrap_or(serial.status);
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.updated",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "previous_status": serial.status.to_string(),
+                    "status": final_status.to_string(),
+                    "location_id": input.location_id.or(serial.current_location_id),
+                    "lot_id": input.lot_id.or(serial.lot_id).map(|v| v.to_string()),
+                    "warranty_id": input.warranty_id.or(serial.warranty_id).map(|v| v.to_string()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+
+    pub(super) fn change_status_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: ChangeSerialStatus,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, input.serial_id)?;
+        let owner_id = input.owner_id.map(|id| id.to_string());
+
+        Self::write_transition(
+            tx,
+            &serial,
+            input.new_status,
+            &now,
+            ", current_location_id = COALESCE(?, current_location_id),
+               current_owner_id = COALESCE(?, current_owner_id),
+               current_owner_type = COALESCE(?, current_owner_type)",
+            &[&input.location_id, &owner_id, &input.owner_type],
+        )?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::StatusChanged,
+            serial.status,
+            input.new_status,
+            input.reference_type.as_deref(),
+            input.reference_id,
+            serial.current_location_id,
+            input.location_id,
+            serial.current_owner_id,
+            input.owner_id,
+            input.performed_by.as_deref(),
+            input.notes.as_deref(),
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, input.serial_id)
+    }
+
+    pub(super) fn reserve_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: ReserveSerialNumber,
+    ) -> stateset_core::Result<SerialReservation> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+
+        let mut serial = Self::load_in_tx(tx, input.serial_id)?;
+
+        // Lazy expiry: a serial still `Reserved` by an expired, unconfirmed
+        // reservation is returned to stock in-line so the sweeper is not on the
+        // critical path of the next order.
+        if serial.status == SerialStatus::Reserved {
+            let stale = tx
+                .query_row(
+                    "SELECT * FROM serial_reservations
+                     WHERE serial_id = ? AND released_at IS NULL AND confirmed_at IS NULL
+                       AND expires_at IS NOT NULL AND expires_at <= ?
+                     ORDER BY reserved_at DESC LIMIT 1",
+                    params![input.serial_id.to_string(), now_str],
+                    Self::map_reservation_row,
+                )
+                .optional()
+                .map_err(map_db_error)?;
+            if let Some(stale) = stale {
+                Self::write_transition(tx, &serial, SerialStatus::Available, &now_str, "", &[])?;
+                Self::record_history(
+                    tx,
+                    &serial,
+                    SerialEventType::Released,
+                    SerialStatus::Reserved,
+                    SerialStatus::Available,
+                    Some(&stale.reference_type),
+                    Some(stale.reference_id),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some("reservation expired"),
+                )
+                .map_err(map_db_error)?;
+                serial.status = SerialStatus::Available;
+            } else {
+                return Err(CommerceError::Conflict(format!(
+                    "Serial {} ({}) already has an open reservation",
+                    serial.serial, serial.id
+                )));
+            }
+        }
+        serial.ensure_can_transition_to(SerialStatus::Reserved)?;
+        super::stock_guard::ensure_sellable(
+            tx,
+            &serial.sku,
+            serial.lot_id,
+            Some(&serial.serial),
+            serial.current_location_id,
+        )?;
+
+        // Legacy rows (pre-lifecycle reservations that were never consumed)
+        // must not hold the backstop key against this new reservation.
+        Self::close_open_reservations(tx, serial.id, &now_str)?;
+
+        let id = Uuid::new_v4();
+        let expires_at = input.expires_in_seconds.map(|secs| now + chrono::Duration::seconds(secs));
+
+        tx.execute(
+            "INSERT INTO serial_reservations (
+                id, serial_id, reference_type, reference_id, reserved_by,
+                reserved_at, expires_at, active_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                id.to_string(),
+                input.serial_id.to_string(),
+                input.reference_type,
+                input.reference_id.to_string(),
+                input.reserved_by,
+                now_str,
+                expires_at.map(|dt| dt.to_rfc3339()),
+                input.serial_id.to_string(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        Self::write_transition(tx, &serial, SerialStatus::Reserved, &now_str, "", &[])?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Reserved,
+            SerialStatus::Available,
+            SerialStatus::Reserved,
+            Some(&input.reference_type),
+            Some(input.reference_id),
+            None,
+            None,
+            None,
+            None,
+            input.reserved_by.as_deref(),
+            None,
+        )
+        .map_err(map_db_error)?;
+        let res_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.created",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": serial.id.to_string(),
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "reference_type": input.reference_type,
+                    "reference_id": input.reference_id.to_string(),
+                    "expires_at": expires_at.map(|dt| dt.to_rfc3339()),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(SerialReservation {
+            id,
+            serial_id: input.serial_id,
+            reference_type: input.reference_type,
+            reference_id: input.reference_id,
+            reserved_by: input.reserved_by,
+            reserved_at: now,
+            expires_at,
+            confirmed_at: None,
+            released_at: None,
+        })
+    }
+
+    pub(super) fn release_reservation_tx(
+        tx: &rusqlite::Transaction<'_>,
+        reservation_id: Uuid,
+    ) -> stateset_core::Result<()> {
+        let now = Utc::now().to_rfc3339();
+
+        let reservation = Self::load_reservation_in_tx(tx, reservation_id)?;
+        if reservation.released_at.is_some() {
+            return Err(CommerceError::Conflict(format!(
+                "Reservation {reservation_id} is already closed (released, consumed or expired)"
+            )));
+        }
+
+        let serial = Self::load_in_tx(tx, reservation.serial_id)?;
+        if serial.status != SerialStatus::Reserved {
+            return Err(CommerceError::Conflict(format!(
+                "Reservation {reservation_id} cannot be released: serial {} ({}) is {}",
+                serial.serial, serial.id, serial.status
+            )));
+        }
+
+        let rows = tx
+            .execute(
+                "UPDATE serial_reservations SET released_at = ?, active_key = NULL
+                 WHERE id = ? AND released_at IS NULL",
+                params![now, reservation_id.to_string()],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "Reservation {reservation_id} was closed concurrently"
+            )));
+        }
+
+        Self::write_transition(tx, &serial, SerialStatus::Available, &now, "", &[])?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Released,
+            SerialStatus::Reserved,
+            SerialStatus::Available,
+            Some(&reservation.reference_type),
+            Some(reservation.reference_id),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.released",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": reservation.serial_id.to_string(),
+                    "reference_type": reservation.reference_type,
+                    "reference_id": reservation.reference_id.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(())
+    }
+
+    pub(super) fn confirm_reservation_tx(
+        tx: &rusqlite::Transaction<'_>,
+        reservation_id: Uuid,
+    ) -> stateset_core::Result<()> {
+        let now = Utc::now();
+
+        let reservation = Self::load_reservation_in_tx(tx, reservation_id)?;
+        if reservation.released_at.is_some() {
+            return Err(CommerceError::Conflict(format!(
+                "Reservation {reservation_id} is already closed (released, consumed or expired)"
+            )));
+        }
+        if reservation.confirmed_at.is_some() {
+            return Ok(());
+        }
+        if reservation.expires_at.is_some_and(|expires| now > expires) {
+            return Err(CommerceError::Conflict(format!(
+                "Reservation {reservation_id} expired at {:?} and cannot be confirmed",
+                reservation.expires_at
+            )));
+        }
+
+        let serial = Self::load_in_tx(tx, reservation.serial_id)?;
+        if serial.status != SerialStatus::Reserved {
+            return Err(CommerceError::Conflict(format!(
+                "Reservation {reservation_id} cannot be confirmed: serial {} ({}) is {}",
+                serial.serial, serial.id, serial.status
+            )));
+        }
+
+        let rows = tx
+            .execute(
+                "UPDATE serial_reservations SET confirmed_at = ?
+                 WHERE id = ? AND released_at IS NULL AND confirmed_at IS NULL",
+                params![now.to_rfc3339(), reservation_id.to_string()],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "Reservation {reservation_id} changed concurrently"
+            )));
+        }
+        let res_id_str = reservation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial_reservation.confirmed",
+                aggregate_type: "serial_reservation",
+                aggregate_id: &res_id_str,
+                payload: serde_json::json!({
+                    "reservation_id": res_id_str,
+                    "serial_id": reservation.serial_id.to_string(),
+                    "reference_type": reservation.reference_type,
+                    "reference_id": reservation.reference_id.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(())
+    }
+
+    pub(super) fn move_serial_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: MoveSerial,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, input.serial_id)?;
+        let from_location = serial.current_location_id;
+
+        tx.execute(
+            "UPDATE serial_numbers SET current_location_id = ?, updated_at = ? WHERE id = ?",
+            params![input.to_location_id, now, input.serial_id.to_string()],
+        )
+        .map_err(map_db_error)?;
+
+        let history_id = Uuid::new_v4();
+        let id_str = input.serial_id.to_string();
+        tx.execute(
+            "INSERT INTO serial_history (
+                id, serial_id, event_type, from_status, to_status,
+                from_location_id, to_location_id, performed_by, notes, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                history_id.to_string(),
+                &id_str,
+                SerialEventType::LocationChanged.to_string(),
+                serial.status.to_string(),
+                serial.status.to_string(),
+                from_location,
+                input.to_location_id,
+                input.performed_by,
+                input.notes,
+                now,
+            ],
+        )
+        .map_err(map_db_error)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.moved",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "from_location_id": from_location,
+                    "to_location_id": input.to_location_id,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, input.serial_id)
+    }
+
+    pub(super) fn transfer_ownership_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: TransferSerialOwnership,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, input.serial_id)?;
+        let new_owner = input.new_owner_id.to_string();
+
+        Self::write_transition(
+            tx,
+            &serial,
+            SerialStatus::Transferred,
+            &now,
+            ", current_owner_id = ?, current_owner_type = ?",
+            &[&new_owner, &input.new_owner_type],
+        )?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Transferred,
+            serial.status,
+            SerialStatus::Transferred,
+            input.reference_type.as_deref(),
+            input.reference_id,
+            None,
+            None,
+            serial.current_owner_id,
+            Some(input.new_owner_id),
+            None,
+            input.notes.as_deref(),
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, input.serial_id)
+    }
+
+    pub(super) fn mark_shipped_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        shipment_id: Uuid,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, id)?;
+
+        Self::write_transition(tx, &serial, SerialStatus::Shipped, &now, "", &[])?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Shipped,
+            serial.status,
+            SerialStatus::Shipped,
+            Some("shipment"),
+            Some(shipment_id),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+
+    pub(super) fn mark_returned_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        return_id: Uuid,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, id)?;
+
+        Self::write_transition(
+            tx,
+            &serial,
+            SerialStatus::Returned,
+            &now,
+            ", current_owner_id = NULL, current_owner_type = NULL",
+            &[],
+        )?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Returned,
+            serial.status,
+            SerialStatus::Returned,
+            Some("return"),
+            Some(return_id),
+            None,
+            None,
+            serial.current_owner_id,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+
+    pub(super) fn activate_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, id)?;
+        if serial.status.is_terminal() {
+            return Err(CommerceError::Conflict(format!(
+                "Serial {} ({}) cannot be activated: status is {}",
+                serial.serial, serial.id, serial.status
+            )));
+        }
+        if serial.activated_at.is_some() {
+            return Ok(serial);
+        }
+
+        let rows = tx
+            .execute(
+                "UPDATE serial_numbers SET activated_at = ?, updated_at = ?
+                 WHERE id = ? AND activated_at IS NULL AND status = ?",
+                params![now, now, id.to_string(), serial.status.to_string()],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "Serial {} ({}) changed concurrently while activating",
+                serial.serial, serial.id
+            )));
+        }
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Activated,
+            serial.status,
+            serial.status,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "serial.activated",
+                aggregate_type: "serial",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "serial_id": id_str,
+                    "serial": serial.serial,
+                    "sku": serial.sku,
+                    "status": serial.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+
+    pub(super) fn release_quarantine_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, id)?;
+        if serial.status != SerialStatus::Quarantined {
+            return Err(CommerceError::Conflict(format!(
+                "Serial {} ({}) is not quarantined (status: {}); cannot release to available",
+                serial.serial, serial.id, serial.status
+            )));
+        }
+
+        Self::write_transition(tx, &serial, SerialStatus::Available, &now, "", &[])?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::QuarantineReleased,
+            SerialStatus::Quarantined,
+            SerialStatus::Available,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+
+    pub(super) fn scrap_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        reason: &str,
+    ) -> stateset_core::Result<SerialNumber> {
+        let now = Utc::now().to_rfc3339();
+        let serial = Self::load_in_tx(tx, id)?;
+
+        Self::write_transition(tx, &serial, SerialStatus::Scrapped, &now, "", &[])?;
+
+        Self::record_history(
+            tx,
+            &serial,
+            SerialEventType::Scrapped,
+            serial.status,
+            SerialStatus::Scrapped,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(reason),
+        )
+        .map_err(map_db_error)?;
+
+        Self::load_in_tx(tx, id)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -815,117 +1521,11 @@ impl SerialRepository for SqliteSerialRepository {
     }
 
     fn update(&self, id: Uuid, input: UpdateSerialNumber) -> stateset_core::Result<SerialNumber> {
-        let now = Utc::now().to_rfc3339();
-
-        {
-            let mut conn =
-                self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-            let serial = Self::load_in_tx(&tx, id)?;
-
-            let mut updates = vec!["updated_at = ?".to_string()];
-            let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(now.clone())];
-
-            // A status change through `update` is a state-machine transition
-            // like any other; a same-status "change" is a no-op.
-            let status_change = match input.status {
-                Some(to) if to != serial.status => {
-                    serial.ensure_can_transition_to(to)?;
-                    updates.push("status = ?".to_string());
-                    params.push(Box::new(to.to_string()));
-                    Some(to)
-                }
-                _ => None,
-            };
-            if let Some(loc) = input.location_id {
-                updates.push("current_location_id = ?".to_string());
-                params.push(Box::new(loc));
-            }
-            if let Some(lot_id) = &input.lot_id {
-                updates.push("lot_id = ?".to_string());
-                params.push(Box::new(lot_id.to_string()));
-            }
-            if let Some(warranty_id) = &input.warranty_id {
-                updates.push("warranty_id = ?".to_string());
-                params.push(Box::new(warranty_id.to_string()));
-            }
-            if let Some(notes) = &input.notes {
-                updates.push("notes = ?".to_string());
-                params.push(Box::new(notes.clone()));
-            }
-            if let Some(attrs) = &input.attributes {
-                updates.push("attributes = ?".to_string());
-                params.push(Box::new(serde_json::to_string(attrs).unwrap_or_default()));
-            }
-
-            params.push(Box::new(id.to_string()));
-            params.push(Box::new(serial.status.to_string()));
-
-            let sql = format!(
-                "UPDATE serial_numbers SET {} WHERE id = ? AND status = ?",
-                updates.join(", ")
-            );
-            let rows = tx
-                .execute(
-                    &sql,
-                    rusqlite::params_from_iter(params.iter().map(std::convert::AsRef::as_ref)),
-                )
-                .map_err(map_db_error)?;
-            if rows != 1 {
-                return Err(CommerceError::Conflict(format!(
-                    "Serial {} ({}) changed concurrently during update",
-                    serial.serial, serial.id
-                )));
-            }
-
-            if let Some(to) = status_change {
-                if serial.status == SerialStatus::Reserved {
-                    Self::close_open_reservations(&tx, serial.id, &now)?;
-                }
-                Self::record_history(
-                    &tx,
-                    &serial,
-                    SerialEventType::StatusChanged,
-                    serial.status,
-                    to,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .map_err(map_db_error)?;
-            }
-
-            let id_str = id.to_string();
-            let final_status = status_change.unwrap_or(serial.status);
-            super::kernel_outbox::record_outbox_fact(
-                &tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "serial.updated",
-                    aggregate_type: "serial",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "serial_id": id_str,
-                        "serial": serial.serial,
-                        "sku": serial.sku,
-                        "previous_status": serial.status.to_string(),
-                        "status": final_status.to_string(),
-                        "location_id": input.location_id.or(serial.current_location_id),
-                        "lot_id": input.lot_id.or(serial.lot_id).map(|v| v.to_string()),
-                        "warranty_id": input.warranty_id.or(serial.warranty_id).map(|v| v.to_string()),
-                    }),
-                },
-            )
-            .map_err(map_db_error)?;
-
-            tx.commit().map_err(map_db_error)?;
-        }
-
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let result = Self::update_tx(&tx, id, input)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(result)
     }
 
     fn list(&self, filter: SerialFilter) -> stateset_core::Result<Vec<SerialNumber>> {
@@ -1038,255 +1638,25 @@ impl SerialRepository for SqliteSerialRepository {
     }
 
     fn change_status(&self, input: ChangeSerialStatus) -> stateset_core::Result<SerialNumber> {
-        {
-            let mut conn =
-                self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-            let now = Utc::now().to_rfc3339();
-
-            let serial = Self::load_in_tx(&tx, input.serial_id)?;
-            let owner_id = input.owner_id.map(|id| id.to_string());
-
-            Self::write_transition(
-                &tx,
-                &serial,
-                input.new_status,
-                &now,
-                ", current_location_id = COALESCE(?, current_location_id),
-                   current_owner_id = COALESCE(?, current_owner_id),
-                   current_owner_type = COALESCE(?, current_owner_type)",
-                &[&input.location_id, &owner_id, &input.owner_type],
-            )?;
-
-            Self::record_history(
-                &tx,
-                &serial,
-                SerialEventType::StatusChanged,
-                serial.status,
-                input.new_status,
-                input.reference_type.as_deref(),
-                input.reference_id,
-                serial.current_location_id,
-                input.location_id,
-                serial.current_owner_id,
-                input.owner_id,
-                input.performed_by.as_deref(),
-                input.notes.as_deref(),
-            )
-            .map_err(map_db_error)?;
-
-            tx.commit().map_err(map_db_error)?;
-        }
-        self.get(input.serial_id)?.ok_or(CommerceError::NotFound)
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let result = Self::change_status_tx(&tx, input)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(result)
     }
 
     fn reserve(&self, input: ReserveSerialNumber) -> stateset_core::Result<SerialReservation> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-
-        let mut serial = Self::load_in_tx(&tx, input.serial_id)?;
-
-        // Lazy expiry: a serial still `Reserved` by an expired, unconfirmed
-        // reservation is returned to stock in-line so the sweeper is not on the
-        // critical path of the next order.
-        if serial.status == SerialStatus::Reserved {
-            let stale = tx
-                .query_row(
-                    "SELECT * FROM serial_reservations
-                     WHERE serial_id = ? AND released_at IS NULL AND confirmed_at IS NULL
-                       AND expires_at IS NOT NULL AND expires_at <= ?
-                     ORDER BY reserved_at DESC LIMIT 1",
-                    params![input.serial_id.to_string(), now_str],
-                    Self::map_reservation_row,
-                )
-                .optional()
-                .map_err(map_db_error)?;
-            if let Some(stale) = stale {
-                Self::write_transition(&tx, &serial, SerialStatus::Available, &now_str, "", &[])?;
-                Self::record_history(
-                    &tx,
-                    &serial,
-                    SerialEventType::Released,
-                    SerialStatus::Reserved,
-                    SerialStatus::Available,
-                    Some(&stale.reference_type),
-                    Some(stale.reference_id),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some("reservation expired"),
-                )
-                .map_err(map_db_error)?;
-                serial.status = SerialStatus::Available;
-            } else {
-                return Err(CommerceError::Conflict(format!(
-                    "Serial {} ({}) already has an open reservation",
-                    serial.serial, serial.id
-                )));
-            }
-        }
-        serial.ensure_can_transition_to(SerialStatus::Reserved)?;
-        super::stock_guard::ensure_sellable(
-            &tx,
-            &serial.sku,
-            serial.lot_id,
-            Some(&serial.serial),
-            serial.current_location_id,
-        )?;
-
-        // Legacy rows (pre-lifecycle reservations that were never consumed)
-        // must not hold the backstop key against this new reservation.
-        Self::close_open_reservations(&tx, serial.id, &now_str)?;
-
-        let id = Uuid::new_v4();
-        let expires_at = input.expires_in_seconds.map(|secs| now + chrono::Duration::seconds(secs));
-
-        tx.execute(
-            "INSERT INTO serial_reservations (
-                id, serial_id, reference_type, reference_id, reserved_by,
-                reserved_at, expires_at, active_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                id.to_string(),
-                input.serial_id.to_string(),
-                input.reference_type,
-                input.reference_id.to_string(),
-                input.reserved_by,
-                now_str,
-                expires_at.map(|dt| dt.to_rfc3339()),
-                input.serial_id.to_string(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        Self::write_transition(&tx, &serial, SerialStatus::Reserved, &now_str, "", &[])?;
-
-        Self::record_history(
-            &tx,
-            &serial,
-            SerialEventType::Reserved,
-            SerialStatus::Available,
-            SerialStatus::Reserved,
-            Some(&input.reference_type),
-            Some(input.reference_id),
-            None,
-            None,
-            None,
-            None,
-            input.reserved_by.as_deref(),
-            None,
-        )
-        .map_err(map_db_error)?;
-        let res_id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "serial_reservation.created",
-                aggregate_type: "serial_reservation",
-                aggregate_id: &res_id_str,
-                payload: serde_json::json!({
-                    "reservation_id": res_id_str,
-                    "serial_id": serial.id.to_string(),
-                    "serial": serial.serial,
-                    "sku": serial.sku,
-                    "reference_type": input.reference_type,
-                    "reference_id": input.reference_id.to_string(),
-                    "expires_at": expires_at.map(|dt| dt.to_rfc3339()),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::reserve_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
-
-        Ok(SerialReservation {
-            id,
-            serial_id: input.serial_id,
-            reference_type: input.reference_type,
-            reference_id: input.reference_id,
-            reserved_by: input.reserved_by,
-            reserved_at: now,
-            expires_at,
-            confirmed_at: None,
-            released_at: None,
-        })
+        Ok(result)
     }
 
     fn release_reservation(&self, reservation_id: Uuid) -> stateset_core::Result<()> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now().to_rfc3339();
-
-        let reservation = Self::load_reservation_in_tx(&tx, reservation_id)?;
-        if reservation.released_at.is_some() {
-            return Err(CommerceError::Conflict(format!(
-                "Reservation {reservation_id} is already closed (released, consumed or expired)"
-            )));
-        }
-
-        // The reservation may only be released while it still holds the serial.
-        // Once the unit shipped or sold the reservation was consumed; releasing
-        // it now must not flip a shipped unit back to `available`.
-        let serial = Self::load_in_tx(&tx, reservation.serial_id)?;
-        if serial.status != SerialStatus::Reserved {
-            return Err(CommerceError::Conflict(format!(
-                "Reservation {reservation_id} cannot be released: serial {} ({}) is {}",
-                serial.serial, serial.id, serial.status
-            )));
-        }
-
-        let rows = tx
-            .execute(
-                "UPDATE serial_reservations SET released_at = ?, active_key = NULL
-                 WHERE id = ? AND released_at IS NULL",
-                params![now, reservation_id.to_string()],
-            )
-            .map_err(map_db_error)?;
-        if rows != 1 {
-            return Err(CommerceError::Conflict(format!(
-                "Reservation {reservation_id} was closed concurrently"
-            )));
-        }
-
-        Self::write_transition(&tx, &serial, SerialStatus::Available, &now, "", &[])?;
-
-        Self::record_history(
-            &tx,
-            &serial,
-            SerialEventType::Released,
-            SerialStatus::Reserved,
-            SerialStatus::Available,
-            Some(&reservation.reference_type),
-            Some(reservation.reference_id),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .map_err(map_db_error)?;
-        let res_id_str = reservation_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "serial_reservation.released",
-                aggregate_type: "serial_reservation",
-                aggregate_id: &res_id_str,
-                payload: serde_json::json!({
-                    "reservation_id": res_id_str,
-                    "serial_id": reservation.serial_id.to_string(),
-                    "reference_type": reservation.reference_type,
-                    "reference_id": reservation.reference_id.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        Self::release_reservation_tx(&tx, reservation_id)?;
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
@@ -1294,61 +1664,7 @@ impl SerialRepository for SqliteSerialRepository {
     fn confirm_reservation(&self, reservation_id: Uuid) -> stateset_core::Result<()> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now();
-
-        let reservation = Self::load_reservation_in_tx(&tx, reservation_id)?;
-        if reservation.released_at.is_some() {
-            return Err(CommerceError::Conflict(format!(
-                "Reservation {reservation_id} is already closed (released, consumed or expired)"
-            )));
-        }
-        if reservation.confirmed_at.is_some() {
-            return Ok(()); // Already confirmed — idempotent.
-        }
-        if reservation.expires_at.is_some_and(|expires| now > expires) {
-            return Err(CommerceError::Conflict(format!(
-                "Reservation {reservation_id} expired at {:?} and cannot be confirmed",
-                reservation.expires_at
-            )));
-        }
-
-        let serial = Self::load_in_tx(&tx, reservation.serial_id)?;
-        if serial.status != SerialStatus::Reserved {
-            return Err(CommerceError::Conflict(format!(
-                "Reservation {reservation_id} cannot be confirmed: serial {} ({}) is {}",
-                serial.serial, serial.id, serial.status
-            )));
-        }
-
-        let rows = tx
-            .execute(
-                "UPDATE serial_reservations SET confirmed_at = ?
-                 WHERE id = ? AND released_at IS NULL AND confirmed_at IS NULL",
-                params![now.to_rfc3339(), reservation_id.to_string()],
-            )
-            .map_err(map_db_error)?;
-        if rows != 1 {
-            return Err(CommerceError::Conflict(format!(
-                "Reservation {reservation_id} changed concurrently"
-            )));
-        }
-        let res_id_str = reservation_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "serial_reservation.confirmed",
-                aggregate_type: "serial_reservation",
-                aggregate_id: &res_id_str,
-                payload: serde_json::json!({
-                    "reservation_id": res_id_str,
-                    "serial_id": reservation.serial_id.to_string(),
-                    "reference_type": reservation.reference_type,
-                    "reference_id": reservation.reference_id.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        Self::confirm_reservation_tx(&tx, reservation_id)?;
         tx.commit().map_err(map_db_error)?;
         Ok(())
     }
@@ -1446,116 +1762,22 @@ impl SerialRepository for SqliteSerialRepository {
     }
 
     fn move_serial(&self, input: MoveSerial) -> stateset_core::Result<SerialNumber> {
-        {
-            let mut conn =
-                self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-            let now = Utc::now().to_rfc3339();
-
-            // Get current serial
-            let serial: SerialNumber = tx
-                .query_row(
-                    "SELECT * FROM serial_numbers WHERE id = ?",
-                    params![input.serial_id.to_string()],
-                    Self::map_serial_row,
-                )
-                .map_err(map_db_error)?;
-
-            let from_location = serial.current_location_id;
-
-            // Update location
-            tx.execute(
-                "UPDATE serial_numbers SET current_location_id = ?, updated_at = ? WHERE id = ?",
-                params![input.to_location_id, now, input.serial_id.to_string()],
-            )
-            .map_err(map_db_error)?;
-
-            // Record history
-            let history_id = Uuid::new_v4();
-            let id_str = input.serial_id.to_string();
-            tx.execute(
-                "INSERT INTO serial_history (
-                    id, serial_id, event_type, from_status, to_status,
-                    from_location_id, to_location_id, performed_by, notes, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    history_id.to_string(),
-                    &id_str,
-                    SerialEventType::LocationChanged.to_string(),
-                    serial.status.to_string(),
-                    serial.status.to_string(),
-                    from_location,
-                    input.to_location_id,
-                    input.performed_by,
-                    input.notes,
-                    now,
-                ],
-            )
-            .map_err(map_db_error)?;
-            super::kernel_outbox::record_outbox_fact(
-                &tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "serial.moved",
-                    aggregate_type: "serial",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "serial_id": id_str,
-                        "serial": serial.serial,
-                        "sku": serial.sku,
-                        "from_location_id": from_location,
-                        "to_location_id": input.to_location_id,
-                    }),
-                },
-            )
-            .map_err(map_db_error)?;
-
-            tx.commit().map_err(map_db_error)?;
-        }
-        self.get(input.serial_id)?.ok_or(CommerceError::NotFound)
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let result = Self::move_serial_tx(&tx, input)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(result)
     }
 
     fn transfer_ownership(
         &self,
         input: TransferSerialOwnership,
     ) -> stateset_core::Result<SerialNumber> {
-        {
-            let mut conn =
-                self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-            let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-            let now = Utc::now().to_rfc3339();
-
-            let serial = Self::load_in_tx(&tx, input.serial_id)?;
-            let new_owner = input.new_owner_id.to_string();
-
-            Self::write_transition(
-                &tx,
-                &serial,
-                SerialStatus::Transferred,
-                &now,
-                ", current_owner_id = ?, current_owner_type = ?",
-                &[&new_owner, &input.new_owner_type],
-            )?;
-
-            Self::record_history(
-                &tx,
-                &serial,
-                SerialEventType::Transferred,
-                serial.status,
-                SerialStatus::Transferred,
-                input.reference_type.as_deref(),
-                input.reference_id,
-                None,
-                None,
-                serial.current_owner_id,
-                Some(input.new_owner_id),
-                None,
-                input.notes.as_deref(),
-            )
-            .map_err(map_db_error)?;
-
-            tx.commit().map_err(map_db_error)?;
-        }
-        self.get(input.serial_id)?.ok_or(CommerceError::NotFound)
+        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let result = Self::transfer_ownership_tx(&tx, input)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(result)
     }
 
     fn mark_sold(
@@ -1574,145 +1796,26 @@ impl SerialRepository for SqliteSerialRepository {
     fn mark_shipped(&self, id: Uuid, shipment_id: Uuid) -> stateset_core::Result<SerialNumber> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now().to_rfc3339();
-
-        let serial = Self::load_in_tx(&tx, id)?;
-
-        // Shipping consumes the open reservation (see write_transition).
-        Self::write_transition(&tx, &serial, SerialStatus::Shipped, &now, "", &[])?;
-
-        Self::record_history(
-            &tx,
-            &serial,
-            SerialEventType::Shipped,
-            serial.status,
-            SerialStatus::Shipped,
-            Some("shipment"),
-            Some(shipment_id),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::mark_shipped_tx(&tx, id, shipment_id)?;
         tx.commit().map_err(map_db_error)?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     fn mark_returned(&self, id: Uuid, return_id: Uuid) -> stateset_core::Result<SerialNumber> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now().to_rfc3339();
-
-        let serial = Self::load_in_tx(&tx, id)?;
-
-        Self::write_transition(
-            &tx,
-            &serial,
-            SerialStatus::Returned,
-            &now,
-            ", current_owner_id = NULL, current_owner_type = NULL",
-            &[],
-        )?;
-
-        Self::record_history(
-            &tx,
-            &serial,
-            SerialEventType::Returned,
-            serial.status,
-            SerialStatus::Returned,
-            Some("return"),
-            Some(return_id),
-            None,
-            None,
-            serial.current_owner_id,
-            None,
-            None,
-            None,
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::mark_returned_tx(&tx, id, return_id)?;
         tx.commit().map_err(map_db_error)?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     /// Stamp `activated_at` (warranty start) in one transaction.
-    ///
-    /// Idempotent: a serial that is already activated is returned unchanged
-    /// rather than collecting a second `Activated` history row. A scrapped
-    /// unit no longer exists, so it cannot start a warranty; every other
-    /// status may activate (a unit is typically activated after it ships or
-    /// sells, but a distributor may activate stock it still holds).
     fn activate(&self, id: Uuid) -> stateset_core::Result<SerialNumber> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now().to_rfc3339();
-
-        let serial = Self::load_in_tx(&tx, id)?;
-        if serial.status.is_terminal() {
-            return Err(CommerceError::Conflict(format!(
-                "Serial {} ({}) cannot be activated: status is {}",
-                serial.serial, serial.id, serial.status
-            )));
-        }
-        if serial.activated_at.is_some() {
-            return Ok(serial); // Already activated — no second history row.
-        }
-
-        // Conditional on the state read above, so two concurrent activations
-        // cannot both write a history row.
-        let rows = tx
-            .execute(
-                "UPDATE serial_numbers SET activated_at = ?, updated_at = ?
-                 WHERE id = ? AND activated_at IS NULL AND status = ?",
-                params![now, now, id.to_string(), serial.status.to_string()],
-            )
-            .map_err(map_db_error)?;
-        if rows != 1 {
-            return Err(CommerceError::Conflict(format!(
-                "Serial {} ({}) changed concurrently while activating",
-                serial.serial, serial.id
-            )));
-        }
-
-        Self::record_history(
-            &tx,
-            &serial,
-            SerialEventType::Activated,
-            serial.status,
-            serial.status,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .map_err(map_db_error)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "serial.activated",
-                aggregate_type: "serial",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "serial_id": id_str,
-                    "serial": serial.serial,
-                    "sku": serial.sku,
-                    "status": serial.status.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::activate_tx(&tx, id)?;
         tx.commit().map_err(map_db_error)?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     fn quarantine(&self, id: Uuid, reason: &str) -> stateset_core::Result<SerialNumber> {
@@ -1726,37 +1829,9 @@ impl SerialRepository for SqliteSerialRepository {
     fn release_quarantine(&self, id: Uuid) -> stateset_core::Result<SerialNumber> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now().to_rfc3339();
-
-        let serial = Self::load_in_tx(&tx, id)?;
-        if serial.status != SerialStatus::Quarantined {
-            return Err(CommerceError::Conflict(format!(
-                "Serial {} ({}) is not quarantined (status: {}); cannot release to available",
-                serial.serial, serial.id, serial.status
-            )));
-        }
-
-        Self::write_transition(&tx, &serial, SerialStatus::Available, &now, "", &[])?;
-
-        Self::record_history(
-            &tx,
-            &serial,
-            SerialEventType::QuarantineReleased,
-            SerialStatus::Quarantined,
-            SerialStatus::Available,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::release_quarantine_tx(&tx, id)?;
         tx.commit().map_err(map_db_error)?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     fn quarantine_for_lot(&self, lot_id: Uuid, reason: &str) -> stateset_core::Result<u64> {
@@ -1778,31 +1853,9 @@ impl SerialRepository for SqliteSerialRepository {
     fn scrap(&self, id: Uuid, reason: &str) -> stateset_core::Result<SerialNumber> {
         let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let now = Utc::now().to_rfc3339();
-
-        let serial = Self::load_in_tx(&tx, id)?;
-
-        Self::write_transition(&tx, &serial, SerialStatus::Scrapped, &now, "", &[])?;
-
-        Self::record_history(
-            &tx,
-            &serial,
-            SerialEventType::Scrapped,
-            serial.status,
-            SerialStatus::Scrapped,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(reason),
-        )
-        .map_err(map_db_error)?;
-
+        let result = Self::scrap_tx(&tx, id, reason)?;
         tx.commit().map_err(map_db_error)?;
-        self.get(id)?.ok_or(CommerceError::NotFound)
+        Ok(result)
     }
 
     fn get_history(

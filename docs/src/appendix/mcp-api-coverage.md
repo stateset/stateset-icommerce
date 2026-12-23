@@ -15,12 +15,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1167 |
+| Domain tools | 1199 |
 | Commerce getters | 70 |
 | Mapped getters | 70 |
 | Audited classes | 32 |
 | Audited methods | 809 |
-| Mapped audited methods | 764 |
+| Mapped audited methods | 796 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
@@ -48,7 +48,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `erc8004` | `erc8004` | 5 |
 | `fixedAssets` | `fixed-assets` | 9 |
 | `fraud` | `fraud` | 6 |
-| `fulfillment` | `fulfillment` | 20 |
+| `fulfillment` | `fulfillment` | 37 |
 | `generalLedger` | `general-ledger` | 29 |
 | `giftCards` | `gift-cards` | 7 |
 | `inboundShipments` | `inbound-shipments` | 8 |
@@ -79,7 +79,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `reviews` | `reviews` | 7 |
 | `searchConfig` | `search-config` | 7 |
 | `segments` | `segments` | 5 |
-| `serials` | `serials` | 10 |
+| `serials` | `serials` | 25 |
 | `shipments` | `shipments` | 21 |
 | `shippingZones` | `shipping-zones` | 7 |
 | `stockSnapshots` | `stock-snapshots` | 5 |
@@ -113,7 +113,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `CurrencyOperations` | 17 | 17 | 0 | 0 | 0 |
 | `Customers` | 13 | 13 | 0 | 0 | 0 |
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
-| `Fulfillment` | 44 | 27 | 17 | 0 | 0 |
+| `Fulfillment` | 44 | 44 | 0 | 0 | 0 |
 | `GeneralLedger` | 36 | 36 | 0 | 0 | 0 |
 | `Inventory` | 16 | 16 | 0 | 0 | 0 |
 | `Invoices` | 22 | 22 | 0 | 0 | 0 |
@@ -126,7 +126,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Quality` | 32 | 32 | 0 | 0 | 0 |
 | `Receiving` | 21 | 21 | 0 | 0 | 0 |
 | `Returns` | 15 | 15 | 0 | 0 | 0 |
-| `Serials` | 30 | 15 | 15 | 0 | 0 |
+| `Serials` | 30 | 30 | 0 | 0 | 0 |
 | `Shipments` | 23 | 23 | 0 | 0 | 0 |
 | `Subscriptions` | 30 | 30 | 0 | 0 | 0 |
 | `Tax` | 22 | 22 | 0 | 0 | 0 |
@@ -145,38 +145,6 @@ None.
 
 ## Uncovered Audited Methods
 
-- `Fulfillment.addCarton`
-- `Fulfillment.addCartonItem`
-- `Fulfillment.assignPack`
-- `Fulfillment.assignShip`
-- `Fulfillment.cancelPack`
-- `Fulfillment.cancelShip`
-- `Fulfillment.completePack`
-- `Fulfillment.completePick`
-- `Fulfillment.completeShip`
-- `Fulfillment.createPack`
-- `Fulfillment.createPick`
-- `Fulfillment.createPicksForOrder`
-- `Fulfillment.createShip`
-- `Fulfillment.markLabelPrinted`
-- `Fulfillment.printLabel`
-- `Fulfillment.reportShort`
-- `Fulfillment.startPack`
-- `Serials.activate`
-- `Serials.changeStatus`
-- `Serials.confirmReservation`
-- `Serials.markReturned`
-- `Serials.markShipped`
-- `Serials.moveSerial`
-- `Serials.quarantineForLot`
-- `Serials.releaseQuarantine`
-- `Serials.releaseQuarantineForLot`
-- `Serials.releaseReservation`
-- `Serials.reserve`
-- `Serials.scrap`
-- `Serials.transferOwnership`
-- `Serials.update`
-- `Serials.validate`
 - `X402.cancelIntent`
 - `X402.chargeCreditTerms`
 - `X402.confirmDelivery`

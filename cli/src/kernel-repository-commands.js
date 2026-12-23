@@ -321,6 +321,130 @@ export const repositoryCommands = Object.freeze({
     entity: 'pick',
     payload: (params) => fields(params, ['pickId']),
   },
+  create_pick_task: {
+    capability: 'fulfillment.pick.create',
+    entity: 'pick',
+    payload: (params) => ({
+      ...fields(params, [
+        'waveId',
+        'orderId',
+        'orderItemId',
+        'warehouseId',
+        'sku',
+        'productName',
+        'sourceLocationId',
+        'lotId',
+        'serialNumber',
+        'priority',
+        'notes',
+      ]),
+      quantity_requested: exactAmount(params.quantityRequested, 'quantityRequested'),
+    }),
+  },
+  create_picks_for_order: {
+    capability: 'fulfillment.pick.create_for_order',
+    entity: 'picks',
+    payload: (params) => fields(params, ['orderId', 'warehouseId']),
+  },
+  complete_pick_task: {
+    capability: 'fulfillment.pick.complete',
+    entity: 'pick',
+    payload: (params) => ({
+      ...fields(params, ['pickId', 'shortReason', 'lotId', 'serialNumber']),
+      quantity_picked: exactAmount(params.quantityPicked, 'quantityPicked'),
+      quantity_short: isPresent(params.quantityShort)
+        ? exactAmount(params.quantityShort, 'quantityShort')
+        : undefined,
+    }),
+  },
+  report_pick_short: {
+    capability: 'fulfillment.pick.report_short',
+    entity: 'pick',
+    payload: (params) => ({
+      ...fields(params, ['pickId', 'reason']),
+      short_quantity: exactAmount(params.shortQuantity, 'shortQuantity'),
+    }),
+  },
+  create_pack_task: {
+    capability: 'fulfillment.pack.create',
+    entity: 'pack',
+    payload: (params) => fields(params, ['orderId', 'notes']),
+  },
+  assign_pack_task: {
+    capability: 'fulfillment.pack.assign',
+    entity: 'pack',
+    payload: (params) => fields(params, ['packTaskId', 'assignedTo']),
+  },
+  start_pack_task: {
+    capability: 'fulfillment.pack.start',
+    entity: 'pack',
+    payload: (params) => fields(params, ['packTaskId']),
+  },
+  complete_pack_task: {
+    capability: 'fulfillment.pack.complete',
+    entity: 'pack',
+    payload: (params) => fields(params, ['packTaskId']),
+  },
+  cancel_pack_task: {
+    capability: 'fulfillment.pack.cancel',
+    entity: 'pack',
+    payload: (params) => fields(params, ['packTaskId']),
+  },
+  add_pack_carton: {
+    capability: 'fulfillment.carton.add',
+    entity: 'carton',
+    payload: (params) => ({
+      ...fields(params, ['packTaskId', 'packageType']),
+      weight_kg: isPresent(params.weightKg) ? exactAmount(params.weightKg, 'weightKg') : undefined,
+      length_cm: isPresent(params.lengthCm) ? exactAmount(params.lengthCm, 'lengthCm') : undefined,
+      width_cm: isPresent(params.widthCm) ? exactAmount(params.widthCm, 'widthCm') : undefined,
+      height_cm: isPresent(params.heightCm) ? exactAmount(params.heightCm, 'heightCm') : undefined,
+    }),
+  },
+  add_carton_item: {
+    capability: 'fulfillment.carton.item.add',
+    entity: 'item',
+    payload: (params) => ({
+      ...fields(params, ['cartonId', 'sku', 'lotId', 'serialNumber']),
+      quantity: exactAmount(params.quantity, 'quantity'),
+    }),
+  },
+  mark_carton_label_printed: {
+    capability: 'fulfillment.carton.mark_label_printed',
+    entity: 'carton',
+    payload: (params) => fields(params, ['cartonId']),
+  },
+  create_ship_task: {
+    capability: 'fulfillment.ship.create',
+    entity: 'ship',
+    payload: (params) =>
+      fields(params, ['orderId', 'shipmentId', 'packTaskId', 'carrier', 'serviceLevel', 'notes']),
+  },
+  assign_ship_task: {
+    capability: 'fulfillment.ship.assign',
+    entity: 'ship',
+    payload: (params) => fields(params, ['shipTaskId', 'assignedTo']),
+  },
+  print_ship_task_label: {
+    capability: 'fulfillment.ship.print_label',
+    entity: 'ship',
+    payload: (params) => fields(params, ['shipTaskId', 'labelUrl']),
+  },
+  complete_ship_task: {
+    capability: 'fulfillment.ship.complete',
+    entity: 'ship',
+    payload: (params) => ({
+      ...fields(params, ['shipTaskId', 'trackingNumber']),
+      shipping_cost: isPresent(params.shippingCost)
+        ? exactAmount(params.shippingCost, 'shippingCost')
+        : undefined,
+    }),
+  },
+  cancel_ship_task: {
+    capability: 'fulfillment.ship.cancel',
+    entity: 'ship',
+    payload: (params) => fields(params, ['shipTaskId']),
+  },
   fulfill_order_stock: {
     capability: 'inventory.order.fulfill',
     entity: 'orderId',
@@ -1814,6 +1938,99 @@ export const repositoryCommands = Object.freeze({
     capability: 'serials.sell',
     entity: 'serial',
     payload: (params) => fields(params, ['serialId', 'customerId', 'orderId']),
+  },
+  update_serial: {
+    capability: 'serials.update',
+    entity: 'serial',
+    payload: (params) => ({
+      serial_id: params.serialId,
+      changes: {
+        ...fields(params, ['status', 'locationId', 'lotId', 'warrantyId', 'notes']),
+        attributes: params.attributes ? JSON.parse(params.attributes) : undefined,
+      },
+    }),
+  },
+  change_serial_status: {
+    capability: 'serials.status.change',
+    entity: 'serial',
+    payload: (params) =>
+      fields(params, [
+        'serialId',
+        'newStatus',
+        'referenceType',
+        'referenceId',
+        'locationId',
+        'ownerId',
+        'ownerType',
+        'notes',
+      ]),
+  },
+  reserve_serial: {
+    capability: 'serials.reserve',
+    entity: 'reservation',
+    payload: (params) =>
+      fields(params, ['serialId', 'referenceType', 'referenceId', 'expiresInSeconds']),
+  },
+  release_serial_reservation: {
+    capability: 'serials.reservation.release',
+    payload: (params) => fields(params, ['reservationId']),
+  },
+  confirm_serial_reservation: {
+    capability: 'serials.reservation.confirm',
+    payload: (params) => fields(params, ['reservationId']),
+  },
+  move_serial: {
+    capability: 'serials.move',
+    entity: 'serial',
+    payload: (params) => fields(params, ['serialId', 'toLocationId', 'notes']),
+  },
+  transfer_serial_ownership: {
+    capability: 'serials.ownership.transfer',
+    entity: 'serial',
+    payload: (params) =>
+      fields(params, [
+        'serialId',
+        'newOwnerId',
+        'newOwnerType',
+        'referenceType',
+        'referenceId',
+        'notes',
+      ]),
+  },
+  mark_serial_shipped: {
+    capability: 'serials.ship',
+    entity: 'serial',
+    payload: (params) => fields(params, ['serialId', 'shipmentId']),
+  },
+  mark_serial_returned: {
+    capability: 'serials.return',
+    entity: 'serial',
+    payload: (params) => fields(params, ['serialId', 'returnId']),
+  },
+  activate_serial: {
+    capability: 'serials.activate',
+    entity: 'serial',
+    payload: (params) => fields(params, ['serialId']),
+  },
+  release_serial_quarantine: {
+    capability: 'serials.release_quarantine',
+    entity: 'serial',
+    payload: (params) => fields(params, ['serialId']),
+  },
+  quarantine_serials_for_lot: {
+    capability: 'serials.lot.quarantine',
+    entity: 'count',
+    payload: (params) => fields(params, ['lotId', 'reason']),
+  },
+  release_serials_quarantine_for_lot: {
+    capability: 'serials.lot.release_quarantine',
+    entity: 'count',
+    payload: (params) => fields(params, ['lotId']),
+  },
+  scrap_serial: {
+    capability: 'serials.scrap',
+    entity: 'serial',
+    payload: (params) => fields(params, ['serialId', 'reason']),
   },
   create_inbound_shipment: {
     capability: 'warehouse.inbound.create',

@@ -2339,3 +2339,361 @@ test('strict warehouse lifecycle: updates, zones, bins, location/bin stock moves
   assert.equal(recon.result.reconciliation.isBalanced, true);
   assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });
+
+test('strict serial lifecycle: validation, updates, reservations, moves, shipping, returns, ownership, lot quarantine, activation, and scrapping', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'lots.create',
+    'serials.create',
+    'serials.update',
+    'serials.status.change',
+    'serials.reserve',
+    'serials.reservation.release',
+    'serials.reservation.confirm',
+    'serials.move',
+    'serials.ownership.transfer',
+    'serials.ship',
+    'serials.return',
+    'serials.activate',
+    'serials.quarantine',
+    'serials.release_quarantine',
+    'serials.lot.quarantine',
+    'serials.lot.release_quarantine',
+    'serials.scrap',
+  ]);
+
+  const wh = await commerce.warehouse.createWarehouse({ code: 'SER-WH', name: 'Serial Hub' });
+  const loc1 = await commerce.warehouse.createLocation({
+    warehouseId: wh.id,
+    code: 'SER-LOC-1',
+    locationType: 'bulk',
+  });
+  const loc2 = await commerce.warehouse.createLocation({
+    warehouseId: wh.id,
+    code: 'SER-LOC-2',
+    locationType: 'pick',
+  });
+
+  const { lot } = await call(checker, 'create_lot', {
+    sku: 'SER-WIDGET',
+    quantityProduced: '5',
+    lotNumber: 'LOT-SER-01',
+    initialLocationId: wh.id,
+  });
+
+  const { serial: ser1 } = await call(checker, 'create_serial', {
+    sku: 'SER-WIDGET',
+    serial: 'SN-LIFE-001',
+    lotNumber: lot.lot_number,
+  });
+  const { serial: ser2 } = await call(checker, 'create_serial', {
+    sku: 'SER-WIDGET',
+    serial: 'SN-LIFE-002',
+    lotNumber: lot.lot_number,
+  });
+  const { serial: ser3 } = await call(checker, 'create_serial', {
+    sku: 'SER-WIDGET',
+    serial: 'SN-LIFE-003',
+    lotNumber: lot.lot_number,
+  });
+
+  const validated = await checker.executeTool('validate_serial', { serial: 'SN-LIFE-001' });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+  assert.equal(validated.result.validation.isValid, true);
+  assert.equal(validated.result.validation.status.toLowerCase(), 'available');
+
+  const { serial: updatedSer } = await call(checker, 'update_serial', {
+    serialId: ser1.id,
+    locationId: loc1.id,
+    notes: 'Calibrated unit',
+    attributes: JSON.stringify({ hw: 'rev-b' }),
+  });
+  assert.equal(updatedSer.current_location_id, loc1.id);
+  assert.equal(updatedSer.notes, 'Calibrated unit');
+
+  const { serial: movedSer } = await call(checker, 'move_serial', {
+    serialId: ser1.id,
+    toLocationId: loc2.id,
+    notes: 'Staged for pick',
+  });
+  assert.equal(movedSer.current_location_id, loc2.id);
+
+  const { reservation: res1 } = await call(checker, 'reserve_serial', {
+    serialId: ser1.id,
+    referenceType: 'order',
+    referenceId: '22222222-2222-4222-8222-000000000001',
+    expiresInSeconds: 3600,
+  });
+  assert.equal(res1.serial_id, ser1.id);
+
+  const releasedRes = await checker.executeTool('release_serial_reservation', {
+    reservationId: res1.id,
+  });
+  assert.equal(releasedRes.ok, true, JSON.stringify(releasedRes));
+
+  const { reservation: res2 } = await call(checker, 'reserve_serial', {
+    serialId: ser1.id,
+    referenceType: 'order',
+    referenceId: '22222222-2222-4222-8222-000000000002',
+  });
+  const confirmedRes = await checker.executeTool('confirm_serial_reservation', {
+    reservationId: res2.id,
+  });
+  assert.equal(confirmedRes.ok, true, JSON.stringify(confirmedRes));
+
+  const { serial: shippedSer } = await call(checker, 'mark_serial_shipped', {
+    serialId: ser1.id,
+    shipmentId: '22222222-2222-4222-8222-000000000003',
+  });
+  assert.equal(shippedSer.status, 'shipped');
+
+  const { serial: activatedSer } = await call(checker, 'activate_serial', {
+    serialId: ser1.id,
+  });
+  assert.ok(activatedSer.activated_at);
+
+  const { serial: returnedSer } = await call(checker, 'mark_serial_returned', {
+    serialId: ser1.id,
+    returnId: '22222222-2222-4222-8222-000000000004',
+  });
+  assert.equal(returnedSer.status, 'returned');
+
+  const { serial: serviceSer } = await call(checker, 'change_serial_status', {
+    serialId: ser1.id,
+    newStatus: 'in_service',
+    notes: 'Bench inspection',
+  });
+  assert.equal(serviceSer.status, 'in_service');
+
+  const { serial: restockedSer } = await call(checker, 'change_serial_status', {
+    serialId: ser1.id,
+    newStatus: 'available',
+    notes: 'Passed QC recertification',
+  });
+  assert.equal(restockedSer.status, 'available');
+
+  const { serial: transferredSer } = await call(checker, 'transfer_serial_ownership', {
+    serialId: ser1.id,
+    newOwnerId: '22222222-2222-4222-8222-000000000005',
+    newOwnerType: 'distributor',
+    notes: 'Regional dealer consignment',
+  });
+  assert.equal(transferredSer.status, 'transferred');
+  assert.equal(transferredSer.current_owner_type, 'distributor');
+
+  const { count: lotQuarantined } = await call(checker, 'quarantine_serials_for_lot', {
+    lotId: lot.id,
+    reason: 'Lot quality hold',
+  });
+  assert.equal(lotQuarantined, 2);
+
+  const { count: lotReleased } = await call(checker, 'release_serials_quarantine_for_lot', {
+    lotId: lot.id,
+  });
+  assert.equal(lotReleased, 2);
+
+  await call(checker, 'quarantine_serial', {
+    serialId: ser2.id,
+    reason: 'Isolated cosmetic issue',
+  });
+  const { serial: releasedSer } = await call(checker, 'release_serial_quarantine', {
+    serialId: ser2.id,
+  });
+  assert.equal(releasedSer.status, 'available');
+
+  const { serial: scrappedSer } = await call(checker, 'scrap_serial', {
+    serialId: ser3.id,
+    reason: 'Failed drop test',
+  });
+  assert.equal(scrappedSer.status, 'scrapped');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict fulfillment lifecycle: pick creation, completion, shortage, pack, cartons, labels, and ship tasks', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'fulfillment.pick.create',
+    'fulfillment.pick.create_for_order',
+    'fulfillment.pick.assign',
+    'fulfillment.pick.start',
+    'fulfillment.pick.complete',
+    'fulfillment.pick.report_short',
+    'fulfillment.pack.create',
+    'fulfillment.pack.assign',
+    'fulfillment.pack.start',
+    'fulfillment.pack.complete',
+    'fulfillment.pack.cancel',
+    'fulfillment.carton.add',
+    'fulfillment.carton.item.add',
+    'fulfillment.carton.mark_label_printed',
+    'fulfillment.ship.create',
+    'fulfillment.ship.assign',
+    'fulfillment.ship.print_label',
+    'fulfillment.ship.complete',
+    'fulfillment.ship.cancel',
+  ]);
+
+  const wh = await commerce.warehouse.createWarehouse({
+    code: 'FUL-WH-1',
+    name: 'Fulfillment Center',
+  });
+  const pickLoc = await commerce.warehouse.createLocation({
+    warehouseId: wh.id,
+    code: 'PICK-A1',
+    locationType: 'pick',
+    isPickable: true,
+    isReceivable: true,
+  });
+  await commerce.inventory.createItem({
+    sku: 'FUL-SKU-1',
+    name: 'Fulfillment Widget',
+    initialQuantity: 0,
+  });
+  await commerce.warehouse.adjustInventory({
+    locationId: pickLoc.id,
+    sku: 'FUL-SKU-1',
+    quantity: '20',
+    reason: 'Seed pick stock',
+  });
+
+  const customer = await commerce.customers.create({
+    email: 'fulfillment.buyer@example.invalid',
+    firstName: 'Alex',
+    lastName: 'Buyer',
+  });
+  const order1 = await commerce.orders.create({
+    customerId: customer.id,
+    currency: 'USD',
+    items: [{ sku: 'FUL-SKU-1', name: 'Fulfillment Widget', quantity: 3, unitPrice: 25 }],
+  });
+  const shipment1 = await commerce.shipments.create({
+    orderId: order1.id,
+    recipientName: 'Alex Buyer',
+    shippingAddress: '100 Main St, Reno, NV 89501',
+  });
+
+  const { picks } = await call(checker, 'create_picks_for_order', {
+    orderId: order1.id,
+    warehouseId: wh.id,
+  });
+  assert.equal(picks.length, 1);
+
+  await call(checker, 'assign_pick_task', { pickId: picks[0].id, assignedTo: 'picker-1' });
+  await call(checker, 'start_pick_task', { pickId: picks[0].id });
+  const { pick: completedPick } = await call(checker, 'complete_pick_task', {
+    pickId: picks[0].id,
+    quantityPicked: '3',
+  });
+  assert.equal(completedPick.status, 'completed');
+
+  const { pack: pack1 } = await call(checker, 'create_pack_task', {
+    orderId: order1.id,
+    notes: 'Pack securely',
+  });
+  const { pack: assignedPack } = await call(checker, 'assign_pack_task', {
+    packTaskId: pack1.id,
+    assignedTo: 'packer-1',
+  });
+  assert.equal(assignedPack.status, 'assigned');
+
+  const { pack: startedPack } = await call(checker, 'start_pack_task', {
+    packTaskId: pack1.id,
+  });
+  assert.equal(startedPack.status, 'in_progress');
+
+  const { carton: carton1 } = await call(checker, 'add_pack_carton', {
+    packTaskId: pack1.id,
+    packageType: 'box',
+    weightKg: '1.5',
+    lengthCm: '20',
+    widthCm: '15',
+    heightCm: '10',
+  });
+  assert.equal(carton1.package_type, 'box');
+
+  const { item: cartonItem } = await call(checker, 'add_carton_item', {
+    cartonId: carton1.id,
+    sku: 'FUL-SKU-1',
+    quantity: '3',
+  });
+  assert.match(cartonItem.quantity, /^3(?:\.0+)?$/);
+
+  const { carton: labeledCarton } = await call(checker, 'mark_carton_label_printed', {
+    cartonId: carton1.id,
+  });
+  assert.equal(labeledCarton.label_printed, true);
+
+  const { pack: completedPack } = await call(checker, 'complete_pack_task', {
+    packTaskId: pack1.id,
+  });
+  assert.equal(completedPack.status, 'completed');
+
+  const { ship: ship1 } = await call(checker, 'create_ship_task', {
+    orderId: order1.id,
+    shipmentId: shipment1.id,
+    packTaskId: pack1.id,
+    carrier: 'UPS',
+    serviceLevel: 'ground',
+  });
+  const { ship: assignedShip } = await call(checker, 'assign_ship_task', {
+    shipTaskId: ship1.id,
+    assignedTo: 'dock-3',
+  });
+  assert.equal(assignedShip.assigned_to, 'dock-3');
+
+  const { ship: labeledShip } = await call(checker, 'print_ship_task_label', {
+    shipTaskId: ship1.id,
+    labelUrl: 'https://labels.example.invalid/1Z999',
+  });
+  assert.equal(labeledShip.status, 'label_printed');
+
+  const { ship: completedShip } = await call(checker, 'complete_ship_task', {
+    shipTaskId: ship1.id,
+    trackingNumber: '1Z999AA10123456784',
+    shippingCost: '12.50',
+  });
+  assert.equal(completedShip.status, 'shipped');
+
+  // Exercise direct pick creation, shortage reporting, pack cancellation, and ship cancellation
+  const order2 = await commerce.orders.create({
+    customerId: customer.id,
+    currency: 'USD',
+    items: [{ sku: 'FUL-SKU-1', name: 'Fulfillment Widget', quantity: 2, unitPrice: 25 }],
+  });
+  const shipment2 = await commerce.shipments.create({
+    orderId: order2.id,
+    recipientName: 'Alex Buyer',
+    shippingAddress: '100 Main St, Reno, NV 89501',
+  });
+
+  const { pick: pick2 } = await call(checker, 'create_pick_task', {
+    orderId: order2.id,
+    orderItemId: order2.items[0].id,
+    warehouseId: wh.id,
+    sku: 'FUL-SKU-1',
+    sourceLocationId: pickLoc.id,
+    quantityRequested: '2',
+  });
+  const { pick: shortPick } = await call(checker, 'report_pick_short', {
+    pickId: pick2.id,
+    shortQuantity: '2',
+    reason: 'Damaged shelf units',
+  });
+  assert.equal(shortPick.status, 'short');
+
+  const { pack: pack2 } = await call(checker, 'create_pack_task', { orderId: order2.id });
+  const { pack: cancelledPack } = await call(checker, 'cancel_pack_task', {
+    packTaskId: pack2.id,
+  });
+  assert.equal(cancelledPack.status, 'cancelled');
+
+  const { ship: ship2 } = await call(checker, 'create_ship_task', {
+    orderId: order2.id,
+    shipmentId: shipment2.id,
+    packTaskId: pack2.id,
+    carrier: 'FedEx',
+  });
+  const { ship: cancelledShip } = await call(checker, 'cancel_ship_task', {
+    shipTaskId: ship2.id,
+  });
+  assert.equal(cancelledShip.status, 'cancelled');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});

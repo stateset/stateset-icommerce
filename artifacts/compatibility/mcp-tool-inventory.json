@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1200,
+  "totalTools": 1232,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1182
+      "count": 1214
     },
     {
       "name": "stateset-scaffold",
@@ -159,7 +159,7 @@
     },
     {
       "name": "fulfillment",
-      "count": 20
+      "count": 37
     },
     {
       "name": "general_ledger",
@@ -295,7 +295,7 @@
     },
     {
       "name": "serials",
-      "count": 10
+      "count": 25
     },
     {
       "name": "shipments",
@@ -397,18 +397,18 @@
     },
     {
       "name": "read",
-      "count": 570
+      "count": 571
     },
     {
       "name": "write",
-      "count": 478
+      "count": 509
     }
   ],
   "permissionCounts": {
     "admin": 128,
     "delete": 24,
-    "read": 570,
-    "write": 478
+    "read": 571,
+    "write": 509
   },
   "tools": [
     {
@@ -1699,6 +1699,15 @@
       "permission": "write"
     },
     {
+      "name": "activate_serial",
+      "description": "Activate a serial number to start warranty/service tracking.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__activate_serial",
+      "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
       "name": "activate_subscription_plan",
       "description": "Activate a subscription plan (make it available for new subscriptions). Requires --apply flag.",
       "serverName": "stateset-commerce",
@@ -1735,6 +1744,15 @@
       "permission": "write"
     },
     {
+      "name": "add_carton_item",
+      "description": "Add a SKU line item to a carton on an open pack task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_carton_item",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "add_customer_address",
       "description": "Add an address to a customer address book.",
       "serverName": "stateset-commerce",
@@ -1768,6 +1786,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__add_order_item",
       "policyDomain": "orders",
+      "permission": "write"
+    },
+    {
+      "name": "add_pack_carton",
+      "description": "Add a shipping carton/package to an open fulfillment pack task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_pack_carton",
+      "policyDomain": "fulfillment",
       "permission": "write"
     },
     {
@@ -2707,6 +2734,15 @@
       "permission": "read"
     },
     {
+      "name": "assign_pack_task",
+      "description": "Assign a fulfillment pack task to a packer or station.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__assign_pack_task",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "assign_pick_task",
       "description": "Assign a pick task.",
       "serverName": "stateset-commerce",
@@ -2722,6 +2758,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__assign_put_away",
       "policyDomain": "receiving",
+      "permission": "write"
+    },
+    {
+      "name": "assign_ship_task",
+      "description": "Assign a fulfillment ship task to a shipping operator or dock.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__assign_ship_task",
+      "policyDomain": "fulfillment",
       "permission": "write"
     },
     {
@@ -3013,6 +3058,15 @@
       "permission": "delete"
     },
     {
+      "name": "cancel_pack_task",
+      "description": "Cancel an open fulfillment pack task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__cancel_pack_task",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "cancel_payment",
       "description": "Cancel a payment before settlement is finalized.",
       "serverName": "stateset-commerce",
@@ -3073,6 +3127,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__cancel_return",
       "policyDomain": "returns",
+      "permission": "write"
+    },
+    {
+      "name": "cancel_ship_task",
+      "description": "Cancel an open fulfillment ship task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__cancel_ship_task",
+      "policyDomain": "fulfillment",
       "permission": "write"
     },
     {
@@ -3173,6 +3236,15 @@
       "qualifiedName": "mcp__stateset-commerce__certify_wasm_connector",
       "policyDomain": "connectors",
       "permission": "admin"
+    },
+    {
+      "name": "change_serial_status",
+      "description": "Transition a serial number status with optional reference, location, and owner.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__change_serial_status",
+      "policyDomain": "serials",
+      "permission": "write"
     },
     {
       "name": "charge_credit",
@@ -3499,12 +3571,30 @@
       "permission": "write"
     },
     {
+      "name": "complete_pack_task",
+      "description": "Complete and seal a fulfillment pack task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__complete_pack_task",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "complete_payment",
       "description": "Mark a payment as completed.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__complete_payment",
       "policyDomain": "payments",
+      "permission": "write"
+    },
+    {
+      "name": "complete_pick_task",
+      "description": "Complete a pick task with picked (and optional short) exact decimal quantities.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__complete_pick_task",
+      "policyDomain": "fulfillment",
       "permission": "write"
     },
     {
@@ -3559,6 +3649,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__complete_return",
       "policyDomain": "returns",
+      "permission": "write"
+    },
+    {
+      "name": "complete_ship_task",
+      "description": "Complete carrier handoff on a ship task and release picked stock allocation.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__complete_ship_task",
+      "policyDomain": "fulfillment",
       "permission": "write"
     },
     {
@@ -3676,6 +3775,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__confirm_reservation",
       "policyDomain": "inventory",
+      "permission": "write"
+    },
+    {
+      "name": "confirm_serial_reservation",
+      "description": "Confirm an active serial number reservation.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__confirm_serial_reservation",
+      "policyDomain": "serials",
       "permission": "write"
     },
     {
@@ -4129,6 +4237,15 @@
       "permission": "write"
     },
     {
+      "name": "create_pack_task",
+      "description": "Create a fulfillment pack task for an order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_pack_task",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "create_payment",
       "description": "Create a payment for an order.",
       "serverName": "stateset-commerce",
@@ -4171,6 +4288,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__create_payment_settlement_batch",
       "policyDomain": "payments",
+      "permission": "write"
+    },
+    {
+      "name": "create_pick_task",
+      "description": "Create a single warehouse pick task for an order line item.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_pick_task",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
+      "name": "create_picks_for_order",
+      "description": "Generate pick tasks atomically for every line item on an order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_picks_for_order",
+      "policyDomain": "fulfillment",
       "permission": "write"
     },
     {
@@ -4342,6 +4477,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__create_serial",
       "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
+      "name": "create_ship_task",
+      "description": "Create a carrier handoff ship task linked to a shipment and pack task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_ship_task",
+      "policyDomain": "fulfillment",
       "permission": "write"
     },
     {
@@ -8557,6 +8701,15 @@
       "permission": "write"
     },
     {
+      "name": "mark_carton_label_printed",
+      "description": "Mark a shipping carton label as printed.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__mark_carton_label_printed",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "mark_failed_payment",
       "description": "Mark a payment as failed with a required reason and optional failure code.",
       "serverName": "stateset-commerce",
@@ -8611,6 +8764,24 @@
       "permission": "write"
     },
     {
+      "name": "mark_serial_returned",
+      "description": "Mark a serial number as returned against an RMA return.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__mark_serial_returned",
+      "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
+      "name": "mark_serial_shipped",
+      "description": "Mark a serial number as shipped against a shipment.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__mark_serial_shipped",
+      "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
       "name": "mark_serial_sold",
       "description": "Mark a serial number as sold.",
       "serverName": "stateset-commerce",
@@ -8662,6 +8833,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__move_location_inventory",
       "policyDomain": "warehouse",
+      "permission": "write"
+    },
+    {
+      "name": "move_serial",
+      "description": "Move a serial number to another warehouse location.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__move_serial",
+      "policyDomain": "serials",
       "permission": "write"
     },
     {
@@ -8782,6 +8962,15 @@
       "permission": "write"
     },
     {
+      "name": "print_ship_task_label",
+      "description": "Attach a printed shipping label URL to a fulfillment ship task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__print_ship_task_label",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "process_bill_payment_run",
       "description": "Process a supplier payment run",
       "serverName": "stateset-commerce",
@@ -8832,6 +9021,15 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__quarantine_serial",
+      "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
+      "name": "quarantine_serials_for_lot",
+      "description": "Quarantine all available and reserved serial numbers belonging to a lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__quarantine_serials_for_lot",
       "policyDomain": "serials",
       "permission": "write"
     },
@@ -9205,6 +9403,33 @@
       "permission": "write"
     },
     {
+      "name": "release_serial_quarantine",
+      "description": "Release a quarantined serial number back to available stock.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__release_serial_quarantine",
+      "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
+      "name": "release_serial_reservation",
+      "description": "Release an open serial number reservation back to available inventory.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__release_serial_reservation",
+      "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
+      "name": "release_serials_quarantine_for_lot",
+      "description": "Release quarantine on all quarantined serial numbers belonging to a lot.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__release_serials_quarantine_for_lot",
+      "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
       "name": "remove_bill_item",
       "description": "Remove a line item from a draft or pending accounts payable bill.",
       "serverName": "stateset-commerce",
@@ -9313,6 +9538,15 @@
       "permission": "admin"
     },
     {
+      "name": "report_pick_short",
+      "description": "Report a shortage against an open pick task and mark it short.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__report_pick_short",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "reserve_cart_inventory",
       "description": "Reserve inventory for all cart items.",
       "serverName": "stateset-commerce",
@@ -9346,6 +9580,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__reserve_lot",
       "policyDomain": "lots",
+      "permission": "write"
+    },
+    {
+      "name": "reserve_serial",
+      "description": "Reserve a serial number for an order, cart, or other reference.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__reserve_serial",
+      "policyDomain": "serials",
       "permission": "write"
     },
     {
@@ -9490,6 +9733,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__revoke_print_station",
       "policyDomain": "print-stations",
+      "permission": "write"
+    },
+    {
+      "name": "scrap_serial",
+      "description": "Permanently scrap/destroy a serial number with an audit reason.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__scrap_serial",
+      "policyDomain": "serials",
       "permission": "write"
     },
     {
@@ -9817,6 +10069,15 @@
       "permission": "write"
     },
     {
+      "name": "start_pack_task",
+      "description": "Start a fulfillment pack task.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__start_pack_task",
+      "policyDomain": "fulfillment",
+      "permission": "write"
+    },
+    {
       "name": "start_pick_task",
       "description": "Start a pick task.",
       "serverName": "stateset-commerce",
@@ -10066,6 +10327,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__transfer_lot",
       "policyDomain": "lots",
+      "permission": "write"
+    },
+    {
+      "name": "transfer_serial_ownership",
+      "description": "Transfer ownership of a serial number to a new owner entity.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__transfer_serial_ownership",
+      "policyDomain": "serials",
       "permission": "write"
     },
     {
@@ -10501,6 +10771,15 @@
       "permission": "write"
     },
     {
+      "name": "update_serial",
+      "description": "Update status, location, lot, warranty, notes, or attributes on a serial number.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_serial",
+      "policyDomain": "serials",
+      "permission": "write"
+    },
+    {
       "name": "update_shipment",
       "description": "Update shipment fields or move through the native lifecycle. Preserves omitted fields and rejects invalid transitions or stale expectedVersion. Cancellation requires cancel_shipment.",
       "serverName": "stateset-commerce",
@@ -10624,6 +10903,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__validate_coupon",
       "policyDomain": "promotions",
+      "permission": "read"
+    },
+    {
+      "name": "validate_serial",
+      "description": "Validate a serial number string and return its current status and SKU.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__validate_serial",
+      "policyDomain": "serials",
       "permission": "read"
     },
     {

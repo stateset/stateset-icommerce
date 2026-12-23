@@ -802,15 +802,98 @@ macro_rules! dispatch {
             "fraud.update_rule" => {
                 $run!(ChangeFraudRule, execute_update_fraud_rule, execute_update_fraud_rule_async)
             }
+            "fulfillment.carton.add" => {
+                $run!(AddCartonCommand, execute_add_pack_carton, execute_add_pack_carton_async)
+            }
+            "fulfillment.carton.item.add" => {
+                $run!(AddCartonItemCommand, execute_add_carton_item, execute_add_carton_item_async)
+            }
+            "fulfillment.carton.mark_label_printed" => $run!(
+                CartonTarget,
+                execute_mark_carton_label_printed,
+                execute_mark_carton_label_printed_async
+            ),
+            "fulfillment.pack.assign" => {
+                $run!(
+                    AssignPackTaskCommand,
+                    execute_assign_pack_task,
+                    execute_assign_pack_task_async
+                )
+            }
+            "fulfillment.pack.cancel" => {
+                $run!(PackTaskTarget, execute_cancel_pack_task, execute_cancel_pack_task_async)
+            }
+            "fulfillment.pack.complete" => {
+                $run!(PackTaskTarget, execute_complete_pack_task, execute_complete_pack_task_async)
+            }
+            "fulfillment.pack.create" => {
+                $run!(
+                    CreatePackTaskCommand,
+                    execute_create_pack_task,
+                    execute_create_pack_task_async
+                )
+            }
+            "fulfillment.pack.start" => {
+                $run!(PackTaskTarget, execute_start_pack_task, execute_start_pack_task_async)
+            }
             "fulfillment.pick.assign" => {
                 $run!(AssignPickTask, execute_assign_pick_task, execute_assign_pick_task_async)
             }
             "fulfillment.pick.cancel" => {
                 $run!(PickTarget, execute_cancel_pick_task, execute_cancel_pick_task_async)
             }
+            "fulfillment.pick.complete" => $run!(
+                CompletePickTaskCommand,
+                execute_complete_pick_task,
+                execute_complete_pick_task_async
+            ),
+            "fulfillment.pick.create" => {
+                $run!(
+                    CreatePickTaskCommand,
+                    execute_create_pick_task,
+                    execute_create_pick_task_async
+                )
+            }
+            "fulfillment.pick.create_for_order" => $run!(
+                CreateOrderPicksCommand,
+                execute_create_picks_for_order,
+                execute_create_picks_for_order_async
+            ),
+            "fulfillment.pick.report_short" => $run!(
+                ReportPickShortCommand,
+                execute_report_pick_short,
+                execute_report_pick_short_async
+            ),
             "fulfillment.pick.start" => {
                 $run!(PickTarget, execute_start_pick_task, execute_start_pick_task_async)
             }
+            "fulfillment.ship.assign" => {
+                $run!(
+                    AssignShipTaskCommand,
+                    execute_assign_ship_task,
+                    execute_assign_ship_task_async
+                )
+            }
+            "fulfillment.ship.cancel" => {
+                $run!(ShipTaskTarget, execute_cancel_ship_task, execute_cancel_ship_task_async)
+            }
+            "fulfillment.ship.complete" => $run!(
+                CompleteShipTaskCommand,
+                execute_complete_ship_task,
+                execute_complete_ship_task_async
+            ),
+            "fulfillment.ship.create" => {
+                $run!(
+                    CreateShipTaskCommand,
+                    execute_create_ship_task,
+                    execute_create_ship_task_async
+                )
+            }
+            "fulfillment.ship.print_label" => $run!(
+                PrintShipLabelCommand,
+                execute_print_ship_task_label,
+                execute_print_ship_task_label_async
+            ),
             "fulfillment.wave.cancel" => $run!(
                 WaveTarget,
                 execute_cancel_fulfillment_wave,
@@ -1492,14 +1575,74 @@ macro_rules! dispatch {
             "segments.update" => {
                 $run!(ChangeSegment, execute_update_segment, execute_update_segment_async)
             }
+            "serials.activate" => {
+                $run!(SerialTarget, execute_activate_serial, execute_activate_serial_async)
+            }
             "serials.create" => {
                 $run!(CreateSerialNumber, execute_create_serial, execute_create_serial_async)
             }
+            "serials.lot.quarantine" => $run!(
+                QuarantineLot,
+                execute_quarantine_serials_for_lot,
+                execute_quarantine_serials_for_lot_async
+            ),
+            "serials.lot.release_quarantine" => $run!(
+                LotTarget,
+                execute_release_serials_quarantine_for_lot,
+                execute_release_serials_quarantine_for_lot_async
+            ),
+            "serials.move" => {
+                $run!(MoveSerialCommand, execute_move_serial, execute_move_serial_async)
+            }
+            "serials.ownership.transfer" => $run!(
+                TransferSerialOwnershipCommand,
+                execute_transfer_serial_ownership,
+                execute_transfer_serial_ownership_async
+            ),
             "serials.quarantine" => {
                 $run!(QuarantineSerial, execute_quarantine_serial, execute_quarantine_serial_async)
             }
+            "serials.release_quarantine" => $run!(
+                SerialTarget,
+                execute_release_serial_quarantine,
+                execute_release_serial_quarantine_async
+            ),
+            "serials.reservation.confirm" => $run!(
+                SerialReservationTarget,
+                execute_confirm_serial_reservation,
+                execute_confirm_serial_reservation_async
+            ),
+            "serials.reservation.release" => $run!(
+                SerialReservationTarget,
+                execute_release_serial_reservation,
+                execute_release_serial_reservation_async
+            ),
+            "serials.reserve" => {
+                $run!(ReserveSerialCommand, execute_reserve_serial, execute_reserve_serial_async)
+            }
+            "serials.return" => $run!(
+                ReturnSerialCommand,
+                execute_mark_serial_returned,
+                execute_mark_serial_returned_async
+            ),
+            "serials.scrap" => {
+                $run!(ScrapSerialCommand, execute_scrap_serial, execute_scrap_serial_async)
+            }
             "serials.sell" => {
                 $run!(SellSerial, execute_mark_serial_sold, execute_mark_serial_sold_async)
+            }
+            "serials.ship" => $run!(
+                ShipSerialCommand,
+                execute_mark_serial_shipped,
+                execute_mark_serial_shipped_async
+            ),
+            "serials.status.change" => $run!(
+                ChangeSerialStatusCommand,
+                execute_change_serial_status,
+                execute_change_serial_status_async
+            ),
+            "serials.update" => {
+                $run!(ChangeSerial, execute_update_serial, execute_update_serial_async)
             }
             "shipments.cancel" => {
                 $run!(ParcelTarget, execute_cancel_shipment, execute_cancel_shipment_async)

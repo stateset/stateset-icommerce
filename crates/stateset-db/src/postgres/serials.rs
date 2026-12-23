@@ -595,9 +595,19 @@ impl PgSerialRepository {
 
     pub async fn update_async(&self, id: Uuid, input: UpdateSerialNumber) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        input: UpdateSerialNumber,
+    ) -> Result<SerialNumber> {
         let now = Utc::now();
 
-        let serial = Self::load_for_update(&mut tx, id).await?;
+        let serial = Self::load_for_update(tx, id).await?;
 
         // A status change through `update` is a state-machine transition like
         // any other; a same-status "change" is a no-op.
@@ -643,10 +653,10 @@ impl PgSerialRepository {
 
         if let Some(to) = status_change {
             if serial.status == SerialStatus::Reserved {
-                Self::close_open_reservations(&mut tx, serial.id, now).await?;
+                Self::close_open_reservations(tx, serial.id, now).await?;
             }
             Self::record_history_tx(
-                &mut tx,
+                tx,
                 id,
                 SerialEventType::StatusChanged,
                 None,
@@ -685,9 +695,7 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, id).await
     }
 
     pub async fn list_async(&self, filter: SerialFilter) -> Result<Vec<SerialNumber>> {
@@ -846,11 +854,20 @@ impl PgSerialRepository {
 
     pub async fn change_status_async(&self, input: ChangeSerialStatus) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::change_status_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn change_status_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: ChangeSerialStatus,
+    ) -> Result<SerialNumber> {
         let now = Utc::now();
 
-        let serial = Self::load_for_update(&mut tx, input.serial_id).await?;
+        let serial = Self::load_for_update(tx, input.serial_id).await?;
 
-        Self::write_transition(&mut tx, &serial, input.new_status, now).await?;
+        Self::write_transition(tx, &serial, input.new_status, now).await?;
 
         sqlx::query(
             r#"
@@ -870,7 +887,7 @@ impl PgSerialRepository {
         .map_err(map_db_error)?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             input.serial_id,
             SerialEventType::StatusChanged,
             input.reference_type.as_deref(),
@@ -886,22 +903,24 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(input.serial_id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, input.serial_id).await
     }
 
     pub async fn reserve_async(&self, input: ReserveSerialNumber) -> Result<SerialReservation> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::reserve_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn reserve_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: ReserveSerialNumber,
+    ) -> Result<SerialReservation> {
         let now = Utc::now();
 
-        // Row lock: two concurrent reservations of one unit serialize here, and
-        // the loser sees `reserved` and is refused below.
-        let mut serial = Self::load_for_update(&mut tx, input.serial_id).await?;
+        let mut serial = Self::load_for_update(tx, input.serial_id).await?;
 
-        // Lazy expiry: a serial still `Reserved` by an expired, unconfirmed
-        // reservation is returned to stock in-line so the sweeper is not on the
-        // critical path of the next order.
         if serial.status == SerialStatus::Reserved {
             let stale = sqlx::query_as::<_, SerialReservationRow>(
                 r#"
@@ -918,9 +937,9 @@ impl PgSerialRepository {
             .map_err(map_db_error)?
             .map(Self::row_to_reservation);
             if let Some(stale) = stale {
-                Self::write_transition(&mut tx, &serial, SerialStatus::Available, now).await?;
+                Self::write_transition(tx, &serial, SerialStatus::Available, now).await?;
                 Self::record_history_tx(
-                    &mut tx,
+                    tx,
                     serial.id,
                     SerialEventType::Released,
                     Some(&stale.reference_type),
@@ -953,9 +972,7 @@ impl PgSerialRepository {
         )
         .await?;
 
-        // Legacy rows (pre-lifecycle reservations that were never consumed)
-        // must not hold the backstop key against this new reservation.
-        Self::close_open_reservations(&mut tx, serial.id, now).await?;
+        Self::close_open_reservations(tx, serial.id, now).await?;
 
         let id = Uuid::new_v4();
         let expires_at = input.expires_in_seconds.map(|secs| now + chrono::Duration::seconds(secs));
@@ -980,10 +997,10 @@ impl PgSerialRepository {
         .await
         .map_err(map_db_error)?;
 
-        Self::write_transition(&mut tx, &serial, SerialStatus::Reserved, now).await?;
+        Self::write_transition(tx, &serial, SerialStatus::Reserved, now).await?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             input.serial_id,
             SerialEventType::Reserved,
             Some(&input.reference_type),
@@ -1018,8 +1035,6 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(SerialReservation {
             id,
             serial_id: input.serial_id,
@@ -1035,19 +1050,25 @@ impl PgSerialRepository {
 
     pub async fn release_reservation_async(&self, reservation_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::release_reservation_tx(&mut tx, reservation_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn release_reservation_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        reservation_id: Uuid,
+    ) -> Result<()> {
         let now = Utc::now();
 
-        let reservation = Self::load_reservation_for_update(&mut tx, reservation_id).await?;
+        let reservation = Self::load_reservation_for_update(tx, reservation_id).await?;
         if reservation.released_at.is_some() {
             return Err(CommerceError::Conflict(format!(
                 "Reservation {reservation_id} is already closed (released, consumed or expired)"
             )));
         }
 
-        // The reservation may only be released while it still holds the serial.
-        // Once the unit shipped or sold the reservation was consumed; releasing
-        // it now must not flip a shipped unit back to `available`.
-        let serial = Self::load_for_update(&mut tx, reservation.serial_id).await?;
+        let serial = Self::load_for_update(tx, reservation.serial_id).await?;
         if serial.status != SerialStatus::Reserved {
             return Err(CommerceError::Conflict(format!(
                 "Reservation {reservation_id} cannot be released: serial {} ({}) is {}",
@@ -1070,10 +1091,10 @@ impl PgSerialRepository {
             )));
         }
 
-        Self::write_transition(&mut tx, &serial, SerialStatus::Available, now).await?;
+        Self::write_transition(tx, &serial, SerialStatus::Available, now).await?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             reservation.serial_id,
             SerialEventType::Released,
             Some(&reservation.reference_type),
@@ -1105,23 +1126,30 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(())
     }
 
     pub async fn confirm_reservation_async(&self, reservation_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        Self::confirm_reservation_tx(&mut tx, reservation_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn confirm_reservation_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        reservation_id: Uuid,
+    ) -> Result<()> {
         let now = Utc::now();
 
-        let reservation = Self::load_reservation_for_update(&mut tx, reservation_id).await?;
+        let reservation = Self::load_reservation_for_update(tx, reservation_id).await?;
         if reservation.released_at.is_some() {
             return Err(CommerceError::Conflict(format!(
                 "Reservation {reservation_id} is already closed (released, consumed or expired)"
             )));
         }
         if reservation.confirmed_at.is_some() {
-            return Ok(()); // Already confirmed — idempotent.
+            return Ok(());
         }
         if reservation.expires_at.is_some_and(|expires| now > expires) {
             return Err(CommerceError::Conflict(format!(
@@ -1130,7 +1158,7 @@ impl PgSerialRepository {
             )));
         }
 
-        let serial = Self::load_for_update(&mut tx, reservation.serial_id).await?;
+        let serial = Self::load_for_update(tx, reservation.serial_id).await?;
         if serial.status != SerialStatus::Reserved {
             return Err(CommerceError::Conflict(format!(
                 "Reservation {reservation_id} cannot be confirmed: serial {} ({}) is {}",
@@ -1169,7 +1197,6 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
 
@@ -1267,15 +1294,17 @@ impl PgSerialRepository {
 
     pub async fn move_serial_async(&self, input: MoveSerial) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
+        let result = Self::move_serial_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
 
-        let serial_row =
-            sqlx::query_as::<_, SerialRow>("SELECT * FROM serial_numbers WHERE id = $1")
-                .bind(input.serial_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        let serial = Self::row_to_serial(serial_row)?;
+    pub(super) async fn move_serial_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: MoveSerial,
+    ) -> Result<SerialNumber> {
+        let now = Utc::now();
+        let serial = Self::load_for_update(tx, input.serial_id).await?;
 
         sqlx::query(
             "UPDATE serial_numbers SET current_location_id = $1, updated_at = $2 WHERE id = $3",
@@ -1288,7 +1317,7 @@ impl PgSerialRepository {
         .map_err(map_db_error)?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             input.serial_id,
             SerialEventType::LocationChanged,
             None,
@@ -1321,9 +1350,7 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(input.serial_id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, input.serial_id).await
     }
 
     pub async fn transfer_ownership_async(
@@ -1331,11 +1358,19 @@ impl PgSerialRepository {
         input: TransferSerialOwnership,
     ) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::transfer_ownership_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn transfer_ownership_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: TransferSerialOwnership,
+    ) -> Result<SerialNumber> {
         let now = Utc::now();
+        let serial = Self::load_for_update(tx, input.serial_id).await?;
 
-        let serial = Self::load_for_update(&mut tx, input.serial_id).await?;
-
-        Self::write_transition(&mut tx, &serial, SerialStatus::Transferred, now).await?;
+        Self::write_transition(tx, &serial, SerialStatus::Transferred, now).await?;
 
         sqlx::query(
             "UPDATE serial_numbers SET current_owner_id = $1, current_owner_type = $2 WHERE id = $3",
@@ -1348,7 +1383,7 @@ impl PgSerialRepository {
         .map_err(map_db_error)?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             input.serial_id,
             SerialEventType::Transferred,
             input.reference_type.as_deref(),
@@ -1364,9 +1399,7 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(input.serial_id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, input.serial_id).await
     }
 
     pub async fn mark_sold_async(
@@ -1383,15 +1416,23 @@ impl PgSerialRepository {
 
     pub async fn mark_shipped_async(&self, id: Uuid, shipment_id: Uuid) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::mark_shipped_tx(&mut tx, id, shipment_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn mark_shipped_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        shipment_id: Uuid,
+    ) -> Result<SerialNumber> {
         let now = Utc::now();
+        let serial = Self::load_for_update(tx, id).await?;
 
-        let serial = Self::load_for_update(&mut tx, id).await?;
-
-        // Shipping consumes the open reservation (see write_transition).
-        Self::write_transition(&mut tx, &serial, SerialStatus::Shipped, now).await?;
+        Self::write_transition(tx, &serial, SerialStatus::Shipped, now).await?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             id,
             SerialEventType::Shipped,
             Some("shipment"),
@@ -1407,18 +1448,25 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, id).await
     }
 
     pub async fn mark_returned_async(&self, id: Uuid, return_id: Uuid) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::mark_returned_tx(&mut tx, id, return_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn mark_returned_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        return_id: Uuid,
+    ) -> Result<SerialNumber> {
         let now = Utc::now();
+        let serial = Self::load_for_update(tx, id).await?;
 
-        let serial = Self::load_for_update(&mut tx, id).await?;
-
-        Self::write_transition(&mut tx, &serial, SerialStatus::Returned, now).await?;
+        Self::write_transition(tx, &serial, SerialStatus::Returned, now).await?;
 
         sqlx::query(
             "UPDATE serial_numbers SET current_owner_id = NULL, current_owner_type = NULL WHERE id = $1",
@@ -1429,7 +1477,7 @@ impl PgSerialRepository {
         .map_err(map_db_error)?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             id,
             SerialEventType::Returned,
             Some("return"),
@@ -1445,23 +1493,23 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, id).await
     }
 
     /// Stamp `activated_at` (warranty start) in one transaction.
-    ///
-    /// Idempotent: a serial that is already activated is returned unchanged
-    /// rather than collecting a second `Activated` history row. A scrapped
-    /// unit no longer exists, so it cannot start a warranty; every other
-    /// status may activate (a unit is typically activated after it ships or
-    /// sells, but a distributor may activate stock it still holds).
     pub async fn activate_async(&self, id: Uuid) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
+        let result = Self::activate_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
 
-        let serial = Self::load_for_update(&mut tx, id).await?;
+    pub(super) async fn activate_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<SerialNumber> {
+        let now = Utc::now();
+        let serial = Self::load_for_update(tx, id).await?;
         if serial.status.is_terminal() {
             return Err(CommerceError::Conflict(format!(
                 "Serial {} ({}) cannot be activated: status is {}",
@@ -1469,7 +1517,7 @@ impl PgSerialRepository {
             )));
         }
         if serial.activated_at.is_some() {
-            return Ok(serial); // Already activated — no second history row.
+            return Ok(serial);
         }
 
         let rows = sqlx::query(
@@ -1490,7 +1538,7 @@ impl PgSerialRepository {
         }
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             id,
             SerialEventType::Activated,
             None,
@@ -1521,9 +1569,8 @@ impl PgSerialRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, id).await
     }
 
     pub async fn quarantine_async(&self, id: Uuid, reason: &str) -> Result<SerialNumber> {
@@ -1535,9 +1582,17 @@ impl PgSerialRepository {
 
     pub async fn release_quarantine_async(&self, id: Uuid) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let now = Utc::now();
+        let result = Self::release_quarantine_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
 
-        let serial = Self::load_for_update(&mut tx, id).await?;
+    pub(super) async fn release_quarantine_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<SerialNumber> {
+        let now = Utc::now();
+        let serial = Self::load_for_update(tx, id).await?;
         if serial.status != SerialStatus::Quarantined {
             return Err(CommerceError::Conflict(format!(
                 "Serial {} ({}) is not quarantined (status: {}); cannot release to available",
@@ -1545,10 +1600,10 @@ impl PgSerialRepository {
             )));
         }
 
-        Self::write_transition(&mut tx, &serial, SerialStatus::Available, now).await?;
+        Self::write_transition(tx, &serial, SerialStatus::Available, now).await?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             id,
             SerialEventType::QuarantineReleased,
             None,
@@ -1564,9 +1619,7 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, id).await
     }
 
     /// Quarantine every `Available` / `Reserved` serial of `lot_id` on the
@@ -1684,14 +1737,23 @@ impl PgSerialRepository {
 
     pub async fn scrap_async(&self, id: Uuid, reason: &str) -> Result<SerialNumber> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::scrap_tx(&mut tx, id, reason).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn scrap_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        reason: &str,
+    ) -> Result<SerialNumber> {
         let now = Utc::now();
+        let serial = Self::load_for_update(tx, id).await?;
 
-        let serial = Self::load_for_update(&mut tx, id).await?;
-
-        Self::write_transition(&mut tx, &serial, SerialStatus::Scrapped, now).await?;
+        Self::write_transition(tx, &serial, SerialStatus::Scrapped, now).await?;
 
         Self::record_history_tx(
-            &mut tx,
+            tx,
             id,
             SerialEventType::Scrapped,
             None,
@@ -1707,9 +1769,7 @@ impl PgSerialRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::load_for_update(tx, id).await
     }
 
     pub async fn get_history_async(

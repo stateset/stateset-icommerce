@@ -341,6 +341,782 @@ impl SqliteFulfillmentRepository {
         Ok(wave)
     }
 
+    pub(super) fn complete_pick_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CompletePick,
+    ) -> rusqlite::Result<PickTask> {
+        let now = Utc::now().to_rfc3339();
+        let short_qty = input.quantity_short.unwrap_or(Decimal::ZERO);
+        let status =
+            if short_qty > Decimal::ZERO { PickStatus::Short } else { PickStatus::Completed };
+        let pick_id_str = input.pick_id.to_string();
+
+        let (status_str, requested_str): (String, String) = tx
+            .query_row(
+                "SELECT status, quantity_requested FROM pick_tasks WHERE id = ?1",
+                params![pick_id_str],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::NotFound))
+                }
+                other => other,
+            })?;
+        let current_status: PickStatus = parse_enum_row(&status_str, "pick_task", "status")?;
+        let requested = parse_decimal_row(&requested_str, "pick_task", "quantity_requested")?;
+
+        if matches!(current_status, PickStatus::Completed | PickStatus::Short) {
+            return Self::read_pick_by_id_tx(tx, &pick_id_str);
+        }
+        if current_status == PickStatus::Cancelled {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError("Cannot complete a cancelled pick task".into()),
+            )));
+        }
+        if input.quantity_picked < Decimal::ZERO
+            || short_qty < Decimal::ZERO
+            || input.quantity_picked > requested
+            || short_qty > requested - input.quantity_picked
+        {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                CommerceError::ValidationError(format!(
+                    "Picked and short quantities must be nonnegative and total at most {} for pick task {}",
+                    requested, input.pick_id
+                )),
+            )));
+        }
+
+        tx.execute(
+            "UPDATE pick_tasks SET status = ?1, quantity_picked = ?2, quantity_short = ?3,
+             lot_id = COALESCE(?4, lot_id), serial_number = COALESCE(?5, serial_number),
+             completed_at = ?6 WHERE id = ?7",
+            params![
+                status.to_string(),
+                input.quantity_picked.to_string(),
+                short_qty.to_string(),
+                input.lot_id.map(|id| id.to_string()),
+                &input.serial_number,
+                now,
+                pick_id_str,
+            ],
+        )?;
+
+        let pick = Self::read_pick_by_id_tx(tx, &pick_id_str)?;
+        super::stock_guard::ensure_pick_location(tx, pick.warehouse_id, pick.source_location_id)
+            .map_err(Self::smuggle)?;
+        super::stock_guard::ensure_sellable(
+            tx,
+            &pick.sku,
+            pick.lot_id,
+            pick.serial_number.as_deref(),
+            Some(pick.source_location_id),
+        )
+        .map_err(Self::smuggle)?;
+        if let Some(wave_id) = pick.wave_id {
+            tx.execute(
+                "UPDATE waves SET completed_pick_count = completed_pick_count + 1 WHERE id = ?1",
+                params![wave_id.to_string()],
+            )?;
+        }
+        super::stock_custody::pick(tx, &pick, &now)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pick_task.completed",
+                aggregate_type: "pick_task",
+                aggregate_id: &pick_id_str,
+                payload: serde_json::json!({
+                    "pick_task_id": &pick_id_str,
+                    "wave_id": pick.wave_id.map(|w| w.to_string()),
+                    "order_id": pick.order_id.to_string(),
+                    "warehouse_id": pick.warehouse_id,
+                    "sku": &pick.sku,
+                    "source_location_id": pick.source_location_id,
+                    "quantity_requested": pick.quantity_requested.to_string(),
+                    "quantity_picked": pick.quantity_picked.to_string(),
+                    "quantity_short": pick.quantity_short.to_string(),
+                    "status": pick.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pick)
+    }
+
+    pub(super) fn report_short_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        short_qty: Decimal,
+        reason: &str,
+    ) -> rusqlite::Result<PickTask> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let (status_raw, requested_raw, picked_raw): (String, String, String) = tx
+            .query_row(
+                "SELECT status, quantity_requested, quantity_picked FROM pick_tasks WHERE id = ?1",
+                params![id_str],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Self::smuggle(CommerceError::NotFound),
+                other => other,
+            })?;
+        if !matches!(status_raw.as_str(), "pending" | "assigned" | "in_progress") {
+            return Err(Self::transition_conflict(
+                tx,
+                "pick_tasks",
+                "pick task",
+                &id_str,
+                "report a shortage on",
+            ));
+        }
+        let requested = parse_decimal_row(&requested_raw, "pick_task", "quantity_requested")?;
+        let picked = parse_decimal_row(&picked_raw, "pick_task", "quantity_picked")?;
+        if short_qty < Decimal::ZERO
+            || picked < Decimal::ZERO
+            || picked > requested
+            || short_qty > requested - picked
+        {
+            return Err(Self::smuggle(CommerceError::ValidationError(
+                "Short quantity must be nonnegative and fit the unpicked request".into(),
+            )));
+        }
+        let changed = tx.execute(
+            "UPDATE pick_tasks SET status = ?1, quantity_short = ?2, notes = ?3,
+             completed_at = ?4
+             WHERE id = ?5 AND status IN ('pending', 'assigned', 'in_progress')",
+            params![PickStatus::Short.to_string(), short_qty.to_string(), reason, now, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "pick_tasks",
+                "pick task",
+                &id_str,
+                "report a shortage on",
+            ));
+        }
+
+        let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
+        if let Some(wave_id) = pick.wave_id {
+            tx.execute(
+                "UPDATE waves SET completed_pick_count = completed_pick_count + 1 WHERE id = ?1",
+                params![wave_id.to_string()],
+            )?;
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pick_task.short_reported",
+                aggregate_type: "pick_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pick_task_id": &id_str,
+                    "wave_id": pick.wave_id.map(|w| w.to_string()),
+                    "order_id": pick.order_id.to_string(),
+                    "warehouse_id": pick.warehouse_id,
+                    "sku": &pick.sku,
+                    "quantity_short": pick.quantity_short.to_string(),
+                    "status": pick.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pick)
+    }
+
+    pub(super) fn create_pack_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreatePackTask,
+    ) -> rusqlite::Result<PackTask> {
+        let now = Utc::now().to_rfc3339();
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+
+        tx.execute(
+            "INSERT INTO pack_tasks (id, order_id, status, notes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![
+                id_str,
+                input.order_id.to_string(),
+                PackStatus::Pending.to_string(),
+                &input.notes,
+                now,
+            ],
+        )?;
+
+        let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pack_task.created",
+                aggregate_type: "pack_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pack_task_id": &id_str,
+                    "order_id": pack.order_id.to_string(),
+                    "status": pack.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pack)
+    }
+
+    pub(super) fn assign_pack_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        assigned_to: &str,
+    ) -> rusqlite::Result<PackTask> {
+        let id_str = id.to_string();
+        let changed = tx.execute(
+            "UPDATE pack_tasks SET assigned_to = ?1, status = ?2
+             WHERE id = ?3 AND status IN ('pending', 'ready_to_pack', 'assigned')",
+            params![assigned_to, PackStatus::Assigned.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "pack_tasks",
+                "pack task",
+                &id_str,
+                "assign",
+            ));
+        }
+        let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pack_task.assigned",
+                aggregate_type: "pack_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pack_task_id": &id_str,
+                    "order_id": pack.order_id.to_string(),
+                    "status": pack.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pack)
+    }
+
+    pub(super) fn start_pack_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PackTask> {
+        let now = Utc::now().to_rfc3339();
+        let id_str = id.to_string();
+        let changed = tx.execute(
+            "UPDATE pack_tasks SET status = ?1, started_at = ?2
+             WHERE id = ?3 AND status IN ('pending', 'ready_to_pack', 'assigned')",
+            params![PackStatus::InProgress.to_string(), now, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(tx, "pack_tasks", "pack task", &id_str, "start"));
+        }
+        let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pack_task.started",
+                aggregate_type: "pack_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pack_task_id": &id_str,
+                    "order_id": pack.order_id.to_string(),
+                    "status": pack.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pack)
+    }
+
+    pub(super) fn complete_pack_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PackTask> {
+        let now = Utc::now().to_rfc3339();
+        let id_str = id.to_string();
+        let changed = tx.execute(
+            "UPDATE pack_tasks SET status = ?1, completed_at = ?2
+             WHERE id = ?3 AND status IN ('pending', 'ready_to_pack', 'assigned', 'in_progress')",
+            params![PackStatus::Completed.to_string(), now, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "pack_tasks",
+                "pack task",
+                &id_str,
+                "complete",
+            ));
+        }
+        let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pack_task.completed",
+                aggregate_type: "pack_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pack_task_id": &id_str,
+                    "order_id": pack.order_id.to_string(),
+                    "carton_count": pack.carton_count,
+                    "status": pack.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pack)
+    }
+
+    pub(super) fn add_carton_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &AddCarton,
+    ) -> rusqlite::Result<Carton> {
+        let now = Utc::now().to_rfc3339();
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let pack_task_id = input.pack_task_id.to_string();
+        let carton_number = generate_carton_number();
+
+        Self::ensure_pack_open_tx(tx, &pack_task_id, "add a carton to")?;
+
+        tx.execute(
+            "INSERT INTO cartons (id, pack_task_id, carton_number, package_type, weight_kg, length_cm, width_cm, height_cm, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id_str,
+                pack_task_id,
+                carton_number,
+                input.package_type.to_string(),
+                input.weight_kg.map(|d| d.to_string()),
+                input.length_cm.map(|d| d.to_string()),
+                input.width_cm.map(|d| d.to_string()),
+                input.height_cm.map(|d| d.to_string()),
+                now,
+            ],
+        )?;
+
+        tx.execute(
+            "UPDATE pack_tasks SET carton_count = carton_count + 1 WHERE id = ?1",
+            params![pack_task_id],
+        )?;
+
+        let carton = Self::read_carton_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "carton.added",
+                aggregate_type: "carton",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "carton_id": &id_str,
+                    "pack_task_id": carton.pack_task_id.to_string(),
+                    "carton_number": &carton.carton_number,
+                    "package_type": carton.package_type.to_string(),
+                }),
+            },
+        )?;
+        Ok(carton)
+    }
+
+    pub(super) fn add_carton_item_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &AddCartonItem,
+    ) -> rusqlite::Result<CartonItem> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let carton_id = input.carton_id.to_string();
+
+        let pack_task_id: String = tx
+            .query_row(
+                "SELECT pack_task_id FROM cartons WHERE id = ?1",
+                params![carton_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Self::smuggle(CommerceError::NotFound),
+                other => other,
+            })?;
+        Self::ensure_pack_open_tx(tx, &pack_task_id, "add carton items to")?;
+
+        tx.execute(
+            "INSERT INTO carton_items (id, carton_id, sku, quantity, lot_id, serial_number)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id_str,
+                carton_id,
+                &input.sku,
+                input.quantity.to_string(),
+                input.lot_id.map(|id| id.to_string()),
+                &input.serial_number,
+            ],
+        )?;
+
+        let item = {
+            let mut stmt = tx.prepare("SELECT * FROM carton_items WHERE id = ?1")?;
+            let mut rows = stmt.query(params![id_str])?;
+            match rows.next()? {
+                Some(row) => Self::row_to_carton_item(row)?,
+                None => {
+                    return Err(Self::smuggle(CommerceError::DatabaseError(
+                        "Failed to create carton item".into(),
+                    )));
+                }
+            }
+        };
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "carton.item_added",
+                aggregate_type: "carton",
+                aggregate_id: &carton_id,
+                payload: serde_json::json!({
+                    "carton_item_id": &id_str,
+                    "carton_id": &carton_id,
+                    "pack_task_id": &pack_task_id,
+                    "sku": &item.sku,
+                    "quantity": item.quantity.to_string(),
+                    "lot_id": item.lot_id.map(|id| id.to_string()),
+                }),
+            },
+        )?;
+        Ok(item)
+    }
+
+    pub(super) fn mark_label_printed_tx(
+        tx: &rusqlite::Transaction<'_>,
+        carton_id: Uuid,
+    ) -> rusqlite::Result<Carton> {
+        let id_str = carton_id.to_string();
+        let changed =
+            tx.execute("UPDATE cartons SET label_printed = 1 WHERE id = ?1", params![id_str])?;
+        if changed == 0 {
+            return Err(Self::smuggle(CommerceError::NotFound));
+        }
+        let carton = Self::read_carton_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "carton.label_printed",
+                aggregate_type: "carton",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "carton_id": &id_str,
+                    "pack_task_id": carton.pack_task_id.to_string(),
+                    "carton_number": &carton.carton_number,
+                    "label_printed": carton.label_printed,
+                }),
+            },
+        )?;
+        Ok(carton)
+    }
+
+    pub(super) fn cancel_pack_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<PackTask> {
+        let id_str = id.to_string();
+        let changed = tx.execute(
+            "UPDATE pack_tasks SET status = ?1
+             WHERE id = ?2 AND status IN ('pending', 'ready_to_pack', 'assigned', 'in_progress')",
+            params![PackStatus::Cancelled.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "pack_tasks",
+                "pack task",
+                &id_str,
+                "cancel",
+            ));
+        }
+        let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "pack_task.cancelled",
+                aggregate_type: "pack_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "pack_task_id": &id_str,
+                    "order_id": pack.order_id.to_string(),
+                    "status": pack.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(pack)
+    }
+
+    pub(super) fn create_ship_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CreateShipTask,
+    ) -> rusqlite::Result<ShipTask> {
+        let now = Utc::now().to_rfc3339();
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+
+        tx.execute(
+            "INSERT INTO ship_tasks (id, order_id, shipment_id, pack_task_id, status, carrier, service_level, notes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![
+                id_str,
+                input.order_id.to_string(),
+                input.shipment_id.to_string(),
+                input.pack_task_id.to_string(),
+                ShipStatus::Pending.to_string(),
+                &input.carrier,
+                &input.service_level,
+                &input.notes,
+                now,
+            ],
+        )?;
+
+        let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ship_task.created",
+                aggregate_type: "ship_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ship_task_id": &id_str,
+                    "order_id": ship.order_id.to_string(),
+                    "shipment_id": ship.shipment_id.to_string(),
+                    "pack_task_id": ship.pack_task_id.to_string(),
+                    "carrier": &ship.carrier,
+                    "service_level": &ship.service_level,
+                    "status": ship.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(ship)
+    }
+
+    pub(super) fn assign_ship_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        assigned_to: &str,
+    ) -> rusqlite::Result<ShipTask> {
+        let id_str = id.to_string();
+        let changed = tx.execute(
+            "UPDATE ship_tasks SET assigned_to = ?1
+             WHERE id = ?2 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
+            params![assigned_to, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "ship_tasks",
+                "ship task",
+                &id_str,
+                "assign",
+            ));
+        }
+        let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ship_task.assigned",
+                aggregate_type: "ship_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ship_task_id": &id_str,
+                    "order_id": ship.order_id.to_string(),
+                    "shipment_id": ship.shipment_id.to_string(),
+                    "pack_task_id": ship.pack_task_id.to_string(),
+                    "status": ship.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(ship)
+    }
+
+    pub(super) fn print_label_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        label_url: &str,
+    ) -> rusqlite::Result<ShipTask> {
+        let id_str = id.to_string();
+        let changed = tx.execute(
+            "UPDATE ship_tasks SET status = ?1, label_url = ?2
+             WHERE id = ?3 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
+            params![ShipStatus::LabelPrinted.to_string(), label_url, id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "ship_tasks",
+                "ship task",
+                &id_str,
+                "print a label for",
+            ));
+        }
+        let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ship_task.label_printed",
+                aggregate_type: "ship_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ship_task_id": &id_str,
+                    "order_id": ship.order_id.to_string(),
+                    "shipment_id": ship.shipment_id.to_string(),
+                    "pack_task_id": ship.pack_task_id.to_string(),
+                    "status": ship.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(ship)
+    }
+
+    pub(super) fn complete_ship_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: &CompleteShip,
+    ) -> rusqlite::Result<ShipTask> {
+        let now = Utc::now().to_rfc3339();
+        let id_str = input.ship_task_id.to_string();
+        let changed = tx.execute(
+            "UPDATE ship_tasks SET status = ?1, tracking_number = ?2, shipping_cost = ?3, shipped_at = ?4
+             WHERE id = ?5 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
+            params![
+                ShipStatus::Shipped.to_string(),
+                &input.tracking_number,
+                input.shipping_cost.map(|d| d.to_string()),
+                now,
+                id_str,
+            ],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "ship_tasks",
+                "ship task",
+                &id_str,
+                "complete",
+            ));
+        }
+        let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+        super::stock_custody::ship(
+            tx,
+            ship.id,
+            ship.order_id.into(),
+            ship.pack_task_id,
+            input.shipped_by.as_deref(),
+            &now,
+        )?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ship_task.completed",
+                aggregate_type: "ship_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ship_task_id": &id_str,
+                    "order_id": ship.order_id.to_string(),
+                    "shipment_id": ship.shipment_id.to_string(),
+                    "pack_task_id": ship.pack_task_id.to_string(),
+                    "carrier": &ship.carrier,
+                    "shipping_cost": ship.shipping_cost.map(|d| d.to_string()),
+                    "status": ship.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(ship)
+    }
+
+    pub(super) fn cancel_ship_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<ShipTask> {
+        let id_str = id.to_string();
+        let changed = tx.execute(
+            "UPDATE ship_tasks SET status = ?1
+             WHERE id = ?2 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
+            params![ShipStatus::Cancelled.to_string(), id_str],
+        )?;
+        if changed == 0 {
+            return Err(Self::transition_conflict(
+                tx,
+                "ship_tasks",
+                "ship task",
+                &id_str,
+                "cancel",
+            ));
+        }
+        let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ship_task.cancelled",
+                aggregate_type: "ship_task",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "ship_task_id": &id_str,
+                    "order_id": ship.order_id.to_string(),
+                    "shipment_id": ship.shipment_id.to_string(),
+                    "pack_task_id": ship.pack_task_id.to_string(),
+                    "status": ship.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(ship)
+    }
+
+    pub(super) fn create_picks_for_order_tx(
+        tx: &rusqlite::Transaction<'_>,
+        order_id: OrderId,
+        warehouse_id: i32,
+    ) -> rusqlite::Result<Vec<PickTask>> {
+        let mut inputs = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, sku, name, quantity FROM order_items WHERE order_id = ?1")?;
+            let mut rows = stmt.query(params![order_id.to_string()])?;
+
+            while let Some(row) = rows.next()? {
+                let item_id_str: String = row.get(0)?;
+                let sku: String = row.get(1)?;
+                let name: Option<String> = row.get(2)?;
+                let qty: i32 = row.get(3)?;
+                let item_uuid =
+                    parse_uuid(&item_id_str, "order_item", "id").map_err(Self::smuggle)?;
+
+                let location_id: i32 = tx
+                    .query_row(
+                        "SELECT l.id FROM locations l
+                     JOIN location_inventory li ON l.id = li.location_id
+                     WHERE l.warehouse_id = ?1 AND li.sku = ?2 AND l.is_pickable = 1
+                     LIMIT 1",
+                        params![warehouse_id, sku],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(1);
+
+                inputs.push(CreatePickTask {
+                    wave_id: None,
+                    order_id,
+                    order_item_id: OrderItemId::from(item_uuid),
+                    warehouse_id,
+                    sku,
+                    product_name: name,
+                    source_location_id: location_id,
+                    quantity_requested: Decimal::from(qty),
+                    lot_id: None,
+                    serial_number: None,
+                    priority: None,
+                    notes: None,
+                });
+            }
+        }
+
+        let mut picks = Vec::with_capacity(inputs.len());
+        for input in &inputs {
+            picks.push(Self::insert_pick_tx(tx, input)?);
+        }
+        Ok(picks)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -540,7 +1316,7 @@ impl SqliteFulfillmentRepository {
     ///
     /// Shared by `create_pick` and `create_picks_for_order` so a multi-line
     /// order's picks are created by the same statement in one transaction.
-    fn insert_pick_tx(
+    pub(super) fn insert_pick_tx(
         tx: &rusqlite::Transaction<'_>,
         input: &CreatePickTask,
     ) -> std::result::Result<PickTask, rusqlite::Error> {
@@ -1032,207 +1808,12 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// same transaction as the status write, and the "already finalized" guard
     /// above returns early, so completing twice never moves stock twice.
     fn complete_pick(&self, input: CompletePick) -> Result<PickTask> {
-        let now = Utc::now().to_rfc3339();
-        let short_qty = input.quantity_short.unwrap_or(Decimal::ZERO);
-        let status =
-            if short_qty > Decimal::ZERO { PickStatus::Short } else { PickStatus::Completed };
-        let pick_id_str = input.pick_id.to_string();
-
-        // The status read, guards, pick UPDATE and wave-counter increment all run
-        // inside ONE `IMMEDIATE` transaction so concurrent completions serialize
-        // and only a real state transition folds into the wave counter.
-        with_immediate_transaction(&self.pool, |tx| {
-            let (status_str, requested_str): (String, String) = tx
-                .query_row(
-                    "SELECT status, quantity_requested FROM pick_tasks WHERE id = ?1",
-                    params![pick_id_str],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => {
-                        rusqlite::Error::ToSqlConversionFailure(Box::new(CommerceError::NotFound))
-                    }
-                    other => other,
-                })?;
-            let current_status: PickStatus = parse_enum_row(&status_str, "pick_task", "status")?;
-            let requested = parse_decimal_row(&requested_str, "pick_task", "quantity_requested")?;
-
-            // A pick that is already finalized (Completed/Short) has already
-            // incremented the wave's completed_pick_count; re-completing it must
-            // be an idempotent no-op, never a double-count.
-            if matches!(current_status, PickStatus::Completed | PickStatus::Short) {
-                return Self::read_pick_by_id_tx(tx, &pick_id_str);
-            }
-            // A cancelled pick cannot be completed.
-            if current_status == PickStatus::Cancelled {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError("Cannot complete a cancelled pick task".into()),
-                )));
-            }
-            // Picked and short units are disjoint claims against the request.
-            // Subtract after checking the picked bound to avoid an overflowing
-            // Decimal addition on malformed input.
-            if input.quantity_picked < Decimal::ZERO
-                || short_qty < Decimal::ZERO
-                || input.quantity_picked > requested
-                || short_qty > requested - input.quantity_picked
-            {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "Picked and short quantities must be nonnegative and total at most {} for pick task {}",
-                        requested, input.pick_id
-                    )),
-                )));
-            }
-
-            tx.execute(
-                "UPDATE pick_tasks SET status = ?1, quantity_picked = ?2, quantity_short = ?3,
-                 lot_id = COALESCE(?4, lot_id), serial_number = COALESCE(?5, serial_number),
-                 completed_at = ?6 WHERE id = ?7",
-                params![
-                    status.to_string(),
-                    input.quantity_picked.to_string(),
-                    short_qty.to_string(),
-                    input.lot_id.map(|id| id.to_string()),
-                    input.serial_number,
-                    now,
-                    pick_id_str,
-                ],
-            )?;
-
-            let pick = Self::read_pick_by_id_tx(tx, &pick_id_str)?;
-            super::stock_guard::ensure_pick_location(
-                tx,
-                pick.warehouse_id,
-                pick.source_location_id,
-            )
-            .map_err(Self::smuggle)?;
-            super::stock_guard::ensure_sellable(
-                tx,
-                &pick.sku,
-                pick.lot_id,
-                pick.serial_number.as_deref(),
-                Some(pick.source_location_id),
-            )
-            .map_err(Self::smuggle)?;
-            if let Some(wave_id) = pick.wave_id {
-                tx.execute(
-                    "UPDATE waves SET completed_pick_count = completed_pick_count + 1 WHERE id = ?1",
-                    params![wave_id.to_string()],
-                )?;
-            }
-            super::stock_custody::pick(tx, &pick, &now)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pick_task.completed",
-                    aggregate_type: "pick_task",
-                    aggregate_id: &pick_id_str,
-                    payload: serde_json::json!({
-                        "pick_task_id": &pick_id_str,
-                        "wave_id": pick.wave_id.map(|w| w.to_string()),
-                        "order_id": pick.order_id.to_string(),
-                        "warehouse_id": pick.warehouse_id,
-                        "sku": &pick.sku,
-                        "source_location_id": pick.source_location_id,
-                        "quantity_requested": pick.quantity_requested.to_string(),
-                        "quantity_picked": pick.quantity_picked.to_string(),
-                        "quantity_short": pick.quantity_short.to_string(),
-                        "status": pick.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pick)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::complete_pick_tx(tx, &input))
     }
 
-    /// Report a shortage against a pick task, finalizing it as
-    /// [`PickStatus::Short`].
-    ///
-    /// Legal from `Pending`/`Assigned`/`InProgress` only — the terminal states
-    /// (`Completed`/`Short`/`Cancelled`) are refused, so a completed pick can no
-    /// longer be silently rewritten as short.
-    ///
-    /// `Short` is a finalized outcome exactly like `Completed` (both end a pick
-    /// for `is_order_ready_to_pack`), so — like `complete_pick` — the wave's
-    /// `completed_pick_count` is incremented in the same transaction, and only
-    /// when the guarded UPDATE actually transitioned the row.
     fn report_short(&self, id: Uuid, short_qty: Decimal, reason: &str) -> Result<PickTask> {
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-
         with_immediate_transaction(&self.pool, |tx| {
-            let (status_raw, requested_raw, picked_raw): (String, String, String) = tx
-                .query_row(
-                    "SELECT status, quantity_requested, quantity_picked FROM pick_tasks WHERE id = ?1",
-                    params![id_str],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => Self::smuggle(CommerceError::NotFound),
-                    other => other,
-                })?;
-            if !matches!(status_raw.as_str(), "pending" | "assigned" | "in_progress") {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pick_tasks",
-                    "pick task",
-                    &id_str,
-                    "report a shortage on",
-                ));
-            }
-            let requested = parse_decimal_row(&requested_raw, "pick_task", "quantity_requested")?;
-            let picked = parse_decimal_row(&picked_raw, "pick_task", "quantity_picked")?;
-            if short_qty < Decimal::ZERO
-                || picked < Decimal::ZERO
-                || picked > requested
-                || short_qty > requested - picked
-            {
-                return Err(Self::smuggle(CommerceError::ValidationError(
-                    "Short quantity must be nonnegative and fit the unpicked request".into(),
-                )));
-            }
-            let changed = tx.execute(
-                "UPDATE pick_tasks SET status = ?1, quantity_short = ?2, notes = ?3,
-                 completed_at = ?4
-                 WHERE id = ?5 AND status IN ('pending', 'assigned', 'in_progress')",
-                params![PickStatus::Short.to_string(), short_qty.to_string(), reason, now, id_str,],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pick_tasks",
-                    "pick task",
-                    &id_str,
-                    "report a shortage on",
-                ));
-            }
-
-            let pick = Self::read_pick_by_id_tx(tx, &id_str)?;
-            if let Some(wave_id) = pick.wave_id {
-                tx.execute(
-                    "UPDATE waves SET completed_pick_count = completed_pick_count + 1 WHERE id = ?1",
-                    params![wave_id.to_string()],
-                )?;
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pick_task.short_reported",
-                    aggregate_type: "pick_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pick_task_id": &id_str,
-                        "wave_id": pick.wave_id.map(|w| w.to_string()),
-                        "order_id": pick.order_id.to_string(),
-                        "warehouse_id": pick.warehouse_id,
-                        "sku": &pick.sku,
-                        "quantity_short": pick.quantity_short.to_string(),
-                        "status": pick.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pick)
+            Self::report_short_tx(tx, id, short_qty, reason)
         })
     }
 
@@ -1297,39 +1878,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     // ========================================================================
 
     fn create_pack(&self, input: CreatePackTask) -> Result<PackTask> {
-        let now = Utc::now().to_rfc3339();
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO pack_tasks (id, order_id, status, notes, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                params![
-                    id_str,
-                    input.order_id.to_string(),
-                    PackStatus::Pending.to_string(),
-                    input.notes,
-                    now,
-                ],
-            )?;
-
-            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pack_task.created",
-                    aggregate_type: "pack_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pack_task_id": &id_str,
-                        "order_id": pack.order_id.to_string(),
-                        "status": pack.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pack)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_pack_tx(tx, &input))
     }
 
     fn get_pack(&self, id: Uuid) -> Result<Option<PackTask>> {
@@ -1388,250 +1937,23 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// silently left the status untouched, so the two backends disagreed about
     /// what an assigned pack task looks like.
     fn assign_pack(&self, id: Uuid, assigned_to: &str) -> Result<PackTask> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE pack_tasks SET assigned_to = ?1, status = ?2
-                 WHERE id = ?3 AND status IN ('pending', 'ready_to_pack', 'assigned')",
-                params![assigned_to, PackStatus::Assigned.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pack_tasks",
-                    "pack task",
-                    &id_str,
-                    "assign",
-                ));
-            }
-            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pack_task.assigned",
-                    aggregate_type: "pack_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pack_task_id": &id_str,
-                        "order_id": pack.order_id.to_string(),
-                        "status": pack.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pack)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::assign_pack_tx(tx, id, assigned_to))
     }
 
-    /// Start a pack task.
-    ///
-    /// Legal from `Pending`/`ReadyToPack`/`Assigned`; re-starting an in-progress
-    /// pack would reset `started_at`, and a completed or cancelled pack task is
-    /// terminal.
     fn start_pack(&self, id: Uuid) -> Result<PackTask> {
-        let now = Utc::now().to_rfc3339();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE pack_tasks SET status = ?1, started_at = ?2
-                 WHERE id = ?3 AND status IN ('pending', 'ready_to_pack', 'assigned')",
-                params![PackStatus::InProgress.to_string(), now, id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pack_tasks",
-                    "pack task",
-                    &id_str,
-                    "start",
-                ));
-            }
-            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pack_task.started",
-                    aggregate_type: "pack_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pack_task_id": &id_str,
-                        "order_id": pack.order_id.to_string(),
-                        "status": pack.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pack)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::start_pack_tx(tx, id))
     }
 
-    /// Complete a pack task.
-    ///
-    /// Legal from any open status (`Pending`/`ReadyToPack`/`Assigned`/
-    /// `InProgress`) — packing need not be explicitly started — but refused for
-    /// the terminal `Completed`/`Cancelled`: re-completing rewrote
-    /// `completed_at`, and completing a cancelled pack task resurrected it and
-    /// made `is_order_ready_to_ship` true for an order nobody packed.
     fn complete_pack(&self, id: Uuid) -> Result<PackTask> {
-        let now = Utc::now().to_rfc3339();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE pack_tasks SET status = ?1, completed_at = ?2
-                 WHERE id = ?3 AND status IN ('pending', 'ready_to_pack', 'assigned', 'in_progress')",
-                params![PackStatus::Completed.to_string(), now, id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pack_tasks",
-                    "pack task",
-                    &id_str,
-                    "complete",
-                ));
-            }
-            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pack_task.completed",
-                    aggregate_type: "pack_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pack_task_id": &id_str,
-                        "order_id": pack.order_id.to_string(),
-                        "carton_count": pack.carton_count,
-                        "status": pack.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pack)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::complete_pack_tx(tx, id))
     }
 
-    /// Add a carton to a pack task.
-    ///
-    /// The carton INSERT and the `pack_tasks.carton_count` increment are one
-    /// transaction: on a bare connection a failure between them left a carton
-    /// the pack task's count did not know about. The pack task must still be
-    /// open — cartons cannot be added to a completed or cancelled one.
     fn add_carton(&self, input: AddCarton) -> Result<Carton> {
-        let now = Utc::now().to_rfc3339();
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let pack_task_id = input.pack_task_id.to_string();
-        let carton_number = generate_carton_number();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            Self::ensure_pack_open_tx(tx, &pack_task_id, "add a carton to")?;
-
-            tx.execute(
-                "INSERT INTO cartons (id, pack_task_id, carton_number, package_type, weight_kg, length_cm, width_cm, height_cm, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    id_str,
-                    pack_task_id,
-                    carton_number,
-                    input.package_type.to_string(),
-                    input.weight_kg.map(|d| d.to_string()),
-                    input.length_cm.map(|d| d.to_string()),
-                    input.width_cm.map(|d| d.to_string()),
-                    input.height_cm.map(|d| d.to_string()),
-                    now,
-                ],
-            )?;
-
-            // Update carton count
-            tx.execute(
-                "UPDATE pack_tasks SET carton_count = carton_count + 1 WHERE id = ?1",
-                params![pack_task_id],
-            )?;
-
-            let carton = Self::read_carton_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "carton.added",
-                    aggregate_type: "carton",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "carton_id": &id_str,
-                        "pack_task_id": carton.pack_task_id.to_string(),
-                        "carton_number": &carton.carton_number,
-                        "package_type": carton.package_type.to_string(),
-                    }),
-                },
-            )?;
-            Ok(carton)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::add_carton_tx(tx, &input))
     }
 
-    /// Add an item to a carton.
-    ///
-    /// Refused once the owning pack task is completed or cancelled — the
-    /// carton's contents are then a sealed record of what shipped.
     fn add_carton_item(&self, input: AddCartonItem) -> Result<CartonItem> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let carton_id = input.carton_id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let pack_task_id: String = tx
-                .query_row(
-                    "SELECT pack_task_id FROM cartons WHERE id = ?1",
-                    params![carton_id],
-                    |row| row.get(0),
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => Self::smuggle(CommerceError::NotFound),
-                    other => other,
-                })?;
-            Self::ensure_pack_open_tx(tx, &pack_task_id, "add carton items to")?;
-
-            tx.execute(
-                "INSERT INTO carton_items (id, carton_id, sku, quantity, lot_id, serial_number)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    id_str,
-                    carton_id,
-                    input.sku,
-                    input.quantity.to_string(),
-                    input.lot_id.map(|id| id.to_string()),
-                    input.serial_number,
-                ],
-            )?;
-
-            let item = {
-                let mut stmt = tx.prepare("SELECT * FROM carton_items WHERE id = ?1")?;
-                let mut rows = stmt.query(params![id_str])?;
-                match rows.next()? {
-                    Some(row) => Self::row_to_carton_item(row)?,
-                    None => {
-                        return Err(Self::smuggle(CommerceError::DatabaseError(
-                            "Failed to create carton item".into(),
-                        )));
-                    }
-                }
-            };
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "carton.item_added",
-                    aggregate_type: "carton",
-                    aggregate_id: &carton_id,
-                    payload: serde_json::json!({
-                        "carton_item_id": &id_str,
-                        "carton_id": &carton_id,
-                        "pack_task_id": &pack_task_id,
-                        "sku": &item.sku,
-                        "quantity": item.quantity.to_string(),
-                        "lot_id": item.lot_id.map(|id| id.to_string()),
-                    }),
-                },
-            )?;
-            Ok(item)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::add_carton_item_tx(tx, &input))
     }
 
     fn get_cartons(&self, pack_task_id: Uuid) -> Result<Vec<Carton>> {
@@ -1662,72 +1984,11 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     }
 
     fn mark_label_printed(&self, carton_id: Uuid) -> Result<Carton> {
-        let id_str = carton_id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed =
-                tx.execute("UPDATE cartons SET label_printed = 1 WHERE id = ?1", params![id_str])?;
-            if changed == 0 {
-                return Err(Self::smuggle(CommerceError::NotFound));
-            }
-            let carton = Self::read_carton_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "carton.label_printed",
-                    aggregate_type: "carton",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "carton_id": &id_str,
-                        "pack_task_id": carton.pack_task_id.to_string(),
-                        "carton_number": &carton.carton_number,
-                        "label_printed": carton.label_printed,
-                    }),
-                },
-            )?;
-            Ok(carton)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::mark_label_printed_tx(tx, carton_id))
     }
 
-    /// Cancel a pack task.
-    ///
-    /// Legal from any open status; refused for `Completed` (its cartons already
-    /// exist and its order counts as ready to ship) and for an already
-    /// `Cancelled` task.
     fn cancel_pack(&self, id: Uuid) -> Result<PackTask> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE pack_tasks SET status = ?1
-                 WHERE id = ?2 AND status IN ('pending', 'ready_to_pack', 'assigned', 'in_progress')",
-                params![PackStatus::Cancelled.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "pack_tasks",
-                    "pack task",
-                    &id_str,
-                    "cancel",
-                ));
-            }
-            let pack = Self::read_pack_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "pack_task.cancelled",
-                    aggregate_type: "pack_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "pack_task_id": &id_str,
-                        "order_id": pack.order_id.to_string(),
-                        "status": pack.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(pack)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_pack_tx(tx, id))
     }
 
     /// Count pack tasks matching `filter` (same filters as `list_packs`).
@@ -1763,47 +2024,7 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     // ========================================================================
 
     fn create_ship(&self, input: CreateShipTask) -> Result<ShipTask> {
-        let now = Utc::now().to_rfc3339();
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO ship_tasks (id, order_id, shipment_id, pack_task_id, status, carrier, service_level, notes, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-                params![
-                    id_str,
-                    input.order_id.to_string(),
-                    input.shipment_id.to_string(),
-                    input.pack_task_id.to_string(),
-                    ShipStatus::Pending.to_string(),
-                    input.carrier,
-                    input.service_level,
-                    input.notes,
-                    now,
-                ],
-            )?;
-
-            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ship_task.created",
-                    aggregate_type: "ship_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "ship_task_id": &id_str,
-                        "order_id": ship.order_id.to_string(),
-                        "shipment_id": ship.shipment_id.to_string(),
-                        "pack_task_id": ship.pack_task_id.to_string(),
-                        "carrier": &ship.carrier,
-                        "service_level": &ship.service_level,
-                        "status": ship.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(ship)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::create_ship_tx(tx, &input))
     }
 
     fn get_ship(&self, id: Uuid) -> Result<Option<ShipTask>> {
@@ -1860,195 +2081,19 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
     /// Legal from `Pending`/`ReadyToShip`/`LabelPrinted`; a shipped or
     /// cancelled task is terminal and cannot change hands.
     fn assign_ship(&self, id: Uuid, assigned_to: &str) -> Result<ShipTask> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE ship_tasks SET assigned_to = ?1
-                 WHERE id = ?2 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
-                params![assigned_to, id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "ship_tasks",
-                    "ship task",
-                    &id_str,
-                    "assign",
-                ));
-            }
-            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ship_task.assigned",
-                    aggregate_type: "ship_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "ship_task_id": &id_str,
-                        "order_id": ship.order_id.to_string(),
-                        "shipment_id": ship.shipment_id.to_string(),
-                        "pack_task_id": ship.pack_task_id.to_string(),
-                        "status": ship.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(ship)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::assign_ship_tx(tx, id, assigned_to))
     }
 
-    /// Record a printed shipping label.
-    ///
-    /// Legal from `Pending`/`ReadyToShip`/`LabelPrinted` (a re-print carries a
-    /// new `label_url`); refused once the package is shipped or the task is
-    /// cancelled, where a new label would contradict the carrier handoff.
     fn print_label(&self, id: Uuid, label_url: &str) -> Result<ShipTask> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE ship_tasks SET status = ?1, label_url = ?2
-                 WHERE id = ?3 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
-                params![ShipStatus::LabelPrinted.to_string(), label_url, id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "ship_tasks",
-                    "ship task",
-                    &id_str,
-                    "print a label for",
-                ));
-            }
-            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ship_task.label_printed",
-                    aggregate_type: "ship_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "ship_task_id": &id_str,
-                        "order_id": ship.order_id.to_string(),
-                        "shipment_id": ship.shipment_id.to_string(),
-                        "pack_task_id": ship.pack_task_id.to_string(),
-                        "status": ship.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(ship)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::print_label_tx(tx, id, label_url))
     }
 
-    /// Complete a ship task (carrier handoff).
-    ///
-    /// Legal from `Pending`/`ReadyToShip`/`LabelPrinted`. Re-shipping an
-    /// already-shipped task used to overwrite its tracking number, cost and
-    /// `shipped_at`, and a cancelled task could be shipped.
-    /// Complete a ship task: the package is tendered to the carrier.
-    ///
-    /// **Stock effect**: the units in the pack task's cartons leave the
-    /// warehouse balance — `on_hand` and `allocated` both fall by the shipped
-    /// quantity, releasing exactly the allocation the picks created. A pack task
-    /// with no carton items has nothing to consume and moves no stock (the
-    /// cartons *are* the record of what went in the box). The movements run on
-    /// the same transaction as the status write, and the guarded UPDATE matches
-    /// zero rows on a second attempt, so a re-ship never double-decrements.
     fn complete_ship(&self, input: CompleteShip) -> Result<ShipTask> {
-        let now = Utc::now().to_rfc3339();
-        let id_str = input.ship_task_id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE ship_tasks SET status = ?1, tracking_number = ?2, shipping_cost = ?3, shipped_at = ?4
-                 WHERE id = ?5 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
-                params![
-                    ShipStatus::Shipped.to_string(),
-                    input.tracking_number,
-                    input.shipping_cost.map(|d| d.to_string()),
-                    now,
-                    id_str,
-                ],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "ship_tasks",
-                    "ship task",
-                    &id_str,
-                    "complete",
-                ));
-            }
-            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
-            super::stock_custody::ship(
-                tx,
-                ship.id,
-                ship.order_id.into(),
-                ship.pack_task_id,
-                input.shipped_by.as_deref(),
-                &now,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ship_task.completed",
-                    aggregate_type: "ship_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "ship_task_id": &id_str,
-                        "order_id": ship.order_id.to_string(),
-                        "shipment_id": ship.shipment_id.to_string(),
-                        "pack_task_id": ship.pack_task_id.to_string(),
-                        "carrier": &ship.carrier,
-                        "shipping_cost": ship.shipping_cost.map(|d| d.to_string()),
-                        "status": ship.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(ship)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::complete_ship_tx(tx, &input))
     }
 
-    /// Cancel a ship task.
-    ///
-    /// Legal from `Pending`/`ReadyToShip`/`LabelPrinted`; a package already
-    /// tendered to the carrier cannot be un-shipped by a status flip.
     fn cancel_ship(&self, id: Uuid) -> Result<ShipTask> {
-        let id_str = id.to_string();
-
-        with_immediate_transaction(&self.pool, |tx| {
-            let changed = tx.execute(
-                "UPDATE ship_tasks SET status = ?1
-                 WHERE id = ?2 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
-                params![ShipStatus::Cancelled.to_string(), id_str],
-            )?;
-            if changed == 0 {
-                return Err(Self::transition_conflict(
-                    tx,
-                    "ship_tasks",
-                    "ship task",
-                    &id_str,
-                    "cancel",
-                ));
-            }
-            let ship = Self::read_ship_by_id_tx(tx, &id_str)?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "ship_task.cancelled",
-                    aggregate_type: "ship_task",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "ship_task_id": &id_str,
-                        "order_id": ship.order_id.to_string(),
-                        "shipment_id": ship.shipment_id.to_string(),
-                        "pack_task_id": ship.pack_task_id.to_string(),
-                        "status": ship.status.to_string(),
-                    }),
-                },
-            )?;
-            Ok(ship)
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::cancel_ship_tx(tx, id))
     }
 
     /// Count ship tasks matching `filter` (same filters as `list_ships`).
@@ -2088,64 +2133,8 @@ impl FulfillmentRepository for SqliteFulfillmentRepository {
         order_id: OrderId,
         warehouse_id: i32,
     ) -> Result<Vec<PickTask>> {
-        let conn = self.conn()?;
-
-        let mut inputs = Vec::new();
-        {
-            // Get order items
-            let mut stmt = conn
-                .prepare("SELECT id, sku, name, quantity FROM order_items WHERE order_id = ?1")
-                .map_err(map_db_error)?;
-
-            let mut rows = stmt.query(params![order_id.to_string()]).map_err(map_db_error)?;
-
-            while let Some(row) = rows.next().map_err(map_db_error)? {
-                let item_id_str: String = row.get(0).map_err(map_db_error)?;
-                let sku: String = row.get(1).map_err(map_db_error)?;
-                let name: Option<String> = row.get(2).map_err(map_db_error)?;
-                let qty: i32 = row.get(3).map_err(map_db_error)?;
-
-                // Find a location with inventory
-                let location_id: i32 = conn
-                    .query_row(
-                        "SELECT l.id FROM locations l
-                     JOIN location_inventory li ON l.id = li.location_id
-                     WHERE l.warehouse_id = ?1 AND li.sku = ?2 AND l.is_pickable = 1
-                     LIMIT 1",
-                        params![warehouse_id, sku],
-                        |row| row.get(0),
-                    )
-                    .unwrap_or(1); // Default to location 1 if not found
-
-                inputs.push(CreatePickTask {
-                    wave_id: None,
-                    order_id,
-                    order_item_id: OrderItemId::from(parse_uuid(&item_id_str, "order_item", "id")?),
-                    warehouse_id,
-                    sku,
-                    product_name: name,
-                    source_location_id: location_id,
-                    quantity_requested: Decimal::from(qty),
-                    lot_id: None,
-                    serial_number: None,
-                    priority: None,
-                    notes: None,
-                });
-            }
-        }
-
-        drop(conn);
-
-        // One transaction for the whole order: a failure part-way through used
-        // to leave an order half-picked, with picks for some lines and none for
-        // the rest — and `is_order_ready_to_pack` would then report the order
-        // ready because the missing lines have no pick task to be incomplete.
         with_immediate_transaction(&self.pool, |tx| {
-            let mut picks = Vec::with_capacity(inputs.len());
-            for input in &inputs {
-                picks.push(Self::insert_pick_tx(tx, input)?);
-            }
-            Ok(picks)
+            Self::create_picks_for_order_tx(tx, order_id, warehouse_id)
         })
     }
 

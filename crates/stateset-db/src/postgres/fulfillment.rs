@@ -135,30 +135,8 @@ impl PgFulfillmentRepository {
     /// A 0-row UPDATE means the guard rejected the write: the row is either gone
     /// (`NotFound`) or in a status the transition does not allow (`Conflict`,
     /// naming the status). Otherwise the row is read back inside the same
-    /// transaction, which is then committed. `table` and `entity` are always
-    /// in-crate literals, never caller input.
-    #[allow(clippy::too_many_arguments)]
-    async fn finish_transition<T, R>(
-        mut tx: sqlx::Transaction<'_, Postgres>,
-        changed: u64,
-        table: &str,
-        entity: &str,
-        id: Uuid,
-        action: &str,
-        map: impl FnOnce(R) -> Result<T>,
-        build_fact: impl FnOnce(&T) -> (&'static str, &'static str, serde_json::Value),
-    ) -> Result<T>
-    where
-        R: for<'r> FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
-    {
-        let value = Self::transition_result_tx(
-            &mut tx, changed, table, entity, id, action, map, build_fact,
-        )
-        .await?;
-        tx.commit().await.map_err(map_db_error)?;
-        Ok(value)
-    }
-
+    /// transaction. `table` and `entity` are always in-crate literals, never
+    /// caller input.
     #[allow(clippy::too_many_arguments)]
     async fn transition_result_tx<T, R>(
         tx: &mut sqlx::Transaction<'_, Postgres>,
@@ -864,9 +842,16 @@ impl PgFulfillmentRepository {
     /// transaction.
     pub async fn create_pick_async(&self, input: CreatePickTask) -> Result<PickTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let pick = Self::insert_pick_on(tx.as_mut(), &input).await?;
+        let pick = Self::create_pick_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(pick)
+    }
+
+    pub(super) async fn create_pick_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CreatePickTask,
+    ) -> Result<PickTask> {
+        Self::insert_pick_on(tx.as_mut(), &input).await
     }
 
     pub async fn get_pick_async(&self, id: Uuid) -> Result<Option<PickTask>> {
@@ -1034,16 +1019,20 @@ impl PgFulfillmentRepository {
     /// finalized" guard returns early, so completing twice never moves stock
     /// twice.
     pub async fn complete_pick_async(&self, input: CompletePick) -> Result<PickTask> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let pick = Self::complete_pick_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(pick)
+    }
+
+    pub(super) async fn complete_pick_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CompletePick,
+    ) -> Result<PickTask> {
         let now = Utc::now();
         let short_qty = input.quantity_short.unwrap_or(Decimal::ZERO);
         let status =
             if short_qty > Decimal::ZERO { PickStatus::Short } else { PickStatus::Completed };
-
-        // The status read, guards, pick UPDATE and wave-counter increment all run
-        // inside one transaction (with `SELECT ... FOR UPDATE`) so concurrent
-        // completions serialize and only a real state transition folds into the
-        // wave counter.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         let (status_str, requested): (String, Decimal) = sqlx::query_as(
             "SELECT status, quantity_requested FROM pick_tasks WHERE id = $1 FOR UPDATE",
@@ -1057,20 +1046,19 @@ impl PgFulfillmentRepository {
             CommerceError::DatabaseError(format!("Invalid pick status '{status_str}'"))
         })?;
 
-        // A pick that is already finalized (Completed/Short) has already
-        // incremented the wave counter; re-completing it must be an idempotent
-        // no-op, never a double-count.
         if matches!(current_status, PickStatus::Completed | PickStatus::Short) {
-            drop(tx);
-            return self.get_pick_async(input.pick_id).await?.ok_or(CommerceError::NotFound);
+            let row = sqlx::query_as::<_, PickRow>("SELECT * FROM pick_tasks WHERE id = $1")
+                .bind(input.pick_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+            return Self::row_to_pick(row);
         }
-        // A cancelled pick cannot be completed.
         if current_status == PickStatus::Cancelled {
             return Err(CommerceError::ValidationError(
                 "Cannot complete a cancelled pick task".into(),
             ));
         }
-        // Picked and short quantities are disjoint claims against the request.
         if input.quantity_picked < Decimal::ZERO
             || short_qty < Decimal::ZERO
             || input.quantity_picked > requested
@@ -1082,8 +1070,12 @@ impl PgFulfillmentRepository {
             )));
         }
 
-        let (sku, lot, serial, location, warehouse): (String, Option<Uuid>, Option<String>, i32, i32) = sqlx::query_as("SELECT sku, lot_id, serial_number, source_location_id, warehouse_id FROM pick_tasks WHERE id = $1")
-            .bind(input.pick_id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
+        let (sku, lot, serial, location, warehouse): (String, Option<Uuid>, Option<String>, i32, i32) =
+            sqlx::query_as("SELECT sku, lot_id, serial_number, source_location_id, warehouse_id FROM pick_tasks WHERE id = $1")
+                .bind(input.pick_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
         super::stock_guard::ensure_pick_location(tx.as_mut(), warehouse, location).await?;
         super::stock_guard::ensure_sellable(
             tx.as_mut(),
@@ -1139,7 +1131,7 @@ impl PgFulfillmentRepository {
             .await
             .map_err(map_db_error)?;
         let pick = Self::row_to_pick(picked)?;
-        super::stock_custody::pick(&mut tx, &pick, now).await?;
+        super::stock_custody::pick(tx, &pick, now).await?;
         let pick_id_str = pick.id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -1163,30 +1155,28 @@ impl PgFulfillmentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(pick)
     }
 
-    /// Report a shortage against a pick task, finalizing it as
-    /// [`PickStatus::Short`].
-    ///
-    /// Legal from `Pending`/`Assigned`/`InProgress` only — the terminal states
-    /// (`Completed`/`Short`/`Cancelled`) are refused, so a completed pick can no
-    /// longer be silently rewritten as short.
-    ///
-    /// `Short` is a finalized outcome exactly like `Completed` (both end a pick
-    /// for `is_order_ready_to_pack`), so — like `complete_pick` — the wave's
-    /// `completed_pick_count` is incremented in the same transaction, and only
-    /// when the guarded UPDATE actually transitioned the row.
     pub async fn report_short_async(
         &self,
         id: Uuid,
         short_qty: Decimal,
         reason: &str,
     ) -> Result<PickTask> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let pick = Self::report_short_tx(&mut tx, id, short_qty, reason).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(pick)
+    }
+
+    pub(super) async fn report_short_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        short_qty: Decimal,
+        reason: &str,
+    ) -> Result<PickTask> {
+        let now = Utc::now();
 
         let (status, requested, picked): (String, Decimal, Decimal) = sqlx::query_as(
             "SELECT status, quantity_requested, quantity_picked FROM pick_tasks WHERE id = $1 FOR UPDATE",
@@ -1197,7 +1187,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
         if !matches!(status.as_str(), "pending" | "assigned" | "in_progress") {
-            return Self::finish_transition(
+            return Self::transition_result_tx(
                 tx,
                 0,
                 "pick_tasks",
@@ -1251,7 +1241,7 @@ impl PgFulfillmentRepository {
             }
         }
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "pick_tasks",
@@ -1387,9 +1377,18 @@ impl PgFulfillmentRepository {
     }
 
     pub async fn create_pack_async(&self, input: CreatePackTask) -> Result<PackTask> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let pack = Self::create_pack_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(pack)
+    }
+
+    pub(super) async fn create_pack_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CreatePackTask,
+    ) -> Result<PackTask> {
         let now = Utc::now();
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query(
             "INSERT INTO pack_tasks (id, order_id, status, notes, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$5)",
@@ -1426,7 +1425,6 @@ impl PgFulfillmentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(pack)
     }
 
@@ -1474,7 +1472,16 @@ impl PgFulfillmentRepository {
     /// Legal from `Pending`/`ReadyToPack`/`Assigned`.
     pub async fn assign_pack_async(&self, id: Uuid, assigned_to: &str) -> Result<PackTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let pack = Self::assign_pack_tx(&mut tx, id, assigned_to).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(pack)
+    }
 
+    pub(super) async fn assign_pack_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        assigned_to: &str,
+    ) -> Result<PackTask> {
         let changed = sqlx::query(
             "UPDATE pack_tasks SET assigned_to = $1, status = $2
              WHERE id = $3 AND status IN ('pending', 'ready_to_pack', 'assigned')",
@@ -1487,7 +1494,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "pack_tasks",
@@ -1510,14 +1517,18 @@ impl PgFulfillmentRepository {
         .await
     }
 
-    /// Start a pack task.
-    ///
-    /// Legal from `Pending`/`ReadyToPack`/`Assigned`; re-starting an in-progress
-    /// pack would reset `started_at`, and a completed or cancelled pack task is
-    /// terminal.
     pub async fn start_pack_async(&self, id: Uuid) -> Result<PackTask> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let pack = Self::start_pack_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(pack)
+    }
+
+    pub(super) async fn start_pack_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<PackTask> {
+        let now = Utc::now();
 
         let changed = sqlx::query(
             "UPDATE pack_tasks SET status = $1, started_at = $2
@@ -1531,7 +1542,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "pack_tasks",
@@ -1554,16 +1565,18 @@ impl PgFulfillmentRepository {
         .await
     }
 
-    /// Complete a pack task.
-    ///
-    /// Legal from any open status (`Pending`/`ReadyToPack`/`Assigned`/
-    /// `InProgress`) — packing need not be explicitly started — but refused for
-    /// the terminal `Completed`/`Cancelled`: re-completing rewrote
-    /// `completed_at`, and completing a cancelled pack task resurrected it and
-    /// made `is_order_ready_to_ship` true for an order nobody packed.
     pub async fn complete_pack_async(&self, id: Uuid) -> Result<PackTask> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let pack = Self::complete_pack_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(pack)
+    }
+
+    pub(super) async fn complete_pack_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<PackTask> {
+        let now = Utc::now();
 
         let changed = sqlx::query(
             "UPDATE pack_tasks SET status = $1, completed_at = $2
@@ -1577,7 +1590,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "pack_tasks",
@@ -1601,18 +1614,20 @@ impl PgFulfillmentRepository {
         .await
     }
 
-    /// Add a carton to a pack task.
-    ///
-    /// The carton INSERT and the `pack_tasks.carton_count` increment are one
-    /// transaction: run separately on the pool, a failure between them left a
-    /// carton the pack task's count did not know about. The pack task must still
-    /// be open — cartons cannot be added to a completed or cancelled one.
     pub async fn add_carton_async(&self, input: AddCarton) -> Result<Carton> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let carton = Self::add_carton_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(carton)
+    }
+
+    pub(super) async fn add_carton_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: AddCarton,
+    ) -> Result<Carton> {
         let now = Utc::now();
         let id = Uuid::new_v4();
         let carton_number = generate_carton_number();
-
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         Self::ensure_pack_open(tx.as_mut(), input.pack_task_id, "add a carton to").await?;
 
@@ -1665,19 +1680,21 @@ impl PgFulfillmentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(carton)
     }
 
-    /// Add an item to a carton.
-    ///
-    /// Refused once the owning pack task is completed or cancelled — the
-    /// carton's contents are then a sealed record of what shipped.
     pub async fn add_carton_item_async(&self, input: AddCartonItem) -> Result<CartonItem> {
-        let id = Uuid::new_v4();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let item = Self::add_carton_item_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(item)
+    }
+
+    pub(super) async fn add_carton_item_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: AddCartonItem,
+    ) -> Result<CartonItem> {
+        let id = Uuid::new_v4();
 
         let pack_task_id: Uuid =
             sqlx::query_scalar("SELECT pack_task_id FROM cartons WHERE id = $1")
@@ -1727,8 +1744,6 @@ impl PgFulfillmentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(item)
     }
 
@@ -1755,6 +1770,15 @@ impl PgFulfillmentRepository {
 
     pub async fn mark_label_printed_async(&self, carton_id: Uuid) -> Result<Carton> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let carton = Self::mark_label_printed_tx(&mut tx, carton_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(carton)
+    }
+
+    pub(super) async fn mark_label_printed_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        carton_id: Uuid,
+    ) -> Result<Carton> {
         let changed = sqlx::query("UPDATE cartons SET label_printed = true WHERE id = $1")
             .bind(carton_id)
             .execute(tx.as_mut())
@@ -1762,8 +1786,6 @@ impl PgFulfillmentRepository {
             .map_err(map_db_error)?
             .rows_affected();
         if changed == 0 {
-            // Parity with SQLite: an unknown carton is `NotFound`, not a
-            // generic database error.
             return Err(CommerceError::NotFound);
         }
 
@@ -1790,18 +1812,20 @@ impl PgFulfillmentRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok(carton)
     }
 
-    /// Cancel a pack task.
-    ///
-    /// Legal from any open status; refused for `Completed` (its cartons already
-    /// exist and its order counts as ready to ship) and for an already
-    /// `Cancelled` task.
     pub async fn cancel_pack_async(&self, id: Uuid) -> Result<PackTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let pack = Self::cancel_pack_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(pack)
+    }
 
+    pub(super) async fn cancel_pack_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<PackTask> {
         let changed = sqlx::query(
             "UPDATE pack_tasks SET status = $1
              WHERE id = $2 AND status IN ('pending', 'ready_to_pack', 'assigned', 'in_progress')",
@@ -1813,7 +1837,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "pack_tasks",
@@ -1857,9 +1881,18 @@ impl PgFulfillmentRepository {
     }
 
     pub async fn create_ship_async(&self, input: CreateShipTask) -> Result<ShipTask> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let ship = Self::create_ship_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(ship)
+    }
+
+    pub(super) async fn create_ship_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CreateShipTask,
+    ) -> Result<ShipTask> {
         let now = Utc::now();
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         sqlx::query(
             "INSERT INTO ship_tasks (id, order_id, shipment_id, pack_task_id, status, carrier, service_level, notes, created_at, updated_at)
@@ -1905,7 +1938,6 @@ impl PgFulfillmentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(ship)
     }
 
@@ -1954,7 +1986,16 @@ impl PgFulfillmentRepository {
     /// task is terminal and cannot change hands.
     pub async fn assign_ship_async(&self, id: Uuid, assigned_to: &str) -> Result<ShipTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let ship = Self::assign_ship_tx(&mut tx, id, assigned_to).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(ship)
+    }
 
+    pub(super) async fn assign_ship_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        assigned_to: &str,
+    ) -> Result<ShipTask> {
         let changed = sqlx::query(
             "UPDATE ship_tasks SET assigned_to = $1
              WHERE id = $2 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
@@ -1966,7 +2007,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "ship_tasks",
@@ -1991,14 +2032,18 @@ impl PgFulfillmentRepository {
         .await
     }
 
-    /// Record a printed shipping label.
-    ///
-    /// Legal from `Pending`/`ReadyToShip`/`LabelPrinted` (a re-print carries a
-    /// new `label_url`); refused once the package is shipped or the task is
-    /// cancelled, where a new label would contradict the carrier handoff.
     pub async fn print_label_async(&self, id: Uuid, label_url: &str) -> Result<ShipTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let ship = Self::print_label_tx(&mut tx, id, label_url).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(ship)
+    }
 
+    pub(super) async fn print_label_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        label_url: &str,
+    ) -> Result<ShipTask> {
         let changed = sqlx::query(
             "UPDATE ship_tasks SET status = $1, label_url = $2
              WHERE id = $3 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
@@ -2011,7 +2056,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "ship_tasks",
@@ -2036,21 +2081,19 @@ impl PgFulfillmentRepository {
         .await
     }
 
-    /// Complete a ship task (carrier handoff).
-    ///
-    /// Legal from `Pending`/`ReadyToShip`/`LabelPrinted`. Re-shipping an
-    /// already-shipped task used to overwrite its tracking number, cost and
-    /// `shipped_at`, and a cancelled task could be shipped.
-    ///
-    /// **Stock effect** (mirrors the SQLite backend): the units in the pack
-    /// task's cartons leave the warehouse balance — `on_hand` and `allocated`
-    /// both fall — releasing exactly the allocation the picks created. A pack
-    /// task with no carton items moves no stock. The guarded UPDATE matches zero
-    /// rows on a second attempt, so a re-ship never double-decrements.
     pub async fn complete_ship_async(&self, input: CompleteShip) -> Result<ShipTask> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let ship = Self::complete_ship_tx(&mut tx, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(ship)
+    }
+
+    pub(super) async fn complete_ship_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CompleteShip,
+    ) -> Result<ShipTask> {
         let now = Utc::now();
         let id = input.ship_task_id;
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         let changed = sqlx::query(
             "UPDATE ship_tasks SET status = $1, tracking_number = $2, shipping_cost = $3, shipped_at = $4
@@ -2073,7 +2116,7 @@ impl PgFulfillmentRepository {
                 .await
                 .map_err(map_db_error)?;
             super::stock_custody::ship(
-                &mut tx,
+                tx,
                 ship.id,
                 ship.order_id,
                 ship.pack_task_id,
@@ -2083,7 +2126,7 @@ impl PgFulfillmentRepository {
             .await?;
         }
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "ship_tasks",
@@ -2110,13 +2153,17 @@ impl PgFulfillmentRepository {
         .await
     }
 
-    /// Cancel a ship task.
-    ///
-    /// Legal from `Pending`/`ReadyToShip`/`LabelPrinted`; a package already
-    /// tendered to the carrier cannot be un-shipped by a status flip.
     pub async fn cancel_ship_async(&self, id: Uuid) -> Result<ShipTask> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let ship = Self::cancel_ship_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(ship)
+    }
 
+    pub(super) async fn cancel_ship_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<ShipTask> {
         let changed = sqlx::query(
             "UPDATE ship_tasks SET status = $1
              WHERE id = $2 AND status IN ('pending', 'ready_to_ship', 'label_printed')",
@@ -2128,7 +2175,7 @@ impl PgFulfillmentRepository {
         .map_err(map_db_error)?
         .rows_affected();
 
-        Self::finish_transition(
+        Self::transition_result_tx(
             tx,
             changed,
             "ship_tasks",
@@ -2178,19 +2225,24 @@ impl PgFulfillmentRepository {
         order_id: Uuid,
         warehouse_id: i32,
     ) -> Result<Vec<PickTask>> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let picks = Self::create_picks_for_order_tx(&mut tx, order_id, warehouse_id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(picks)
+    }
+
+    pub(super) async fn create_picks_for_order_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        order_id: Uuid,
+        warehouse_id: i32,
+    ) -> Result<Vec<PickTask>> {
         let rows = sqlx::query_as::<_, (Uuid, String, Option<String>, i32)>(
             "SELECT id, sku, name, quantity FROM order_items WHERE order_id = $1",
         )
         .bind(order_id)
-        .fetch_all(&self.pool)
+        .fetch_all(tx.as_mut())
         .await
         .map_err(map_db_error)?;
-
-        // One transaction for the whole order: a failure part-way through used
-        // to leave an order half-picked, with picks for some lines and none for
-        // the rest — and `is_order_ready_to_pack` would then report the order
-        // ready because the missing lines have no pick task to be incomplete.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
 
         let mut picks = Vec::new();
         for (item_id, sku, name, qty) in rows {
@@ -2231,8 +2283,6 @@ impl PgFulfillmentRepository {
 
             picks.push(pick);
         }
-
-        tx.commit().await.map_err(map_db_error)?;
 
         Ok(picks)
     }

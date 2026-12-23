@@ -400,6 +400,135 @@ pub struct AssignPickTask {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CreatePickTaskCommand {
+    pub wave_id: Option<crate::FulfillmentId>,
+    pub order_id: crate::OrderId,
+    pub order_item_id: crate::OrderItemId,
+    pub warehouse_id: i32,
+    pub sku: String,
+    pub product_name: Option<String>,
+    pub source_location_id: i32,
+    pub quantity_requested: rust_decimal::Decimal,
+    pub lot_id: Option<Uuid>,
+    pub serial_number: Option<String>,
+    pub priority: Option<i32>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateOrderPicksCommand {
+    pub order_id: crate::OrderId,
+    pub warehouse_id: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompletePickTaskCommand {
+    pub pick_id: Uuid,
+    pub quantity_picked: rust_decimal::Decimal,
+    pub quantity_short: Option<rust_decimal::Decimal>,
+    pub short_reason: Option<String>,
+    pub lot_id: Option<Uuid>,
+    pub serial_number: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportPickShortCommand {
+    pub pick_id: Uuid,
+    pub short_quantity: rust_decimal::Decimal,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreatePackTaskCommand {
+    pub order_id: crate::OrderId,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackTaskTarget {
+    pub pack_task_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssignPackTaskCommand {
+    pub pack_task_id: Uuid,
+    pub assigned_to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddCartonCommand {
+    pub pack_task_id: Uuid,
+    pub package_type: Option<super::PackageType>,
+    pub weight_kg: Option<rust_decimal::Decimal>,
+    pub length_cm: Option<rust_decimal::Decimal>,
+    pub width_cm: Option<rust_decimal::Decimal>,
+    pub height_cm: Option<rust_decimal::Decimal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddCartonItemCommand {
+    pub carton_id: Uuid,
+    pub sku: String,
+    pub quantity: rust_decimal::Decimal,
+    pub lot_id: Option<Uuid>,
+    pub serial_number: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CartonTarget {
+    pub carton_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateShipTaskCommand {
+    pub order_id: crate::OrderId,
+    pub shipment_id: crate::ShipmentId,
+    pub pack_task_id: Uuid,
+    pub carrier: Option<String>,
+    pub service_level: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShipTaskTarget {
+    pub ship_task_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssignShipTaskCommand {
+    pub ship_task_id: Uuid,
+    pub assigned_to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrintShipLabelCommand {
+    pub ship_task_id: Uuid,
+    pub label_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteShipTaskCommand {
+    pub ship_task_id: Uuid,
+    pub tracking_number: String,
+    pub shipping_cost: Option<rust_decimal::Decimal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TransferOrderTarget {
     pub transfer_order_id: crate::TransferOrderId,
 }
@@ -680,6 +809,87 @@ pub struct SellSerial {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuarantineSerial {
+    pub serial_id: Uuid,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SerialTarget {
+    pub serial_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeSerial {
+    pub serial_id: Uuid,
+    pub changes: super::UpdateSerialNumber,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeSerialStatusCommand {
+    pub serial_id: Uuid,
+    pub new_status: super::SerialStatus,
+    pub reference_type: Option<String>,
+    pub reference_id: Option<Uuid>,
+    pub location_id: Option<i32>,
+    pub owner_id: Option<Uuid>,
+    pub owner_type: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReserveSerialCommand {
+    pub serial_id: Uuid,
+    pub reference_type: String,
+    pub reference_id: Uuid,
+    pub expires_in_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SerialReservationTarget {
+    pub reservation_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveSerialCommand {
+    pub serial_id: Uuid,
+    pub to_location_id: i32,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferSerialOwnershipCommand {
+    pub serial_id: Uuid,
+    pub new_owner_id: Uuid,
+    pub new_owner_type: String,
+    pub reference_type: Option<String>,
+    pub reference_id: Option<Uuid>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShipSerialCommand {
+    pub serial_id: Uuid,
+    pub shipment_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnSerialCommand {
+    pub serial_id: Uuid,
+    pub return_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScrapSerialCommand {
     pub serial_id: Uuid,
     pub reason: String,
 }

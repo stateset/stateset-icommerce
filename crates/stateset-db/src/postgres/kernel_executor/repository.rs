@@ -2525,6 +2525,464 @@ impl PgKernelExecutor {
         .await
     }
 
+    /// Execute `fulfillment.pick.create` under the configured kernel policy.
+    pub async fn execute_create_pick_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreatePickTaskCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PickTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.pick.create",
+            "pick_task",
+            "fulfillment.pick.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("SKU is required".into()));
+                }
+                if p.quantity_requested <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Pick quantity requested must be positive".into(),
+                    ));
+                }
+                let result = db::PgFulfillmentRepository::create_pick_tx(
+                    tx,
+                    stateset_core::CreatePickTask {
+                        wave_id: p.wave_id,
+                        order_id: p.order_id,
+                        order_item_id: p.order_item_id,
+                        warehouse_id: p.warehouse_id,
+                        sku: p.sku.clone(),
+                        product_name: p.product_name.clone(),
+                        source_location_id: p.source_location_id,
+                        quantity_requested: p.quantity_requested,
+                        lot_id: p.lot_id,
+                        serial_number: p.serial_number.clone(),
+                        priority: p.priority,
+                        notes: p.notes.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.pick.create_for_order` under the configured kernel policy.
+    pub async fn execute_create_picks_for_order_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateOrderPicksCommand>,
+    ) -> Result<ExecutionReceipt<Vec<stateset_core::PickTask>>> {
+        self.repository_step(
+            command,
+            "fulfillment.pick.create_for_order",
+            "order",
+            "fulfillment.pick.create_for_order.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgFulfillmentRepository::create_picks_for_order_tx(
+                    tx,
+                    p.order_id.into(),
+                    p.warehouse_id,
+                )
+                .await?;
+                Ok((p.order_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.pick.complete` under the configured kernel policy.
+    pub async fn execute_complete_pick_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CompletePickTaskCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PickTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.pick.complete",
+            "pick_task",
+            "fulfillment.pick.complete.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgFulfillmentRepository::complete_pick_tx(
+                    tx,
+                    stateset_core::CompletePick {
+                        pick_id: p.pick_id,
+                        quantity_picked: p.quantity_picked,
+                        quantity_short: p.quantity_short,
+                        short_reason: p.short_reason.clone(),
+                        lot_id: p.lot_id,
+                        serial_number: p.serial_number.clone(),
+                        completed_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.pick.report_short` under the configured kernel policy.
+    pub async fn execute_report_pick_short_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReportPickShortCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PickTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.pick.report_short",
+            "pick_task",
+            "fulfillment.pick.report_short.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.reason.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Shortage reason is required".into(),
+                    ));
+                }
+                let result = db::PgFulfillmentRepository::report_short_tx(
+                    tx,
+                    p.pick_id,
+                    p.short_quantity,
+                    &p.reason,
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.pack.create` under the configured kernel policy.
+    pub async fn execute_create_pack_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreatePackTaskCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PackTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.pack.create",
+            "pack_task",
+            "fulfillment.pack.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgFulfillmentRepository::create_pack_tx(
+                    tx,
+                    stateset_core::CreatePackTask { order_id: p.order_id, notes: p.notes.clone() },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.pack.assign` under the configured kernel policy.
+    pub async fn execute_assign_pack_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AssignPackTaskCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PackTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.pack.assign",
+            "pack_task",
+            "fulfillment.pack.assign.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.assigned_to.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("Assignee is required".into()));
+                }
+                let result =
+                    db::PgFulfillmentRepository::assign_pack_tx(tx, p.pack_task_id, &p.assigned_to)
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.pack.start` under the configured kernel policy.
+    pub async fn execute_start_pack_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::PackTaskTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::PackTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.pack.start",
+            "pack_task",
+            "fulfillment.pack.start.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgFulfillmentRepository::start_pack_tx(tx, p.pack_task_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.pack.complete` under the configured kernel policy.
+    pub async fn execute_complete_pack_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::PackTaskTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::PackTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.pack.complete",
+            "pack_task",
+            "fulfillment.pack.complete.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgFulfillmentRepository::complete_pack_tx(tx, p.pack_task_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.pack.cancel` under the configured kernel policy.
+    pub async fn execute_cancel_pack_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::PackTaskTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::PackTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.pack.cancel",
+            "pack_task",
+            "fulfillment.pack.cancel.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgFulfillmentRepository::cancel_pack_tx(tx, p.pack_task_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.carton.add` under the configured kernel policy.
+    pub async fn execute_add_pack_carton_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddCartonCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::Carton>> {
+        self.repository_step(
+            command,
+            "fulfillment.carton.add",
+            "carton",
+            "fulfillment.carton.add.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgFulfillmentRepository::add_carton_tx(
+                    tx,
+                    stateset_core::AddCarton {
+                        pack_task_id: p.pack_task_id,
+                        package_type: p.package_type.unwrap_or_default(),
+                        weight_kg: p.weight_kg,
+                        length_cm: p.length_cm,
+                        width_cm: p.width_cm,
+                        height_cm: p.height_cm,
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.carton.item.add` under the configured kernel policy.
+    pub async fn execute_add_carton_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddCartonItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::CartonItem>> {
+        self.repository_step(
+            command,
+            "fulfillment.carton.item.add",
+            "carton",
+            "fulfillment.carton.item.add.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.sku.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("SKU is required".into()));
+                }
+                if p.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Carton item quantity must be positive".into(),
+                    ));
+                }
+                let result = db::PgFulfillmentRepository::add_carton_item_tx(
+                    tx,
+                    stateset_core::AddCartonItem {
+                        carton_id: p.carton_id,
+                        sku: p.sku.clone(),
+                        quantity: p.quantity,
+                        lot_id: p.lot_id,
+                        serial_number: p.serial_number.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.carton_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.carton.mark_label_printed` under the configured kernel policy.
+    pub async fn execute_mark_carton_label_printed_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CartonTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Carton>> {
+        self.repository_step(
+            command,
+            "fulfillment.carton.mark_label_printed",
+            "carton",
+            "fulfillment.carton.mark_label_printed.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgFulfillmentRepository::mark_label_printed_tx(tx, p.carton_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.ship.create` under the configured kernel policy.
+    pub async fn execute_create_ship_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateShipTaskCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::ShipTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.ship.create",
+            "ship_task",
+            "fulfillment.ship.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgFulfillmentRepository::create_ship_tx(
+                    tx,
+                    stateset_core::CreateShipTask {
+                        order_id: p.order_id,
+                        shipment_id: p.shipment_id,
+                        pack_task_id: p.pack_task_id,
+                        carrier: p.carrier.clone(),
+                        service_level: p.service_level.clone(),
+                        notes: p.notes.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.ship.assign` under the configured kernel policy.
+    pub async fn execute_assign_ship_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AssignShipTaskCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::ShipTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.ship.assign",
+            "ship_task",
+            "fulfillment.ship.assign.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.assigned_to.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("Assignee is required".into()));
+                }
+                let result =
+                    db::PgFulfillmentRepository::assign_ship_tx(tx, p.ship_task_id, &p.assigned_to)
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.ship.print_label` under the configured kernel policy.
+    pub async fn execute_print_ship_task_label_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::PrintShipLabelCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::ShipTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.ship.print_label",
+            "ship_task",
+            "fulfillment.ship.print_label.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.label_url.trim().is_empty() {
+                    return Err(CommerceError::ValidationError("Label URL is required".into()));
+                }
+                let result =
+                    db::PgFulfillmentRepository::print_label_tx(tx, p.ship_task_id, &p.label_url)
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.ship.complete` under the configured kernel policy.
+    pub async fn execute_complete_ship_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CompleteShipTaskCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::ShipTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.ship.complete",
+            "ship_task",
+            "fulfillment.ship.complete.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.tracking_number.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Tracking number is required".into(),
+                    ));
+                }
+                if p.shipping_cost.is_some_and(|c| c < rust_decimal::Decimal::ZERO) {
+                    return Err(CommerceError::ValidationError(
+                        "Shipping cost cannot be negative".into(),
+                    ));
+                }
+                let result = db::PgFulfillmentRepository::complete_ship_tx(
+                    tx,
+                    stateset_core::CompleteShip {
+                        ship_task_id: p.ship_task_id,
+                        tracking_number: p.tracking_number.clone(),
+                        shipping_cost: p.shipping_cost,
+                        shipped_by: Some(command.principal.id.clone()),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `fulfillment.ship.cancel` under the configured kernel policy.
+    pub async fn execute_cancel_ship_task_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ShipTaskTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::ShipTask>> {
+        self.repository_step(
+            command,
+            "fulfillment.ship.cancel",
+            "ship_task",
+            "fulfillment.ship.cancel.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgFulfillmentRepository::cancel_ship_tx(tx, p.ship_task_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
     /// Execute `transfers.create` under the configured kernel policy.
     pub async fn execute_create_transfer_order_async(
         &self,
@@ -3377,6 +3835,318 @@ impl PgKernelExecutor {
             let result =
                 db::PgSerialRepository::mark_sold_tx(tx, p.serial_id, p.customer_id, p.order_id)
                     .await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `serials.update` under the configured kernel policy.
+    pub async fn execute_update_serial_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeSerial>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(command, "serials.update", "serial", "serials.update.v1", async |tx| {
+            let p = &command.payload;
+            let result =
+                db::PgSerialRepository::update_tx(tx, p.serial_id, p.changes.clone()).await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `serials.status.change` under the configured kernel policy.
+    pub async fn execute_change_serial_status_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeSerialStatusCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(
+            command,
+            "serials.status.change",
+            "serial",
+            "serials.status.change.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgSerialRepository::change_status_tx(
+                    tx,
+                    stateset_core::ChangeSerialStatus {
+                        serial_id: p.serial_id,
+                        new_status: p.new_status,
+                        reference_type: p.reference_type.clone(),
+                        reference_id: p.reference_id,
+                        location_id: p.location_id,
+                        owner_id: p.owner_id,
+                        owner_type: p.owner_type.clone(),
+                        performed_by: Some(command.principal.id.clone()),
+                        notes: p.notes.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.reserve` under the configured kernel policy.
+    pub async fn execute_reserve_serial_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReserveSerialCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialReservation>> {
+        self.repository_step(
+            command,
+            "serials.reserve",
+            "serial",
+            "serials.reserve.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.reference_type.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Reference type is required".into(),
+                    ));
+                }
+                let result = db::PgSerialRepository::reserve_tx(
+                    tx,
+                    stateset_core::ReserveSerialNumber {
+                        serial_id: p.serial_id,
+                        reference_type: p.reference_type.clone(),
+                        reference_id: p.reference_id,
+                        reserved_by: Some(command.principal.id.clone()),
+                        expires_in_seconds: p.expires_in_seconds,
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.reservation.release` under the configured kernel policy.
+    pub async fn execute_release_serial_reservation_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::SerialReservationTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "serials.reservation.release",
+            "serial_reservation",
+            "serials.reservation.release.v1",
+            async |tx| {
+                let p = &command.payload;
+                db::PgSerialRepository::release_reservation_tx(tx, p.reservation_id).await?;
+                Ok((p.reservation_id.to_string(), p.reservation_id))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.reservation.confirm` under the configured kernel policy.
+    pub async fn execute_confirm_serial_reservation_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::SerialReservationTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "serials.reservation.confirm",
+            "serial_reservation",
+            "serials.reservation.confirm.v1",
+            async |tx| {
+                let p = &command.payload;
+                db::PgSerialRepository::confirm_reservation_tx(tx, p.reservation_id).await?;
+                Ok((p.reservation_id.to_string(), p.reservation_id))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.move` under the configured kernel policy.
+    pub async fn execute_move_serial_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::MoveSerialCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(command, "serials.move", "serial", "serials.move.v1", async |tx| {
+            let p = &command.payload;
+            let result = db::PgSerialRepository::move_serial_tx(
+                tx,
+                stateset_core::MoveSerial {
+                    serial_id: p.serial_id,
+                    to_location_id: p.to_location_id,
+                    performed_by: Some(command.principal.id.clone()),
+                    notes: p.notes.clone(),
+                },
+            )
+            .await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `serials.ownership.transfer` under the configured kernel policy.
+    pub async fn execute_transfer_serial_ownership_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::TransferSerialOwnershipCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(
+            command,
+            "serials.ownership.transfer",
+            "serial",
+            "serials.ownership.transfer.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.new_owner_type.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "New owner type is required".into(),
+                    ));
+                }
+                let result = db::PgSerialRepository::transfer_ownership_tx(
+                    tx,
+                    stateset_core::TransferSerialOwnership {
+                        serial_id: p.serial_id,
+                        new_owner_id: p.new_owner_id,
+                        new_owner_type: p.new_owner_type.clone(),
+                        reference_type: p.reference_type.clone(),
+                        reference_id: p.reference_id,
+                        notes: p.notes.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.ship` under the configured kernel policy.
+    pub async fn execute_mark_serial_shipped_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ShipSerialCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(command, "serials.ship", "serial", "serials.ship.v1", async |tx| {
+            let p = &command.payload;
+            let result =
+                db::PgSerialRepository::mark_shipped_tx(tx, p.serial_id, p.shipment_id).await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `serials.return` under the configured kernel policy.
+    pub async fn execute_mark_serial_returned_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReturnSerialCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(command, "serials.return", "serial", "serials.return.v1", async |tx| {
+            let p = &command.payload;
+            let result =
+                db::PgSerialRepository::mark_returned_tx(tx, p.serial_id, p.return_id).await?;
+            Ok((result.id.to_string(), result))
+        })
+        .await
+    }
+
+    /// Execute `serials.activate` under the configured kernel policy.
+    pub async fn execute_activate_serial_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::SerialTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(
+            command,
+            "serials.activate",
+            "serial",
+            "serials.activate.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgSerialRepository::activate_tx(tx, p.serial_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.release_quarantine` under the configured kernel policy.
+    pub async fn execute_release_serial_quarantine_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::SerialTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(
+            command,
+            "serials.release_quarantine",
+            "serial",
+            "serials.release_quarantine.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgSerialRepository::release_quarantine_tx(tx, p.serial_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.lot.quarantine` under the configured kernel policy.
+    pub async fn execute_quarantine_serials_for_lot_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::QuarantineLot>,
+    ) -> Result<ExecutionReceipt<u64>> {
+        self.repository_step(
+            command,
+            "serials.lot.quarantine",
+            "lot",
+            "serials.lot.quarantine.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.reason.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Quarantine reason is required".into(),
+                    ));
+                }
+                let count = db::PgSerialRepository::quarantine_for_lot_on(
+                    tx,
+                    p.lot_id,
+                    &p.reason,
+                    chrono::Utc::now(),
+                )
+                .await?;
+                Ok((p.lot_id.to_string(), count))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.lot.release_quarantine` under the configured kernel policy.
+    pub async fn execute_release_serials_quarantine_for_lot_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::LotTarget>,
+    ) -> Result<ExecutionReceipt<u64>> {
+        self.repository_step(
+            command,
+            "serials.lot.release_quarantine",
+            "lot",
+            "serials.lot.release_quarantine.v1",
+            async |tx| {
+                let p = &command.payload;
+                let count = db::PgSerialRepository::release_quarantine_for_lot_on(
+                    tx,
+                    p.lot_id,
+                    chrono::Utc::now(),
+                )
+                .await?;
+                Ok((p.lot_id.to_string(), count))
+            },
+        )
+        .await
+    }
+
+    /// Execute `serials.scrap` under the configured kernel policy.
+    pub async fn execute_scrap_serial_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ScrapSerialCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::SerialNumber>> {
+        self.repository_step(command, "serials.scrap", "serial", "serials.scrap.v1", async |tx| {
+            let p = &command.payload;
+            if p.reason.trim().is_empty() {
+                return Err(CommerceError::ValidationError("Scrap reason is required".into()));
+            }
+            let result = db::PgSerialRepository::scrap_tx(tx, p.serial_id, &p.reason).await?;
             Ok((result.id.to_string(), result))
         })
         .await

@@ -5,24 +5,24 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1167 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1199 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 225 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 691 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 723 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1182 | every domain |
+| all | 1214 | every domain |
 | checkout | 177 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 225 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 307 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| operations | 339 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 226 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
@@ -93,10 +93,10 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [quality](#quality) | extended | 22 |
 | [lots](#lots) | extended | 27 |
 | [search-config](#search-config) | extended | 7 |
-| [serials](#serials) | extended | 10 |
+| [serials](#serials) | extended | 25 |
 | [warehouse](#warehouse) | extended | 31 |
 | [receiving](#receiving) | extended | 17 |
-| [fulfillment](#fulfillment) | extended | 20 |
+| [fulfillment](#fulfillment) | extended | 37 |
 | [accounts-payable](#accounts-payable) | extended | 31 |
 | [accounts-receivable](#accounts-receivable) | extended | 22 |
 | [cost-accounting](#cost-accounting) | extended | 21 |
@@ -1360,6 +1360,21 @@ Tier: **extended**
 | `count_serials` | extended | read | Count serial numbers. |
 | `get_serial_history` | extended | read | List lifecycle, custody, and location history events for a serial number. |
 | `get_serial_reservation` | extended | read | Get details of a serial number reservation by reservation ID. |
+| `validate_serial` | extended | read | Validate a serial number string and return its current status and SKU. |
+| `update_serial` | extended | write | Update status, location, lot, warranty, notes, or attributes on a serial number. |
+| `change_serial_status` | extended | write | Transition a serial number status with optional reference, location, and owner. |
+| `reserve_serial` | extended | write | Reserve a serial number for an order, cart, or other reference. |
+| `release_serial_reservation` | extended | write | Release an open serial number reservation back to available inventory. |
+| `confirm_serial_reservation` | extended | write | Confirm an active serial number reservation. |
+| `move_serial` | extended | write | Move a serial number to another warehouse location. |
+| `transfer_serial_ownership` | extended | write | Transfer ownership of a serial number to a new owner entity. |
+| `mark_serial_shipped` | extended | write | Mark a serial number as shipped against a shipment. |
+| `mark_serial_returned` | extended | write | Mark a serial number as returned against an RMA return. |
+| `activate_serial` | extended | write | Activate a serial number to start warranty/service tracking. |
+| `release_serial_quarantine` | extended | write | Release a quarantined serial number back to available stock. |
+| `quarantine_serials_for_lot` | extended | write | Quarantine all available and reserved serial numbers belonging to a lot. |
+| `release_serials_quarantine_for_lot` | extended | write | Release quarantine on all quarantined serial numbers belonging to a lot. |
+| `scrap_serial` | extended | write | Permanently scrap/destroy a serial number with an audit reason. |
 
 ## warehouse
 
@@ -1449,6 +1464,23 @@ Tier: **extended**
 | `list_carton_items` | extended | read | List items packed inside a specific carton. |
 | `list_ship_tasks` | extended | read | List fulfillment ship tasks with optional order, status, and carrier filters. |
 | `get_ship_task` | extended | read | Get details of a single fulfillment ship task by ID. |
+| `create_pick_task` | extended | write | Create a single warehouse pick task for an order line item. |
+| `create_picks_for_order` | extended | write | Generate pick tasks atomically for every line item on an order. |
+| `complete_pick_task` | extended | write | Complete a pick task with picked (and optional short) exact decimal quantities. |
+| `report_pick_short` | extended | write | Report a shortage against an open pick task and mark it short. |
+| `create_pack_task` | extended | write | Create a fulfillment pack task for an order. |
+| `assign_pack_task` | extended | write | Assign a fulfillment pack task to a packer or station. |
+| `start_pack_task` | extended | write | Start a fulfillment pack task. |
+| `complete_pack_task` | extended | write | Complete and seal a fulfillment pack task. |
+| `cancel_pack_task` | extended | write | Cancel an open fulfillment pack task. |
+| `add_pack_carton` | extended | write | Add a shipping carton/package to an open fulfillment pack task. |
+| `add_carton_item` | extended | write | Add a SKU line item to a carton on an open pack task. |
+| `mark_carton_label_printed` | extended | write | Mark a shipping carton label as printed. |
+| `create_ship_task` | extended | write | Create a carrier handoff ship task linked to a shipment and pack task. |
+| `assign_ship_task` | extended | write | Assign a fulfillment ship task to a shipping operator or dock. |
+| `print_ship_task_label` | extended | write | Attach a printed shipping label URL to a fulfillment ship task. |
+| `complete_ship_task` | extended | write | Complete carrier handoff on a ship task and release picked stock allocation. |
+| `cancel_ship_task` | extended | write | Cancel an open fulfillment ship task. |
 
 ## accounts-payable
 
