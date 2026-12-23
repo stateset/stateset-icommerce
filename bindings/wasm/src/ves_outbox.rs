@@ -4,11 +4,11 @@
 //! totals offline and emit canonical RFC 8785 JCS + SHA-384 hash-chained VES
 //! outbox envelopes compatible with `stateset-server`'s `POST /api/ops/sync/ingest`.
 
-use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha384};
 use stateset_crypto::canonicalize::canonicalize_json_bytes;
+use stateset_primitives::Timestamp;
 use std::str::FromStr;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
@@ -207,7 +207,7 @@ impl WasmLocalCheckoutOutbox {
         let prev_hash =
             self.events.last().map_or_else(|| "GENESIS".to_string(), |e| e.event_hash.clone());
         let event_id = Uuid::new_v4().to_string();
-        let created_at = Utc::now().to_rfc3339();
+        let created_at = Timestamp::now().to_rfc3339();
         let payload = serde_json::json!({
             "orderId": order_id,
             "currency": quote.currency,

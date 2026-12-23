@@ -33,6 +33,7 @@ proptest-derive = "0.5"
 [features]
 default = ["std"]
 std = ["serde/std", "uuid/rng-getrandom", "uuid/std", "uuid/v4", "rust_decimal/std", "jiff/std"]
+wasm-js = ["jiff/js"]
 arbitrary = ["dep:proptest"]
 sqlx-postgres = ["dep:sqlx", "dep:sqlx-postgres"]
 rusqlite = ["dep:rusqlite"]

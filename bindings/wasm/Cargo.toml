@@ -10,6 +10,7 @@ repository = "https://github.com/stateset/stateset-icommerce"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+stateset-primitives = { path = "../../crates/stateset-primitives", version = "2.8.0", features = ["wasm-js"] }
 stateset-core = { path = "../../crates/stateset-core", version = "2.8.0" }
 stateset-pricing = { path = "../../crates/stateset-pricing", version = "2.8.0" }
 stateset-crypto = { path = "../../crates/stateset-crypto", version = "2.8.0", features = ["pqc"] }
@@ -25,7 +26,6 @@ getrandom = { version = "0.2", features = ["js"] }
 getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 rust_decimal = { workspace = true, features = ["serde"] }
 uuid = { version = "1.4", features = ["v4", "serde", "js"] }
-chrono = { version = "0.4", features = ["serde", "wasmbind"] }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = "1.0"

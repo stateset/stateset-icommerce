@@ -12,11 +12,12 @@ foundation for removing `chrono` (`RUSTSEC-2026-0543`, unmaintained) in v3.0.
 - Removing `chrono` from v2.x would be a breaking semver change for every Rust
   consumer.
 
-## What Is Already Built & Verified in v2.7
+## What Is Already Built & Verified in v2.x
 
 1. **`stateset_primitives::Timestamp`** (`crates/stateset-primitives/src/timestamp.rs`):
-   - `no_std + alloc` compatible core with `std` clock (`Timestamp::now()`).
+   - `no_std + alloc` compatible core with `std` and `wasm-js` (`jiff/js`) clocks (`Timestamp::now()`).
    - RFC 3339 `serde` representation identical to `DateTime<Utc>`.
+   - `parse_datetime_utc()` covering RFC 3339, PostgreSQL text timestamps, and SQLite naive UTC text timestamps, plus `checked_add_{seconds,hours,days}`, `checked_sub_{seconds,hours,days}`, `signed_duration_seconds()`, and `date_utc()`.
    - `trunc_microseconds()` for deterministic SQLite (`TEXT`) ↔ PostgreSQL
      (`TIMESTAMPTZ`) storage parity.
    - Zero-dependency PostgreSQL binary (`i64` microseconds since
@@ -26,8 +27,12 @@ foundation for removing `chrono` (`RUSTSEC-2026-0543`, unmaintained) in v3.0.
    - Direct `rusqlite` `ToSql` / `FromSql` implementations.
 2. **`stateset_primitives::CalendarDate`**:
    - Proleptic Gregorian `YYYY-MM-DD` date backed by `jiff::civil::Date`.
+   - `today_utc()`, `checked_add_days()`, `checked_sub_days()`, `days_since()`, and `and_hms_utc()`.
    - Zero-dependency PostgreSQL `DATE` (`i32` days since `2000-01-01`) and
      SQLite `TEXT` codecs.
+3. **v2.x Interop & Zero-Chrono Crates**:
+   - `stateset_core::time` provides lossless conversion helpers (`timestamp_from_chrono`, `timestamp_to_chrono`, `calendar_date_from_chrono`, `calendar_date_to_chrono`) and re-exports `Timestamp`, `CalendarDate`, and `TimestampError` from `stateset_core` while keeping `stateset-primitives` completely `chrono`-free.
+   - `bindings/wasm`, `bindings/dotnet`, and `crates/stateset-test-utils` have dropped direct `chrono` dependencies (`bindings/wasm` runs directly on `stateset_primitives::Timestamp` with `wasm-js`).
 
 ## v3.0 Cutover Checklist
 

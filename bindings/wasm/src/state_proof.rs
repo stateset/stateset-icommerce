@@ -16,7 +16,6 @@
 
 use std::collections::BTreeMap;
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 pub use stateset_crypto::state_proof::{
     QuorumSignedStateProof, QuorumSignerSeed, QuorumStateProofSignature,
@@ -32,6 +31,7 @@ pub use stateset_crypto::state_proof::{
     verify_signed_state_proof_hybrid_hex_with_policy, verify_signed_state_proof_mldsa87_hex,
     verify_signed_state_proof_mldsa87_hex_with_policy, verify_state_proof_offline,
 };
+use stateset_primitives::Timestamp;
 use wasm_bindgen::prelude::*;
 
 /// Input leaf descriptor used when constructing a fresh proof from JS/WASM.
@@ -50,7 +50,7 @@ pub struct QuorumSignerSeedInput {
 }
 
 fn now_rfc3339_utc() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+    Timestamp::now().to_rfc3339()
 }
 
 fn to_js_json_value<T: Serialize>(value: &T) -> Result<JsValue, JsError> {

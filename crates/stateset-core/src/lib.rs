@@ -135,6 +135,7 @@ pub mod errors;
 pub mod events;
 pub mod kernel;
 pub mod models;
+pub mod time;
 pub mod traits;
 pub mod validation;
 
@@ -158,19 +159,19 @@ pub use services::*;
 // Re-export strongly-typed primitives so downstream crates can import from
 // `stateset_core` directly without depending on `stateset-primitives`.
 pub use stateset_primitives::{
-    ActivityLogId, AgentId, CartId, ChannelId, CompanyAddressId, CompanyId, ContactId, CreditId,
-    CurrencyCode, CustomerId, EdiDocumentId, FraudRuleId, FulfillmentId, GiftCardId,
-    GiftCardTransactionId, InboundShipmentId, InboundShipmentItemId, IntegrationFieldMappingId,
-    IntegrationMappingId, InventoryItemId, InvoiceId, LoyaltyAccountId, LoyaltyProgramId,
-    LoyaltyTransactionId, Money, MoneyWire, MoneyWireError, OrderId, OrderItemId, PaymentId,
-    PaymentObligationId, PrepaymentApplicationId, PrepaymentId, PriceLevelId, PriceScheduleId,
-    PrintJobId, PrintStationId, ProductId, ProductionBatchId, PromotionId, PurchaseOrderId,
-    PurgatoryLineItemId, PurgatoryOrderId, ReturnId, ReviewId, RewardId, SearchConfigId, SegmentId,
-    ShipmentId, ShippingMethodId, ShippingZoneId, Sku, StockSnapshotId, StockSnapshotLineId,
-    StoreCreditId, StoreCreditTransactionId, SubscriptionId, SupplierSkuId, TopologySnapshotId,
-    TransferOrderId, TransferOrderItemId, UnitClassId, UnitConversionRuleId, UnitOfMeasureId,
-    VendorCreditApplicationId, VendorCreditId, VendorReturnId, VendorReturnItemId, WarehouseId,
-    WarrantyId, WishlistId,
+    ActivityLogId, AgentId, CalendarDate, CartId, ChannelId, CompanyAddressId, CompanyId,
+    ContactId, CreditId, CurrencyCode, CustomerId, EdiDocumentId, FraudRuleId, FulfillmentId,
+    GiftCardId, GiftCardTransactionId, InboundShipmentId, InboundShipmentItemId,
+    IntegrationFieldMappingId, IntegrationMappingId, InventoryItemId, InvoiceId, LoyaltyAccountId,
+    LoyaltyProgramId, LoyaltyTransactionId, Money, MoneyWire, MoneyWireError, OrderId, OrderItemId,
+    PaymentId, PaymentObligationId, PrepaymentApplicationId, PrepaymentId, PriceLevelId,
+    PriceScheduleId, PrintJobId, PrintStationId, ProductId, ProductionBatchId, PromotionId,
+    PurchaseOrderId, PurgatoryLineItemId, PurgatoryOrderId, ReturnId, ReviewId, RewardId,
+    SearchConfigId, SegmentId, ShipmentId, ShippingMethodId, ShippingZoneId, Sku, StockSnapshotId,
+    StockSnapshotLineId, StoreCreditId, StoreCreditTransactionId, SubscriptionId, SupplierSkuId,
+    Timestamp, TimestampError, TopologySnapshotId, TransferOrderId, TransferOrderItemId,
+    UnitClassId, UnitConversionRuleId, UnitOfMeasureId, VendorCreditApplicationId, VendorCreditId,
+    VendorReturnId, VendorReturnItemId, WarehouseId, WarrantyId, WishlistId,
 };
 
 /// Re-export common types for convenience

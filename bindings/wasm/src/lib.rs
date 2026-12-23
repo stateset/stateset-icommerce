@@ -21,7 +21,6 @@
 pub mod state_proof;
 pub mod ves_outbox;
 
-use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use serde::{Deserialize, Serialize};
@@ -34,6 +33,7 @@ use stateset_pricing::{
     round as pricing_round, try_calculate_tax as calculate_pricing_tax,
     try_evaluate_promotions as evaluate_pricing_promotions,
 };
+use stateset_primitives::Timestamp;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
@@ -112,10 +112,8 @@ fn parse_promotion_usage_references(
     })
 }
 
-fn parse_rfc3339_utc(value: &str, field: &str) -> Result<DateTime<Utc>, String> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map(|parsed| parsed.with_timezone(&Utc))
-        .map_err(|_| format!("Invalid {field}"))
+fn parse_rfc3339_utc(value: &str, field: &str) -> Result<Timestamp, String> {
+    Timestamp::parse_rfc3339(value).map_err(|_| format!("Invalid {field}"))
 }
 
 fn normalize_billing_interval(value: Option<&str>) -> Result<String, String> {
@@ -126,7 +124,7 @@ fn normalize_billing_interval(value: Option<&str>) -> Result<String, String> {
         .map_err(|_| "Invalid billing interval".to_string())
 }
 
-fn billing_interval_duration(interval: &str, count: i32) -> Result<chrono::Duration, String> {
+fn billing_interval_days(interval: &str, count: i32) -> Result<i64, String> {
     if count <= 0 {
         return Err("billing interval count must be greater than 0".to_string());
     }
@@ -138,7 +136,7 @@ fn billing_interval_duration(interval: &str, count: i32) -> Result<chrono::Durat
         .checked_mul(i64::from(count))
         .ok_or_else(|| "billing interval is too large".to_string())?;
 
-    Ok(chrono::Duration::days(days))
+    Ok(days)
 }
 
 fn extend_period_end(
@@ -147,20 +145,20 @@ fn extend_period_end(
     billing_interval_count: i32,
 ) -> Result<String, String> {
     let period_end = parse_rfc3339_utc(current_period_end, "subscription period end")?;
-    let billing_duration = billing_interval_duration(billing_interval, billing_interval_count)?;
-    Ok((period_end + billing_duration).to_rfc3339())
+    let billing_days = billing_interval_days(billing_interval, billing_interval_count)?;
+    period_end.checked_add_days(billing_days).map(Timestamp::to_rfc3339).map_err(|e| e.to_string())
 }
 
 struct SubscriptionPeriods {
     status: String,
-    trial_start: Option<DateTime<Utc>>,
-    trial_end: Option<DateTime<Utc>>,
-    current_period_start: DateTime<Utc>,
-    current_period_end: DateTime<Utc>,
+    trial_start: Option<Timestamp>,
+    trial_end: Option<Timestamp>,
+    current_period_start: Timestamp,
+    current_period_end: Timestamp,
 }
 
 fn subscription_periods(
-    now: DateTime<Utc>,
+    now: Timestamp,
     plan: &SubscriptionPlanData,
     skip_trial: bool,
 ) -> Result<SubscriptionPeriods, String> {
@@ -168,26 +166,28 @@ fn subscription_periods(
         return Err("trial days must be greater than or equal to 0".to_string());
     }
 
-    let billing_duration =
-        billing_interval_duration(&plan.billing_interval, plan.billing_interval_count)?;
+    let billing_days = billing_interval_days(&plan.billing_interval, plan.billing_interval_count)?;
     let trial_days = if skip_trial { 0 } else { plan.trial_days };
 
     if trial_days > 0 {
-        let trial_end = now + chrono::Duration::days(i64::from(trial_days));
+        let trial_end = now.checked_add_days(i64::from(trial_days)).map_err(|e| e.to_string())?;
+        let current_period_end =
+            trial_end.checked_add_days(billing_days).map_err(|e| e.to_string())?;
         Ok(SubscriptionPeriods {
             status: "trialing".to_string(),
             trial_start: Some(now),
             trial_end: Some(trial_end),
             current_period_start: trial_end,
-            current_period_end: trial_end + billing_duration,
+            current_period_end,
         })
     } else {
+        let current_period_end = now.checked_add_days(billing_days).map_err(|e| e.to_string())?;
         Ok(SubscriptionPeriods {
             status: "active".to_string(),
             trial_start: None,
             trial_end: None,
             current_period_start: now,
-            current_period_end: now + billing_duration,
+            current_period_end,
         })
     }
 }
@@ -2170,7 +2170,7 @@ impl Customers {
         let input: CreateCustomerInput =
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let data = CustomerData {
@@ -2255,7 +2255,7 @@ impl Orders {
         let customer_id = Uuid::parse_str(&input.customer_id)
             .map_err(|_| JsValue::from_str("Invalid customer UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -2412,7 +2412,7 @@ impl Orders {
                 store.orders.get_mut(&uuid).ok_or_else(|| JsValue::from_str("Order not found"))?;
 
             data.status = status.to_string();
-            data.updated_at = Utc::now().to_rfc3339();
+            data.updated_at = Timestamp::now().to_rfc3339();
         }
 
         // Now get immutable references for the response
@@ -2452,7 +2452,7 @@ impl Orders {
             data.status = "shipped".to_string();
             data.fulfillment_status = "shipped".to_string();
             data.tracking_number = tracking_number;
-            data.updated_at = Utc::now().to_rfc3339();
+            data.updated_at = Timestamp::now().to_rfc3339();
         }
 
         // Now get immutable references for the response
@@ -2507,7 +2507,7 @@ impl Products {
         let input: CreateProductInput =
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
         let slug = input.name.to_lowercase().replace(' ', "-");
 
@@ -2794,7 +2794,7 @@ impl Returns {
         let order_id = Uuid::parse_str(&input.order_id)
             .map_err(|_| JsValue::from_str("Invalid order UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let data = ReturnData {
@@ -2905,7 +2905,7 @@ impl Payments {
         let input: CreatePaymentInput =
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -2958,7 +2958,7 @@ impl Payments {
             store.payments.get_mut(&uuid).ok_or_else(|| JsValue::from_str("Payment not found"))?;
 
         data.status = "completed".to_string();
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         let js_payment: JsPayment = (&*data).into();
         serde_wasm_bindgen::to_value(&js_payment).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -2972,7 +2972,7 @@ impl Payments {
         let payment_id = Uuid::parse_str(&input.payment_id)
             .map_err(|_| JsValue::from_str("Invalid payment UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let data = RefundData {
@@ -3023,7 +3023,7 @@ impl Shipments {
         let order_id = Uuid::parse_str(&input.order_id)
             .map_err(|_| JsValue::from_str("Invalid order UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3075,7 +3075,7 @@ impl Shipments {
             .get_mut(&uuid)
             .ok_or_else(|| JsValue::from_str("Shipment not found"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         data.status = "shipped".to_string();
         data.shipped_at = Some(now.clone());
         data.updated_at = now;
@@ -3094,7 +3094,7 @@ impl Shipments {
             .get_mut(&uuid)
             .ok_or_else(|| JsValue::from_str("Shipment not found"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         data.status = "delivered".to_string();
         data.delivered_at = Some(now.clone());
         data.updated_at = now;
@@ -3136,9 +3136,11 @@ impl Warranties {
         let customer_id = Uuid::parse_str(&input.customer_id)
             .map_err(|_| JsValue::from_str("Invalid customer UUID"))?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let duration_months = input.duration_months.unwrap_or(12);
-        let end_date = now + chrono::Duration::days(duration_months as i64 * 30);
+        let end_date = now
+            .checked_add_days(i64::from(duration_months) * 30)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3190,7 +3192,7 @@ impl Warranties {
         let warranty_id = Uuid::parse_str(&input.warranty_id)
             .map_err(|_| JsValue::from_str("Invalid warranty UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3262,7 +3264,7 @@ impl PurchaseOrders {
         let input: CreateSupplierInput =
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3309,7 +3311,7 @@ impl PurchaseOrders {
         let supplier_id = Uuid::parse_str(&input.supplier_id)
             .map_err(|_| JsValue::from_str("Invalid supplier UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3358,7 +3360,7 @@ impl PurchaseOrders {
             .ok_or_else(|| JsValue::from_str("PO not found"))?;
 
         data.status = "pending_approval".to_string();
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         let js_po: JsPurchaseOrder = (&*data).into();
         serde_wasm_bindgen::to_value(&js_po).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -3375,7 +3377,7 @@ impl PurchaseOrders {
             .ok_or_else(|| JsValue::from_str("PO not found"))?;
 
         data.status = "approved".to_string();
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         let js_po: JsPurchaseOrder = (&*data).into();
         serde_wasm_bindgen::to_value(&js_po).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -3415,7 +3417,7 @@ impl Invoices {
         let customer_id = Uuid::parse_str(&input.customer_id)
             .map_err(|_| JsValue::from_str("Invalid customer UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3471,7 +3473,7 @@ impl Invoices {
             store.invoices.get_mut(&uuid).ok_or_else(|| JsValue::from_str("Invoice not found"))?;
 
         data.status = "sent".to_string();
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         let js_invoice: JsInvoice = (&*data).into();
         serde_wasm_bindgen::to_value(&js_invoice).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -3489,7 +3491,7 @@ impl Invoices {
         let amount = Money::try_from_f64(amount, "payment amount")
             .map_err(|message| JsValue::from_str(&message))?;
         data.amount_paid += amount;
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         if data.amount_paid >= data.total {
             data.status = "paid".to_string();
@@ -3531,7 +3533,7 @@ impl Bom {
         let input: CreateBomInput =
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3619,7 +3621,7 @@ impl Bom {
         let data = store.boms.get_mut(&uuid).ok_or_else(|| JsValue::from_str("BOM not found"))?;
 
         data.status = "active".to_string();
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         let js_bom: JsBom = (&*data).into();
         serde_wasm_bindgen::to_value(&js_bom).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -3658,7 +3660,7 @@ impl WorkOrders {
         let bom_id =
             Uuid::parse_str(&input.bom_id).map_err(|_| JsValue::from_str("Invalid BOM UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3711,7 +3713,7 @@ impl WorkOrders {
             .ok_or_else(|| JsValue::from_str("Work order not found"))?;
 
         data.status = "in_progress".to_string();
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         let js_wo: JsWorkOrder = (&*data).into();
         serde_wasm_bindgen::to_value(&js_wo).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -3729,7 +3731,7 @@ impl WorkOrders {
             .ok_or_else(|| JsValue::from_str("Work order not found"))?;
 
         data.quantity_built += quantity;
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         if data.quantity_built >= data.quantity_to_build {
             data.status = "completed".to_string();
@@ -3750,7 +3752,7 @@ impl WorkOrders {
             .ok_or_else(|| JsValue::from_str("Work order not found"))?;
 
         data.status = "completed".to_string();
-        data.updated_at = Utc::now().to_rfc3339();
+        data.updated_at = Timestamp::now().to_rfc3339();
 
         let js_wo: JsWorkOrder = (&*data).into();
         serde_wasm_bindgen::to_value(&js_wo).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -3793,7 +3795,7 @@ impl Carts {
             .transpose()
             .map_err(|_| JsValue::from_str("Invalid customer UUID"))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let id = Uuid::new_v4();
 
         let mut store = self.store.borrow_mut();
@@ -3941,7 +3943,7 @@ impl Carts {
         cart.subtotal += total;
         cart.grand_total =
             cart.subtotal + cart.tax_amount + cart.shipping_amount - cart.discount_amount;
-        cart.updated_at = Utc::now().to_rfc3339();
+        cart.updated_at = Timestamp::now().to_rfc3339();
 
         serde_wasm_bindgen::to_value(&js_item).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -3982,7 +3984,7 @@ impl Carts {
             cart.subtotal -= total;
             cart.grand_total =
                 cart.subtotal + cart.tax_amount + cart.shipping_amount - cart.discount_amount;
-            cart.updated_at = Utc::now().to_rfc3339();
+            cart.updated_at = Timestamp::now().to_rfc3339();
         }
 
         Ok(())
@@ -4006,7 +4008,7 @@ impl Carts {
         let cart = store.carts.get_mut(&uuid).ok_or_else(|| JsValue::from_str("Cart not found"))?;
         cart.subtotal = Money::zero();
         cart.grand_total = cart.tax_amount + cart.shipping_amount - cart.discount_amount;
-        cart.updated_at = Utc::now().to_rfc3339();
+        cart.updated_at = Timestamp::now().to_rfc3339();
 
         Ok(())
     }
@@ -4035,7 +4037,7 @@ impl Carts {
         // Now update the cart (mutable borrow)
         let cart = store.carts.get_mut(&uuid).ok_or_else(|| JsValue::from_str("Cart not found"))?;
         cart.payment_method = Some(input.payment_method);
-        cart.updated_at = Utc::now().to_rfc3339();
+        cart.updated_at = Timestamp::now().to_rfc3339();
 
         let js_cart = JsCart {
             id: cart.id.to_string(),
@@ -4101,7 +4103,7 @@ impl Carts {
         }
 
         // Create order
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let order_id = Uuid::new_v4();
         store.next_order_number += 1;
         let order_number = format!("ORD-{}", store.next_order_number);
@@ -4142,7 +4144,7 @@ impl Carts {
         if let Some(cart) = store.carts.get_mut(&cart_uuid) {
             cart.status = "completed".to_string();
             cart.payment_status = "paid".to_string();
-            cart.updated_at = Utc::now().to_rfc3339();
+            cart.updated_at = Timestamp::now().to_rfc3339();
         }
 
         let result = JsCheckoutResult {
@@ -4176,7 +4178,7 @@ impl Carts {
         // Now update the cart (mutable borrow)
         let cart = store.carts.get_mut(&uuid).ok_or_else(|| JsValue::from_str("Cart not found"))?;
         cart.status = "cancelled".to_string();
-        cart.updated_at = Utc::now().to_rfc3339();
+        cart.updated_at = Timestamp::now().to_rfc3339();
 
         let js_cart = JsCart {
             id: cart.id.to_string(),
@@ -4306,14 +4308,14 @@ impl Subscriptions {
         let billing_interval = normalize_billing_interval(input.billing_interval.as_deref())
             .map_err(|message| JsValue::from_str(&message))?;
         let billing_interval_count = input.billing_interval_count.unwrap_or(1);
-        billing_interval_duration(&billing_interval, billing_interval_count)
+        billing_interval_days(&billing_interval, billing_interval_count)
             .map_err(|message| JsValue::from_str(&message))?;
         let trial_days = input.trial_days.unwrap_or(0);
         if trial_days < 0 {
             return Err(JsValue::from_str("trial days must be greater than or equal to 0"));
         }
 
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let mut store = self.store.borrow_mut();
 
         let id = Uuid::new_v4();
@@ -4377,7 +4379,7 @@ impl Subscriptions {
             .ok_or_else(|| JsValue::from_str("Plan not found"))?;
 
         plan.status = "active".to_string();
-        plan.updated_at = Utc::now().to_rfc3339();
+        plan.updated_at = Timestamp::now().to_rfc3339();
 
         let js_plan: JsSubscriptionPlan = (&*plan).into();
         serde_wasm_bindgen::to_value(&js_plan).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -4395,7 +4397,7 @@ impl Subscriptions {
             .ok_or_else(|| JsValue::from_str("Plan not found"))?;
 
         plan.status = "archived".to_string();
-        plan.updated_at = Utc::now().to_rfc3339();
+        plan.updated_at = Timestamp::now().to_rfc3339();
 
         let js_plan: JsSubscriptionPlan = (&*plan).into();
         serde_wasm_bindgen::to_value(&js_plan).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -4433,7 +4435,7 @@ impl Subscriptions {
             .ok_or_else(|| JsValue::from_str("Plan not found"))?
             .clone();
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let skip_trial = input.skip_trial.unwrap_or(false);
         let periods = subscription_periods(now, &plan, skip_trial)
             .map_err(|message| JsValue::from_str(&message))?;
@@ -4514,7 +4516,7 @@ impl Subscriptions {
             return Err(JsValue::from_str("Subscription cannot be paused in current state"));
         }
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         sub.status = "paused".to_string();
         sub.pause_start = Some(now.to_rfc3339());
         sub.updated_at = now.to_rfc3339();
@@ -4550,7 +4552,7 @@ impl Subscriptions {
             return Err(JsValue::from_str("Subscription is not paused"));
         }
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         sub.status = "active".to_string();
         sub.pause_end = Some(now.to_rfc3339());
         sub.updated_at = now.to_rfc3339();
@@ -4585,7 +4587,7 @@ impl Subscriptions {
             .get_mut(&uuid)
             .ok_or_else(|| JsValue::from_str("Subscription not found"))?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let at_period_end = at_period_end.unwrap_or(true);
 
         if at_period_end {
@@ -4638,7 +4640,7 @@ impl Subscriptions {
             .get_mut(&uuid)
             .ok_or_else(|| JsValue::from_str("Subscription not found"))?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         sub.current_period_end = extend_period_end(
             &sub.current_period_end,
             &plan.billing_interval,
@@ -4679,7 +4681,7 @@ impl Subscriptions {
             .ok_or_else(|| JsValue::from_str("Subscription not found"))?
             .clone();
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let id = Uuid::new_v4();
         store.next_billing_cycle_number += 1;
         let cycle_number = format!("BC-{:06}", store.next_billing_cycle_number);
@@ -4790,7 +4792,7 @@ impl Default for Promotions {
 fn apply_promotions_internal(
     store: &Store,
     input: &ApplyPromotionsInput,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<JsApplyPromotionsResult, JsValue> {
     let coupon_codes = input.coupon_codes.clone().unwrap_or_default();
     let subtotal = input.subtotal;
@@ -4812,14 +4814,14 @@ fn apply_promotions_internal(
             continue;
         }
 
-        if let Ok(starts_at) = DateTime::parse_from_rfc3339(&promo.starts_at) {
-            if now < starts_at.with_timezone(&Utc) {
+        if let Ok(starts_at) = Timestamp::parse_rfc3339(&promo.starts_at) {
+            if now < starts_at {
                 continue;
             }
         }
         if let Some(ends_at) = &promo.ends_at {
-            if let Ok(ends_at) = DateTime::parse_from_rfc3339(ends_at) {
-                if now >= ends_at.with_timezone(&Utc) {
+            if let Ok(ends_at) = Timestamp::parse_rfc3339(ends_at) {
+                if now >= ends_at {
                     continue;
                 }
             }
@@ -4886,13 +4888,15 @@ fn apply_promotions_internal(
         );
     }
 
+    let pricing_now = stateset_core::time::timestamp_to_chrono(now)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let pricing_result = evaluate_pricing_promotions(
         &pricing_promotions,
         &PricingPromotionContext {
             order_total: subtotal_decimal,
             item_count: 0,
             skus: vec![],
-            now,
+            now: pricing_now,
             customer_group: None,
             is_first_order: false,
         },
@@ -4957,7 +4961,7 @@ impl Promotions {
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
         let mut store = self.store.borrow_mut();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let id = Uuid::new_v4();
 
         store.next_promotion_code_number += 1;
@@ -5060,7 +5064,7 @@ impl Promotions {
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
         let mut store = self.store.borrow_mut();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let promo = store
             .promotions
@@ -5120,7 +5124,7 @@ impl Promotions {
     pub fn activate_promotion(&self, id: &str) -> Result<JsValue, JsValue> {
         let uuid = Uuid::parse_str(id).map_err(|_| JsValue::from_str("Invalid UUID"))?;
         let mut store = self.store.borrow_mut();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let promo = store
             .promotions
@@ -5139,7 +5143,7 @@ impl Promotions {
     pub fn deactivate_promotion(&self, id: &str) -> Result<JsValue, JsValue> {
         let uuid = Uuid::parse_str(id).map_err(|_| JsValue::from_str("Invalid UUID"))?;
         let mut store = self.store.borrow_mut();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let promo = store
             .promotions
@@ -5179,7 +5183,7 @@ impl Promotions {
         drop(store_ref);
 
         let mut store = self.store.borrow_mut();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let id = Uuid::new_v4();
 
         let coupon = CouponData {
@@ -5287,7 +5291,7 @@ impl Promotions {
         let input: ApplyPromotionsInput =
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let store = self.store.borrow();
-        let result = apply_promotions_internal(&store, &input, Utc::now())?;
+        let result = apply_promotions_internal(&store, &input, Timestamp::now())?;
 
         serde_wasm_bindgen::to_value(&result).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -5316,7 +5320,7 @@ impl Promotions {
         .map_err(|message| JsValue::from_str(&message))?;
 
         let mut store = self.store.borrow_mut();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // Increment promotion usage
         if let Some(promo) = store.promotions.get_mut(&promo_uuid) {
@@ -5808,17 +5812,15 @@ fn money_from_decimal(value: Decimal, field: &str) -> Result<Money, JsValue> {
     Money::from_decimal(value).ok_or_else(|| JsValue::from_str(&format!("{} overflow", field)))
 }
 
-fn rate_is_effective(rate: &TaxRateData, now: DateTime<Utc>) -> bool {
-    let starts_ok = DateTime::parse_from_rfc3339(&rate.effective_from)
-        .map(|starts_at| now >= starts_at.with_timezone(&Utc))
+fn rate_is_effective(rate: &TaxRateData, now: Timestamp) -> bool {
+    let starts_ok = Timestamp::parse_rfc3339(&rate.effective_from)
+        .map(|starts_at| now >= starts_at)
         .unwrap_or(true);
     let ends_ok = rate
         .effective_to
         .as_ref()
         .map(|ends_at| {
-            DateTime::parse_from_rfc3339(ends_at)
-                .map(|ends_at| now < ends_at.with_timezone(&Utc))
-                .unwrap_or(true)
+            Timestamp::parse_rfc3339(ends_at).map(|ends_at| now < ends_at).unwrap_or(true)
         })
         .unwrap_or(true);
     starts_ok && ends_ok
@@ -5833,7 +5835,7 @@ fn can_use_shared_pricing_tax(rates: &[&TaxRateData]) -> bool {
 fn disabled_tax_result(
     input: &TaxCalculationInput,
     shipping_amount: Money,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> JsTaxCalculationResult {
     let subtotal =
         input.line_items.iter().fold(Money::zero(), |acc, item| acc + line_total_for_tax(item));
@@ -5868,7 +5870,7 @@ fn calculate_tax_with_shared_pricing(
     applicable_rates: &[&TaxRateData],
     default_category: &str,
     shipping_amount: Money,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<JsTaxCalculationResult, JsValue> {
     let settings = store.tax_settings.as_ref();
     let rounding = pricing_rounding_policy(settings);
@@ -6031,7 +6033,7 @@ impl Tax {
         let parent_id = parse_optional_uuid(input.parent_id.as_deref(), "parent jurisdiction")
             .map_err(|message| JsValue::from_str(&message))?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let id = Uuid::new_v4();
 
         let data = TaxJurisdictionData {
@@ -6121,7 +6123,7 @@ impl Tax {
         let jurisdiction_id = Uuid::parse_str(&input.jurisdiction_id)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let id = Uuid::new_v4();
 
         let data = TaxRateData {
@@ -6195,7 +6197,7 @@ impl Tax {
         let customer_id =
             Uuid::parse_str(&input.customer_id).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let id = Uuid::new_v4();
         let jurisdiction_ids = parse_uuid_list(input.jurisdiction_ids, "jurisdiction")
             .map_err(|message| JsValue::from_str(&message))?;
@@ -6280,7 +6282,7 @@ impl Tax {
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
         let store = self.store.borrow();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let settings = store.tax_settings.as_ref();
         let shipping_amount = input.shipping_amount.unwrap_or_default();
         let default_category =
@@ -6546,7 +6548,7 @@ impl Tax {
                 js
             })
             .unwrap_or_else(|| {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 JsTaxSettings {
                     id: Uuid::new_v4().to_string(),
                     enabled: true,
@@ -6574,7 +6576,7 @@ impl Tax {
         let input: UpdateTaxSettingsInput =
             serde_wasm_bindgen::from_value(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut store = self.store.borrow_mut();
 
         let settings = store.tax_settings.get_or_insert_with(|| TaxSettingsData {
@@ -6636,7 +6638,7 @@ impl Tax {
     /// Enable or disable tax calculation.
     #[wasm_bindgen(js_name = setEnabled)]
     pub fn set_enabled(&self, enabled: bool) -> Result<JsValue, JsValue> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut store = self.store.borrow_mut();
 
         let settings = store.tax_settings.get_or_insert_with(|| TaxSettingsData {
@@ -6824,7 +6826,7 @@ pub fn merkle_root(leaves: js_sys::Array) -> Result<Vec<u8>, JsError> {
 mod tests {
     use super::*;
     fn now_rfc3339() -> String {
-        Utc::now().to_rfc3339()
+        Timestamp::now().to_rfc3339()
     }
 
     /// Money here is a fixed two-decimal integer, so an input it cannot hold
@@ -6926,7 +6928,7 @@ mod tests {
             shipping_amount: Some(Money::zero()),
             currency: Some("USD".into()),
         };
-        let result = apply_promotions_internal(&store.borrow(), &input, Utc::now()).unwrap();
+        let result = apply_promotions_internal(&store.borrow(), &input, Timestamp::now()).unwrap();
         assert_eq!(result.total_discount, Money::from_f64(20.0));
         assert_eq!(result.discounted_subtotal, Money::from_f64(80.0));
         assert_eq!(result.applied_promotions.len(), 1);
@@ -6936,7 +6938,7 @@ mod tests {
     #[test]
     fn shared_tax_pricing_matches_expected_simple_totals() {
         let mut store = Store::default();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let jurisdiction_id = Uuid::new_v4();
         let rate_id = Uuid::new_v4();
 
@@ -7108,7 +7110,7 @@ mod tests {
             shipping_amount: Some(Money::from_f64(10.0)),
             currency: Some("USD".into()),
         };
-        let result = disabled_tax_result(&input, Money::from_f64(10.0), Utc::now());
+        let result = disabled_tax_result(&input, Money::from_f64(10.0), Timestamp::now());
         assert_eq!(result.total_tax, Money::zero());
         assert_eq!(result.shipping_tax, Money::zero());
         assert_eq!(result.total, Money::from_f64(110.0));
@@ -7209,26 +7211,25 @@ mod tests {
     }
 
     #[test]
-    fn billing_interval_duration_respects_interval_and_count() {
-        let duration =
-            billing_interval_duration("weekly", 2).expect("weekly interval should parse");
-        assert_eq!(duration, chrono::Duration::days(14));
+    fn billing_interval_days_respects_interval_and_count() {
+        let days = billing_interval_days("weekly", 2).expect("weekly interval should parse");
+        assert_eq!(days, 14);
     }
 
     #[test]
-    fn billing_interval_duration_rejects_invalid_values() {
-        let invalid_interval = billing_interval_duration("fortnight-ish", 1)
-            .expect_err("invalid intervals should fail");
+    fn billing_interval_days_rejects_invalid_values() {
+        let invalid_interval =
+            billing_interval_days("fortnight-ish", 1).expect_err("invalid intervals should fail");
         assert_eq!(invalid_interval, "Invalid billing interval");
 
         let invalid_count =
-            billing_interval_duration("monthly", 0).expect_err("zero interval counts should fail");
+            billing_interval_days("monthly", 0).expect_err("zero interval counts should fail");
         assert_eq!(invalid_count, "billing interval count must be greater than 0");
     }
 
     #[test]
     fn subscription_periods_respect_trial_and_interval_count() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let plan = SubscriptionPlanData {
             id: Uuid::new_v4(),
             code: "PLAN-1".into(),
@@ -7248,9 +7249,9 @@ mod tests {
         let periods = subscription_periods(now, &plan, false).expect("subscription periods");
         assert_eq!(periods.status, "trialing");
         assert_eq!(periods.trial_start, Some(now));
-        assert_eq!(periods.trial_end, Some(now + chrono::Duration::days(7)));
-        assert_eq!(periods.current_period_start, now + chrono::Duration::days(7));
-        assert_eq!(periods.current_period_end, now + chrono::Duration::days(21));
+        assert_eq!(periods.trial_end, Some(now.checked_add_days(7).unwrap()));
+        assert_eq!(periods.current_period_start, now.checked_add_days(7).unwrap());
+        assert_eq!(periods.current_period_end, now.checked_add_days(21).unwrap());
     }
 
     #[test]
@@ -7260,7 +7261,7 @@ mod tests {
             extend_period_end(current_period_end, "weekly", 2).expect("extend period end");
         let extended = parse_rfc3339_utc(&extended, "period end").expect("parse extended end");
         let original = parse_rfc3339_utc(current_period_end, "period end").expect("parse end");
-        assert_eq!(extended.signed_duration_since(original), chrono::Duration::days(14));
+        assert_eq!(extended.signed_duration_seconds(original), 14 * 86_400);
     }
 
     #[test]

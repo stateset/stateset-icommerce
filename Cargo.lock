@@ -1743,10 +1743,12 @@ dependencies = [
  "defmt",
  "jiff-core",
  "jiff-static",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3590,7 +3592,6 @@ dependencies = [
 name = "stateset-dotnet"
 version = "2.8.0"
 dependencies = [
- "chrono",
  "libc",
  "rust_decimal",
  "serde",
@@ -3682,7 +3683,6 @@ dependencies = [
 name = "stateset-embedded-wasm"
 version = "2.8.0"
 dependencies = [
- "chrono",
  "console_error_panic_hook",
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -3698,6 +3698,7 @@ dependencies = [
  "stateset-core",
  "stateset-crypto",
  "stateset-pricing",
+ "stateset-primitives",
  "thiserror 1.0.69",
  "uuid",
  "wasm-bindgen",
@@ -4048,7 +4049,6 @@ dependencies = [
 name = "stateset-test-utils"
 version = "2.8.0"
 dependencies = [
- "chrono",
  "rust_decimal",
  "rust_decimal_macros",
  "serde",

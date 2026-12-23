@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 /// Seconds between Unix epoch (`1970-01-01T00:00:00Z`) and PostgreSQL epoch
 /// (`2000-01-01T00:00:00Z`).
 const UNIX_TO_PG_EPOCH_SECS: i64 = 946_684_800;
+/// Seconds per hour.
+const SECS_PER_HOUR: i64 = 3_600;
+/// Seconds per day.
+const SECS_PER_DAY: i64 = 86_400;
 /// Microseconds per second.
 const MICROS_PER_SEC: i64 = 1_000_000;
 /// Nanoseconds per microsecond.
@@ -29,7 +33,9 @@ pub struct TimestampError {
 }
 
 impl TimestampError {
-    fn new(message: impl Into<String>) -> Self {
+    /// Construct a timestamp error with a diagnostic message.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
         Self { message: message.into() }
     }
 }
@@ -116,6 +122,22 @@ impl Timestamp {
             .map_err(|e| TimestampError::new(format!("invalid timestamp '{input}': {e}")))
     }
 
+    /// Parse an RFC 3339, PostgreSQL text timestamp, or naive SQLite UTC
+    /// datetime (`YYYY-MM-DD HH:MM:SS[.fff]`, assumed UTC when no timezone
+    /// suffix is present).
+    pub fn parse_datetime_utc(input: &str) -> Result<Self, TimestampError> {
+        if let Ok(ts) = Self::parse_rfc3339(input) {
+            return Ok(ts);
+        }
+        let trimmed = input.trim();
+        let naive = jiff::civil::DateTime::from_str(&trimmed.replace(' ', "T"))
+            .map_err(|e| TimestampError::new(format!("invalid UTC datetime '{input}': {e}")))?;
+        jiff::tz::Offset::UTC
+            .to_timestamp(naive)
+            .map(Self)
+            .map_err(|e| TimestampError::new(format!("UTC timestamp out of range '{input}': {e}")))
+    }
+
     /// Format as RFC 3339 (`YYYY-MM-DDTHH:MM:SS[.fffffffff]Z`).
     #[must_use]
     pub fn to_rfc3339(self) -> String {
@@ -154,6 +176,50 @@ impl Timestamp {
             .checked_sub(SignedDuration::from_secs(seconds))
             .map(Self)
             .map_err(|e| TimestampError::new(e.to_string()))
+    }
+
+    /// Checked addition of whole hours.
+    pub fn checked_add_hours(self, hours: i64) -> Result<Self, TimestampError> {
+        let secs = hours
+            .checked_mul(SECS_PER_HOUR)
+            .ok_or_else(|| TimestampError::new("hour arithmetic overflow"))?;
+        self.checked_add_seconds(secs)
+    }
+
+    /// Checked subtraction of whole hours.
+    pub fn checked_sub_hours(self, hours: i64) -> Result<Self, TimestampError> {
+        let secs = hours
+            .checked_mul(SECS_PER_HOUR)
+            .ok_or_else(|| TimestampError::new("hour arithmetic overflow"))?;
+        self.checked_sub_seconds(secs)
+    }
+
+    /// Checked addition of whole 24-hour UTC days.
+    pub fn checked_add_days(self, days: i64) -> Result<Self, TimestampError> {
+        let secs = days
+            .checked_mul(SECS_PER_DAY)
+            .ok_or_else(|| TimestampError::new("day arithmetic overflow"))?;
+        self.checked_add_seconds(secs)
+    }
+
+    /// Checked subtraction of whole 24-hour UTC days.
+    pub fn checked_sub_days(self, days: i64) -> Result<Self, TimestampError> {
+        let secs = days
+            .checked_mul(SECS_PER_DAY)
+            .ok_or_else(|| TimestampError::new("day arithmetic overflow"))?;
+        self.checked_sub_seconds(secs)
+    }
+
+    /// Signed whole seconds elapsed from `earlier` to `self` (`self - earlier`).
+    #[must_use]
+    pub fn signed_duration_seconds(self, earlier: Self) -> i64 {
+        self.0.duration_since(earlier.0).as_secs()
+    }
+
+    /// Extract the UTC [`CalendarDate`] for this instant.
+    #[must_use]
+    pub fn date_utc(self) -> CalendarDate {
+        CalendarDate(jiff::tz::Offset::UTC.to_datetime(self.0).date())
     }
 }
 
@@ -195,6 +261,49 @@ impl CalendarDate {
     /// Construct from year, month (`1..=12`), and day (`1..=31`).
     pub fn from_ymd(year: i16, month: i8, day: i8) -> Result<Self, TimestampError> {
         JiffDate::new(year, month, day).map(Self).map_err(|e| TimestampError::new(e.to_string()))
+    }
+
+    /// Current UTC calendar date.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn today_utc() -> Self {
+        Timestamp::now().date_utc()
+    }
+
+    /// Checked addition of whole calendar days.
+    pub fn checked_add_days(self, days: i64) -> Result<Self, TimestampError> {
+        self.0
+            .checked_add(jiff::Span::new().days(days))
+            .map(Self)
+            .map_err(|e| TimestampError::new(e.to_string()))
+    }
+
+    /// Checked subtraction of whole calendar days.
+    pub fn checked_sub_days(self, days: i64) -> Result<Self, TimestampError> {
+        self.0
+            .checked_sub(jiff::Span::new().days(days))
+            .map(Self)
+            .map_err(|e| TimestampError::new(e.to_string()))
+    }
+
+    /// Signed calendar days elapsed from `earlier` to `self` (`self - earlier`).
+    pub fn days_since(self, earlier: Self) -> Result<i32, TimestampError> {
+        let span = earlier.0.until(self.0).map_err(|e| TimestampError::new(e.to_string()))?;
+        Ok(span.get_days())
+    }
+
+    /// Combine this calendar date with a UTC time-of-day (`00:00:00`..=`23:59:59`).
+    pub fn and_hms_utc(
+        self,
+        hour: i8,
+        minute: i8,
+        second: i8,
+    ) -> Result<Timestamp, TimestampError> {
+        let dt = self.0.at(hour, minute, second, 0);
+        jiff::tz::Offset::UTC
+            .to_timestamp(dt)
+            .map(Timestamp)
+            .map_err(|e| TimestampError::new(e.to_string()))
     }
 
     /// Construct from PostgreSQL `DATE` days since `2000-01-01`.
@@ -446,5 +555,28 @@ mod tests {
         let djson = serde_json::to_string(&d).unwrap();
         assert_eq!(djson, "\"2026-12-21\"");
         assert_eq!(serde_json::from_str::<CalendarDate>(&djson).unwrap(), d);
+    }
+
+    #[test]
+    fn sqlite_naive_datetime_and_calendar_arithmetic_work_cleanly() {
+        let ts = Timestamp::parse_datetime_utc("2026-03-01 09:15:30").unwrap();
+        assert_eq!(ts.to_rfc3339(), "2026-03-01T09:15:30Z");
+        assert_eq!(ts.date_utc(), CalendarDate::from_ymd(2026, 3, 1).unwrap());
+
+        let plus_14d = ts.checked_add_days(14).unwrap();
+        assert_eq!(plus_14d.signed_duration_seconds(ts), 14 * 86_400);
+        assert_eq!(
+            plus_14d.checked_sub_hours(24).unwrap().date_utc(),
+            CalendarDate::from_ymd(2026, 3, 14).unwrap()
+        );
+        assert!(ts.checked_add_days(i64::MAX).is_err());
+
+        let d0 = CalendarDate::from_ymd(2024, 2, 28).unwrap();
+        let d1 = d0.checked_add_days(1).unwrap();
+        assert_eq!(d1, CalendarDate::from_ymd(2024, 2, 29).unwrap());
+        assert_eq!(d1.days_since(d0).unwrap(), 1);
+        assert_eq!(d1.checked_sub_days(1).unwrap(), d0);
+        let midnight = d1.and_hms_utc(0, 0, 0).unwrap();
+        assert_eq!(midnight.to_rfc3339(), "2024-02-29T00:00:00Z");
     }
 }

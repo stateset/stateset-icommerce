@@ -23,7 +23,6 @@ serde_json = { workspace = true }
 # Utilities
 uuid = { workspace = true }
 rust_decimal = { workspace = true }
-chrono = { workspace = true }
 thiserror = { workspace = true }
 
 # C FFI helpers

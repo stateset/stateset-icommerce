@@ -210,7 +210,8 @@
       "stateset-embedded-wasm": [
         "stateset-core",
         "stateset-crypto",
-        "stateset-pricing"
+        "stateset-pricing",
+        "stateset-primitives"
       ],
       "stateset-ffi": [
         "stateset-core",
@@ -381,10 +382,11 @@
       },
       {
         "name": "stateset-primitives",
-        "dependentCount": 7,
+        "dependentCount": 8,
         "dependents": [
           "stateset-core",
           "stateset-embedded-python",
+          "stateset-embedded-wasm",
           "stateset-ffi",
           "stateset-http",
           "stateset-java",
@@ -561,7 +563,8 @@
       "internalDeps": [
         "stateset-core",
         "stateset-crypto",
-        "stateset-pricing"
+        "stateset-pricing",
+        "stateset-primitives"
       ]
     }
   ],

@@ -45,7 +45,7 @@ and 'stateset-test-utils') so the runtime/product graph is easier to read.
 | `stateset-crypto` | 15 |
 | `stateset-core` | 13 |
 | `stateset-embedded` | 10 |
-| `stateset-primitives` | 7 |
+| `stateset-primitives` | 8 |
 | `stateset-db` | 5 |
 | `stateset-observability` | 3 |
 | `stateset-sdk` | 2 |
@@ -64,7 +64,7 @@ and 'stateset-test-utils') so the runtime/product graph is easier to read.
 | `bindings/node` | `stateset-embedded-node` | `@stateset/embedded` | `stateset-core`, `stateset-crypto`, `stateset-db`, `stateset-embedded` |
 | `bindings/python` | `stateset-embedded-python` | — | `stateset-core`, `stateset-crypto`, `stateset-db`, `stateset-embedded`, `stateset-primitives`, `stateset-sdk` |
 | `bindings/swift` | `stateset-swift` | — | `stateset-core`, `stateset-crypto`, `stateset-embedded` |
-| `bindings/wasm` | `stateset-embedded-wasm` | `@stateset/embedded-wasm` | `stateset-core`, `stateset-crypto`, `stateset-pricing` |
+| `bindings/wasm` | `stateset-embedded-wasm` | `@stateset/embedded-wasm` | `stateset-core`, `stateset-crypto`, `stateset-pricing`, `stateset-primitives` |
 
 ## Excluded Local Binding Manifests
 

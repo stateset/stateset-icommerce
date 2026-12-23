@@ -23,6 +23,13 @@ This project follows Keep a Changelog and Semantic Versioning.
   `bindings/go/{src/kernel.rs,stateset/kernel.go}`,
   `bindings/parity-baseline.json`, `docs/src/appendix/binding-parity.md`):
   - Exposed `kernel_audit.signed_checkpoint_ed25519_hex` across Node.js (`signedCheckpointEd25519Hex`), Python (`signed_checkpoint_ed25519_hex`), and Go (`SignedCheckpointEd25519Hex`), refactored Node's `HostEffectTask` into individually traceable `begin/finish/reconcile_host_effect_task` helpers, and explicitly documented the 13 Rust-only `&dyn *Provider` trait-object / `&[u8; 32]` / typed-struct overloads in `bindings/parity-baseline.json`. All three gated bindings (`node`, `python`, `go`) now reach **100% (`1,273/1,273`)** coverage across all **72** engine domains with **0** gaps.
+- **`chrono` → `jiff` Non-Breaking Phase 2 Preparation**
+  (`crates/stateset-primitives/src/timestamp.rs`,
+  `crates/stateset-core/src/time.rs`, `bindings/wasm/`,
+  `bindings/dotnet/Cargo.toml`, `crates/stateset-test-utils/Cargo.toml`,
+  `docs/src/migration/chrono-to-jiff.md`):
+  - Added `wasm-js` (`jiff/js`) support and full calendar/duration/SQLite-UTC parsing helpers on `stateset_primitives::{Timestamp, CalendarDate}`, plus lossless v2.x `chrono` interop helpers in `stateset_core::time` (re-exporting `Timestamp`, `CalendarDate`, and `TimestampError` from `stateset_core`).
+  - Migrated `bindings/wasm` off `chrono` onto `stateset_primitives::Timestamp` (`wasm-js`) and removed unused `chrono` dependencies from `bindings/dotnet` and `crates/stateset-test-utils`.
 
 ## [2.8.0] - 2026-12-22
 
