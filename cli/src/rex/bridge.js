@@ -64,6 +64,7 @@ export function installRexPlugin(options = {}) {
     serverUrl,
     operator,
     rexCliBin: options.rexCliBin || 'stateset-rex',
+    stores: Array.isArray(options.stores) ? options.stores : undefined,
   });
   const watchLuaContent = generateWatchCommerceLuaScript();
   const initLuaSnippet = generateInitLuaSnippet({ dbPath, operator, serverUrl });
@@ -407,6 +408,9 @@ export async function getRexAttention(commerce) {
     outboxDeadLetters: 0,
     lowStock: 0,
     pendingReturns: 0,
+    overdueBills: 0,
+    overdueInvoices: 0,
+    ediErrors: 0,
   };
 
   if (commerce?.approvals && typeof commerce.approvals.list === 'function') {
@@ -496,14 +500,320 @@ export async function getRexAttention(commerce) {
     }
   }
 
+  if (commerce?.accountsPayable && typeof commerce.accountsPayable.getOverdueBills === 'function') {
+    try {
+      const overdueBills = await commerce.accountsPayable.getOverdueBills();
+      counts.overdueBills = Array.isArray(overdueBills) ? overdueBills.length : 0;
+      if (counts.overdueBills > 0) {
+        items.push({
+          kind: 'overdue-bills',
+          severity: 'medium',
+          label: 'Overdue AP Bills',
+          count: counts.overdueBills,
+          summary: overdueBills
+            .slice(0, 3)
+            .map((b) => b.billNumber || b.id)
+            .join(', '),
+        });
+      }
+    } catch {
+      // Best-effort aggregation.
+    }
+  }
+
+  if (commerce?.invoices && typeof commerce.invoices.getOverdue === 'function') {
+    try {
+      const overdueInvoices = await commerce.invoices.getOverdue();
+      counts.overdueInvoices = Array.isArray(overdueInvoices) ? overdueInvoices.length : 0;
+      if (counts.overdueInvoices > 0) {
+        items.push({
+          kind: 'overdue-invoices',
+          severity: 'medium',
+          label: 'Overdue AR Invoices',
+          count: counts.overdueInvoices,
+          summary: overdueInvoices
+            .slice(0, 3)
+            .map((inv) => inv.invoiceNumber || inv.id)
+            .join(', '),
+        });
+      }
+    } catch {
+      // Best-effort aggregation.
+    }
+  }
+
+  if (commerce?.ediDocuments && typeof commerce.ediDocuments.list === 'function') {
+    try {
+      const ediErrors = await commerce.ediDocuments.list({ status: 'error' });
+      counts.ediErrors = Array.isArray(ediErrors) ? ediErrors.length : 0;
+      if (counts.ediErrors > 0) {
+        items.push({
+          kind: 'edi-errors',
+          severity: 'high',
+          label: 'EDI Document Errors',
+          count: counts.ediErrors,
+          summary: ediErrors
+            .slice(0, 3)
+            .map((d) => `${d.documentType}:${d.reference || d.id}`)
+            .join(', '),
+        });
+      }
+    } catch {
+      // Best-effort aggregation.
+    }
+  }
+
   const totalAttention =
-    counts.pendingApprovals + counts.outboxDeadLetters + counts.lowStock + counts.pendingReturns;
+    counts.pendingApprovals +
+    counts.outboxDeadLetters +
+    counts.lowStock +
+    counts.pendingReturns +
+    counts.overdueBills +
+    counts.overdueInvoices +
+    counts.ediErrors;
 
   return {
     healthy: totalAttention === 0,
     totalAttention,
     counts,
     items,
+  };
+}
+
+/**
+ * Exact base-10 decimal addition using scaled BigInt arithmetic (never floats).
+ *
+ * @param {Array<string | number | null | undefined>} values
+ * @returns {string}
+ */
+export function sumDecimalStrings(values) {
+  const parsed = values.map((raw) => {
+    const str = String(raw ?? '0').trim();
+    const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(str);
+    if (!match) return { scaled: 0n, scale: 0 };
+    const neg = match[1] === '-';
+    const frac = match[3] || '';
+    const digits = BigInt(`${match[2]}${frac}`);
+    return { scaled: neg ? -digits : digits, scale: frac.length };
+  });
+  const scale = parsed.reduce((max, p) => Math.max(max, p.scale), 2);
+  let total = 0n;
+  for (const p of parsed) {
+    total += p.scaled * 10n ** BigInt(scale - p.scale);
+  }
+  const neg = total < 0n;
+  const absStr = (neg ? -total : total).toString().padStart(scale + 1, '0');
+  const intPart = absStr.slice(0, -scale);
+  const fracPart = absStr.slice(-scale);
+  return `${neg ? '-' : ''}${intPart}.${fracPart}`;
+}
+
+/**
+ * Build a full exact-decimal Customer Support & "Explain Order" dossier for
+ * Rex split-screen support workflows. Resolves an order (by ID or `ORD-*`
+ * number) or customer (by ID or email), computes lifetime spend in exact
+ * decimals, gathers payments, shipments, returns, invoices, and store credits,
+ * and optionally materializes `support-dossier.json` for a non-terminal Rex
+ * viewer block.
+ *
+ * @param {any} commerce
+ * @param {{
+ *   target?: string | null,
+ *   orderId?: string | null,
+ *   orderNumber?: string | null,
+ *   customerId?: string | null,
+ *   email?: string | null,
+ *   viewsDir?: string | null,
+ *   writeView?: boolean,
+ * }} [options]
+ */
+export async function buildRexSupportDossier(
+  commerce,
+  {
+    target = null,
+    orderId = null,
+    orderNumber = null,
+    customerId = null,
+    email = null,
+    viewsDir = null,
+    writeView = false,
+  } = {},
+) {
+  if (!commerce) {
+    throw new Error('Commerce store is required to build a support dossier.');
+  }
+
+  const safe = async (fn, fallback = null) => {
+    try {
+      return await fn();
+    } catch {
+      return fallback;
+    }
+  };
+
+  let resolvedOrder = null;
+  let resolvedCustomer = null;
+
+  const cleanTarget = target ? String(target).trim() : null;
+  if (orderId) {
+    resolvedOrder = await safe(() => commerce.orders.get(orderId));
+  } else if (orderNumber) {
+    resolvedOrder = await safe(() => commerce.orders.getByNumber(orderNumber));
+  } else if (customerId) {
+    resolvedCustomer = await safe(() => commerce.customers.get(customerId));
+  } else if (email) {
+    resolvedCustomer = await safe(() => commerce.customers.getByEmail(email));
+  } else if (cleanTarget) {
+    if (cleanTarget.includes('@')) {
+      resolvedCustomer = await safe(() => commerce.customers.getByEmail(cleanTarget));
+    } else {
+      resolvedOrder =
+        (await safe(() => commerce.orders.getByNumber(cleanTarget))) ||
+        (await safe(() => commerce.orders.get(cleanTarget)));
+      if (!resolvedOrder) {
+        resolvedCustomer = await safe(() => commerce.customers.get(cleanTarget));
+      }
+    }
+  }
+
+  if (resolvedOrder && !resolvedCustomer) {
+    const cid = resolvedOrder.customerId ?? resolvedOrder.customer_id;
+    if (cid) {
+      resolvedCustomer = await safe(() => commerce.customers.get(cid));
+    }
+  }
+
+  if (!resolvedOrder && !resolvedCustomer) {
+    return {
+      found: false,
+      target: cleanTarget || orderId || orderNumber || customerId || email || null,
+      error: 'No matching order or customer found in store.',
+    };
+  }
+
+  const cid =
+    resolvedCustomer?.id ?? resolvedOrder?.customerId ?? resolvedOrder?.customer_id ?? null;
+
+  const [
+    customerOrders,
+    customerReturns,
+    customerCredits,
+    orderPayments,
+    orderShipments,
+    orderInvoices,
+  ] = await Promise.all([
+    cid ? safe(() => commerce.orders.listForCustomer(cid), []) : Promise.resolve([]),
+    cid ? safe(() => commerce.returns.listForCustomer(cid), []) : Promise.resolve([]),
+    cid ? safe(() => commerce.storeCredits?.list?.({ customerId: cid }), []) : Promise.resolve([]),
+    resolvedOrder
+      ? safe(() => commerce.payments.forOrder(resolvedOrder.id), [])
+      : Promise.resolve([]),
+    resolvedOrder
+      ? safe(() => commerce.shipments.forOrder(resolvedOrder.id), [])
+      : Promise.resolve([]),
+    resolvedOrder
+      ? safe(() => commerce.invoices.forOrder(resolvedOrder.id), [])
+      : Promise.resolve([]),
+  ]);
+
+  const ordersList = Array.isArray(customerOrders) ? customerOrders : [];
+  const returnsList = Array.isArray(customerReturns) ? customerReturns : [];
+  const creditsList = Array.isArray(customerCredits) ? customerCredits : [];
+  const paymentsList = Array.isArray(orderPayments) ? orderPayments : [];
+  const shipmentsList = Array.isArray(orderShipments) ? orderShipments : [];
+  const invoicesList = Array.isArray(orderInvoices) ? orderInvoices : [];
+
+  const lifetimeSpend = sumDecimalStrings(
+    ordersList
+      .filter((o) => !['cancelled', 'refunded'].includes(String(o.status || '').toLowerCase()))
+      .map((o) => o.totalAmountExact ?? o.totalAmount ?? o.total_amount ?? '0.00'),
+  );
+  const storeCreditBalance = sumDecimalStrings(
+    creditsList
+      .filter((c) => String(c.status || 'active').toLowerCase() === 'active')
+      .map((c) => c.currentBalanceExact ?? c.currentBalance ?? c.current_balance ?? '0.00'),
+  );
+  const openReturns = returnsList.filter((r) =>
+    ['requested', 'approved', 'received'].includes(String(r.status || '').toLowerCase()),
+  );
+
+  const dossier = {
+    schema: 'stateset.rex.support_dossier.v1',
+    generatedAt: new Date().toISOString(),
+    found: true,
+    subjectType: resolvedOrder ? 'order' : 'customer',
+    order: resolvedOrder
+      ? {
+          id: resolvedOrder.id,
+          orderNumber: resolvedOrder.orderNumber ?? resolvedOrder.order_number ?? null,
+          status: resolvedOrder.status ?? null,
+          paymentStatus: resolvedOrder.paymentStatus ?? resolvedOrder.payment_status ?? null,
+          fulfillmentStatus:
+            resolvedOrder.fulfillmentStatus ?? resolvedOrder.fulfillment_status ?? null,
+          totalAmount:
+            resolvedOrder.totalAmountExact ??
+            resolvedOrder.totalAmount ??
+            resolvedOrder.total_amount ??
+            '0.00',
+          currency: resolvedOrder.currency ?? 'USD',
+          createdAt: resolvedOrder.createdAt ?? resolvedOrder.created_at ?? null,
+          payments: paymentsList,
+          shipments: shipmentsList,
+          invoices: invoicesList,
+          returns: returnsList.filter((r) => (r.orderId ?? r.order_id) === resolvedOrder.id),
+        }
+      : null,
+    customer: resolvedCustomer
+      ? {
+          id: resolvedCustomer.id,
+          email: resolvedCustomer.email ?? null,
+          name: [
+            resolvedCustomer.firstName ?? resolvedCustomer.first_name,
+            resolvedCustomer.lastName ?? resolvedCustomer.last_name,
+          ]
+            .filter(Boolean)
+            .join(' '),
+          status: resolvedCustomer.status ?? null,
+          orderCount: ordersList.length,
+          lifetimeSpend,
+          storeCreditBalance,
+          openReturnCount: openReturns.length,
+          recentOrders: ordersList.slice(0, 10).map((o) => ({
+            id: o.id,
+            orderNumber: o.orderNumber ?? o.order_number ?? null,
+            status: o.status ?? null,
+            totalAmount: o.totalAmountExact ?? o.totalAmount ?? o.total_amount ?? '0.00',
+            currency: o.currency ?? 'USD',
+            createdAt: o.createdAt ?? o.created_at ?? null,
+          })),
+        }
+      : null,
+    actions: {
+      canShip: Boolean(
+        resolvedOrder &&
+        ['pending', 'confirmed', 'processing'].includes(
+          String(resolvedOrder.status || '').toLowerCase(),
+        ),
+      ),
+      canRefund: Boolean(
+        resolvedOrder &&
+        ['paid', 'partially_refunded'].includes(
+          String(resolvedOrder.paymentStatus ?? resolvedOrder.payment_status ?? '').toLowerCase(),
+        ),
+      ),
+      openReturnCount: openReturns.length,
+    },
+  };
+
+  let filePath = null;
+  if (writeView && viewsDir) {
+    filePath = path.join(viewsDir, 'support-dossier.json');
+    writeFileAtomic(filePath, `${JSON.stringify(dossier, null, 2)}\n`);
+  }
+
+  return {
+    ...dossier,
+    ...(filePath ? { filePath } : {}),
   };
 }
 

@@ -22,11 +22,16 @@ import {
 } from '../src/utils/session-refresh.js';
 import { DEFAULT_MODEL, THINK_LEVELS } from '../src/config.js';
 import {
+  buildRexSupportDossier,
   createRexBlockLifecycle,
   detectRexEnvironment,
   formatRexContextPrompt,
+  getRexPlaybook,
   inspectRexNeighborBlocks,
+  listRexPlaybooks,
   openInRexBlock,
+  resolveRexViewsDir,
+  runRexPlaybook,
 } from '../src/rex/index.js';
 import { parseArgs } from 'node:util';
 import * as path from 'node:path';
@@ -49,6 +54,7 @@ OPTIONS:
   --stats            Show prompt budget and execution stats
   --memory           Enable conversation memory (overrides settings)
   --no-memory        Disable conversation memory (overrides settings)
+  --agent <name>     Scope chat to a specialized commerce agent (orders|inventory|invoices|returns|customer-service)
   --rex-context      Auto-inject neighboring Rex block selections into each prompt (auto in Rex)
   --no-rex-context   Disable neighboring Rex block selection injection
   --x402             Enable x402 MCP tools
@@ -77,7 +83,11 @@ IN-CHAT COMMANDS:
   /memory            Toggle conversation memory (overrides settings)
   /verbose on|off    Toggle verbose mode
   /rex [on|off|show] Inspect or toggle Rex neighbor-block selection context
-  /open <dataset>    Open live store data (orders|inventory|approvals|outbox|dir) in a Rex block
+  /open <dataset>    Open live store data (orders|bills|invoices|trial-balance|low-stock|edi|audit-receipts|finance|dir) in a Rex block
+  /explain [target]  Build & open a live support dossier (auto-detects selected order/customer in Rex)
+  /playbooks [q]     List or search all 100 Rex × iCommerce workflows (filter by category or keyword)
+  /playbook <id|#>   Materialize views & inspect prompt for Rex Playbook #1..#100
+  /agent [name|auto] Scope chat to a specialized agent (or "auto" for router)
   /db <path>         Switch database
   /new               Start new session (clear context)
   /exit, /quit       Exit chat
@@ -87,6 +97,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       db: { type: 'string', default: './store.db' },
+      agent: { type: 'string' },
       apply: { type: 'boolean', default: false },
       model: { type: 'string', default: DEFAULT_MODEL },
       provider: { type: 'string', default: 'claude' },
@@ -121,6 +132,7 @@ async function main() {
   const output = new RichOutput({ color: true });
 
   let dbPath = values.db;
+  let activeAgent = values.agent || null;
   let allowApply = values.apply;
   const model = values.model;
   let verbose = values.verbose;
@@ -175,6 +187,7 @@ async function main() {
       dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath),
     ];
     if (allowApply) argv.push('--apply');
+    if (activeAgent) argv.push('--agent', activeAgent);
     if (rexContextEnabled) argv.push('--rex-context');
     if (provider && provider !== 'claude') argv.push('--provider', provider);
     if (thinkLevel && thinkLevel !== 'off') argv.push('--think', thinkLevel);
@@ -589,6 +602,144 @@ ${output.promptReport(lastPromptReport)}
           break;
         }
 
+        case 'explain': {
+          try {
+            const { Commerce } = await import('@stateset/embedded');
+            const commerce = new Commerce(
+              dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath),
+            );
+            let target = args[0] || null;
+            if (!target && rexContextEnabled) {
+              const ctxInfo = await fetchRexNeighborContext();
+              const h = ctxInfo?.snapshot?.hydratedEntities || {};
+              target =
+                h.orders?.[0]?.id ||
+                h.orders?.[0]?.orderNumber ||
+                h.customers?.[0]?.id ||
+                h.customers?.[0]?.email ||
+                null;
+            }
+            if (!target) {
+              console.log(
+                output.status(
+                  'info',
+                  'Usage: /explain <order-id|order-number|customer-email> (or select a row in a neighboring Rex block)',
+                ),
+              );
+              break;
+            }
+            const dossier = await buildRexSupportDossier(commerce, {
+              target,
+              viewsDir: resolveRexViewsDir(dbPath),
+              writeView: true,
+            });
+            if (!dossier.found) {
+              console.log(output.status('error', dossier.error || `Not found: ${target}`));
+              break;
+            }
+            if (dossier.order) {
+              console.log(
+                output.status(
+                  'success',
+                  `Order ${dossier.order.orderNumber || dossier.order.id} [${dossier.order.status}] total=${dossier.order.totalAmount} ${dossier.order.currency} (payments=${dossier.order.payments.length}, shipments=${dossier.order.shipments.length}, returns=${dossier.order.returns.length})`,
+                ),
+              );
+            }
+            if (dossier.customer) {
+              console.log(
+                output.dim(
+                  `  Customer: ${dossier.customer.name || 'n/a'} <${dossier.customer.email || 'n/a'}> | orders=${dossier.customer.orderCount} | lifetime=${dossier.customer.lifetimeSpend} | credit=${dossier.customer.storeCreditBalance}`,
+                ),
+              );
+            }
+            if (dossier.filePath) {
+              console.log(output.dim(`  Dossier saved -> ${dossier.filePath}`));
+            }
+          } catch (expErr) {
+            console.log(
+              output.status(
+                'error',
+                `Explain failed: ${expErr instanceof Error ? expErr.message : String(expErr)}`,
+              ),
+            );
+          }
+          break;
+        }
+
+        case 'playbooks': {
+          const query = args.join(' ').trim();
+          const byCat = listRexPlaybooks({ category: query || null });
+          const matched = byCat.length > 0 ? byCat : listRexPlaybooks({ search: query || null });
+          console.log(
+            output.status(
+              'info',
+              `Rex Playbooks (${matched.length}${query ? ` matching "${query}"` : ''}):`,
+            ),
+          );
+          for (const pb of matched.slice(0, 15)) {
+            console.log(`  #${pb.number} ${pb.id} — ${pb.title}`);
+          }
+          if (matched.length > 15) {
+            console.log(
+              output.dim(
+                `  ...and ${matched.length - 15} more. Narrow with /playbooks <category|keyword>`,
+              ),
+            );
+          }
+          break;
+        }
+
+        case 'playbook': {
+          const id = args[0];
+          const pb = getRexPlaybook(id);
+          if (!pb) {
+            console.log(output.status('error', 'Usage: /playbook <1..100|playbook.id>'));
+            break;
+          }
+          try {
+            const { Commerce } = await import('@stateset/embedded');
+            const commerce = new Commerce(
+              dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath),
+            );
+            const outcome = await runRexPlaybook(commerce, pb.id, {
+              dbPath,
+              apply: Boolean(rexEnv.inRex),
+            });
+            console.log(
+              output.status(
+                'success',
+                `Playbook #${pb.number} ${pb.title} (${pb.id}) — views: ${outcome.views.join(', ')}`,
+              ),
+            );
+            console.log(output.dim(`  Tools: ${pb.tools.join(', ')}`));
+            console.log(output.dim(`  Prompt: ${outcome.prompt}`));
+          } catch (pbErr) {
+            console.log(
+              output.status(
+                'error',
+                `Playbook failed: ${pbErr instanceof Error ? pbErr.message : String(pbErr)}`,
+              ),
+            );
+          }
+          break;
+        }
+
+        case 'agent':
+          if (!args[0]) {
+            console.log(output.status('info', `Active agent: ${activeAgent || 'auto'}`));
+          } else if (args[0] === 'auto' || args[0] === 'none') {
+            activeAgent = null;
+            resetChatSession('agent scope cleared');
+            rexLifecycle.updateResume(buildChatResumeArgv());
+            console.log(output.status('info', 'Agent scope cleared (auto routing)'));
+          } else {
+            activeAgent = args[0];
+            resetChatSession(`agent switched to ${activeAgent}`);
+            rexLifecycle.updateResume(buildChatResumeArgv());
+            console.log(output.status('success', `Scoped chat to agent: ${activeAgent}`));
+          }
+          break;
+
         case 'db':
           if (args[0]) {
             dbPath = args[0];
@@ -638,6 +789,7 @@ ${output.promptReport(lastPromptReport)}
       let livePromptReportPrinted = false;
       const result = await chatTransport.query({
         request: effectiveRequest,
+        agent: activeAgent || undefined,
         dbPath,
         model,
         allowApply,

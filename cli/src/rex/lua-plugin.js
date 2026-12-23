@@ -15,7 +15,17 @@ import path from 'node:path';
 
 export const REX_TERMINAL_FLAVOR = 'com.superlogical.terminal.shell';
 
-export const WORKSPACE_PRESETS = Object.freeze(['full', 'compact', 'mcp', 'data']);
+export const WORKSPACE_PRESETS = Object.freeze([
+  'full',
+  'compact',
+  'mcp',
+  'data',
+  'finance',
+  'storefront',
+  'edi',
+  'swarm',
+  'support',
+]);
 
 /**
  * Safely quote a string as a Lua 5.1 string literal.
@@ -76,13 +86,20 @@ export function buildWorkspacePlan(options = {}) {
   if (strict) serverCommand.push('--strict');
   if (allowApply) serverCommand.push('--apply');
 
+  const serverViewsCommand = [...serverCommand, '--export-views'];
+
   const mcpCommand = ['stateset-mcp-http', '--db', dbPath, '--port', String(mcpPort)];
   if (allowApply) mcpCommand.push('--apply');
 
   const watchCommand = ['stateset-rex', 'watch', '--db', dbPath, '--export-views'];
 
-  const chatCommand = ['stateset-chat', '--db', dbPath, '--rex-context'];
-  if (allowApply) chatCommand.push('--apply');
+  const makeChatCommand = (agentName = null) => {
+    const cmd = ['stateset-chat', '--db', dbPath, '--rex-context'];
+    if (agentName) cmd.push('--agent', agentName);
+    if (allowApply) cmd.push('--apply');
+    return cmd;
+  };
+  const chatCommand = makeChatCommand();
 
   if (preset === 'data') {
     return {
@@ -92,12 +109,174 @@ export function buildWorkspacePlan(options = {}) {
       cwd,
       viewsDir,
       openNonTerminalViews: true,
+      openViewGroup: 'dir',
       blocks: [
         {
           id: 'chat',
           label: 'Agent Chat',
           flavor: REX_TERMINAL_FLAVOR,
           command: chatCommand,
+          cwd,
+        },
+        {
+          id: 'governance',
+          label: 'Governance Watch',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: watchCommand,
+          cwd,
+        },
+      ],
+    };
+  }
+
+  if (preset === 'finance') {
+    return {
+      preset: 'finance',
+      title: 'StateSet Finance & AP/AR Cockpit',
+      dbPath,
+      cwd,
+      viewsDir,
+      openNonTerminalViews: true,
+      openViewGroup: 'finance',
+      blocks: [
+        {
+          id: 'finance-agent',
+          label: 'Finance & AP/AR Agent',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: makeChatCommand('invoices'),
+          cwd,
+        },
+        {
+          id: 'governance',
+          label: 'Governance Watch',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: watchCommand,
+          cwd,
+        },
+      ],
+    };
+  }
+
+  if (preset === 'storefront') {
+    return {
+      preset: 'storefront',
+      title: 'StateSet Storefront + Live Store Studio',
+      dbPath,
+      cwd,
+      viewsDir,
+      openNonTerminalViews: true,
+      openViewGroup: 'support',
+      blocks: [
+        {
+          id: 'server',
+          label: 'iCommerce Server (Live Views)',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: serverViewsCommand,
+          cwd,
+        },
+        {
+          id: 'mcp',
+          label: 'MCP HTTP Server',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: mcpCommand,
+          cwd,
+        },
+        {
+          id: 'storefront-shell',
+          label: 'Storefront Dev Shell',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: null,
+          cwd,
+        },
+      ],
+    };
+  }
+
+  if (preset === 'edi') {
+    return {
+      preset: 'edi',
+      title: 'StateSet EDI & B2B Reconciliation Studio',
+      dbPath,
+      cwd,
+      viewsDir,
+      openNonTerminalViews: true,
+      openViewGroup: 'edi',
+      blocks: [
+        {
+          id: 'edi-agent',
+          label: 'EDI & B2B Reconciler',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: makeChatCommand('customer-service'),
+          cwd,
+        },
+        {
+          id: 'governance',
+          label: 'Governance Watch',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: watchCommand,
+          cwd,
+        },
+      ],
+    };
+  }
+
+  if (preset === 'swarm') {
+    return {
+      preset: 'swarm',
+      title: 'StateSet Multi-Agent Commerce Swarm',
+      dbPath,
+      cwd,
+      viewsDir,
+      openNonTerminalViews: true,
+      openViewGroup: 'ops',
+      blocks: [
+        {
+          id: 'orders-agent',
+          label: 'Orders & Support Agent',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: makeChatCommand('orders'),
+          cwd,
+        },
+        {
+          id: 'finance-agent',
+          label: 'Finance & AP/AR Agent',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: makeChatCommand('invoices'),
+          cwd,
+        },
+        {
+          id: 'ops-agent',
+          label: 'Inventory & Ops Agent',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: makeChatCommand('inventory'),
+          cwd,
+        },
+        {
+          id: 'governance',
+          label: 'Governance Watch',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: watchCommand,
+          cwd,
+        },
+      ],
+    };
+  }
+
+  if (preset === 'support') {
+    return {
+      preset: 'support',
+      title: 'StateSet Customer Support & Explain Studio',
+      dbPath,
+      cwd,
+      viewsDir,
+      openNonTerminalViews: true,
+      openViewGroup: 'support',
+      blocks: [
+        {
+          id: 'support-agent',
+          label: 'Customer Support Agent',
+          flavor: REX_TERMINAL_FLAVOR,
+          command: makeChatCommand('customer-service'),
           cwd,
         },
         {
@@ -237,12 +416,18 @@ export function generateWorkspaceLuaScript(plan) {
   };
 
   let layoutExpr;
-  if (preset === 'compact' || preset === 'data') {
+  if (
+    preset === 'compact' ||
+    preset === 'data' ||
+    preset === 'finance' ||
+    preset === 'edi' ||
+    preset === 'support'
+  ) {
     layoutExpr = `rex.layout.vertical(0.70,
       ${blockNode(blocks[0])},
       ${blockNode(blocks[1])}
     )`;
-  } else if (preset === 'mcp') {
+  } else if (preset === 'mcp' || preset === 'storefront') {
     layoutExpr = `rex.layout.horizontal(0.55,
       rex.layout.vertical(0.55,
         ${blockNode(blocks[0])},
@@ -264,17 +449,32 @@ export function generateWorkspaceLuaScript(plan) {
   }
 
   const sessionArg = sessionId ? `  session_id = ${luaString(sessionId)},\n` : '';
-  const openViewsTail =
-    preset === 'data'
-      ? `
--- Materialize live CSV/JSON store views and open them beside Agent Chat in a
+  const viewTarget = plan.openViewGroup || 'dir';
+  const groupFileMap = {
+    finance: ['bills.csv', 'invoices.csv', 'trial-balance.csv'],
+    ops: ['orders.csv', 'inventory.csv', 'low-stock.csv', 'returns.csv'],
+    support: ['customers.csv', 'orders.csv', 'returns.csv', 'carts.csv'],
+    forensics: ['audit-summary.json', 'audit-receipts.csv', 'outbox-dlq.csv', 'approvals.csv'],
+    edi: ['edi-documents.csv', 'orders.csv', 'bills.csv'],
+  };
+  const openItemList = Object.hasOwn(groupFileMap, viewTarget)
+    ? groupFileMap[viewTarget].map((f) => path.join(viewsDir, f))
+    : [viewsDir];
+  const openViewsTail = plan.openNonTerminalViews
+    ? `
+-- Materialize live CSV/JSON store views and open them beside the agent in a
 -- native non-terminal Rex Files/Data block when a compatible creator is available.
-rex.exec({ "stateset-rex", "export-views", "--db", ${luaString(dbPath)}, "--json" }, { timeout = 15 })
+local exp_args = { "stateset-rex", "export-views", "--db", ${luaString(dbPath)}, "--json" }
+if ${luaString(viewTarget)} ~= "dir" then
+  table.insert(exp_args, "--only")
+  table.insert(exp_args, ${luaString(viewTarget)})
+end
+rex.exec(exp_args, { timeout = 15 })
 local target_session = ${sessionId ? luaString(sessionId) : 'rex.session_id'}
 if target_session then
   local ok_open, open_err = pcall(rex.call, "session.open_items", {
     session_id = target_session,
-    items = { ${luaString(viewsDir)} },
+    items = ${luaStringArray(openItemList)},
     index = 0,
     direction = "horizontal",
   })
@@ -283,7 +483,7 @@ if target_session then
   end
 end
 `
-      : '';
+    : '';
 
   return `-- Auto-generated StateSet iCommerce Rex workspace script (${preset})
 local win = rex.session.new_window{
@@ -399,8 +599,19 @@ local function build_workspace_layout(cfg, preset)
   if cfg.apply then table.insert(mcp_cmd, "--apply") end
 
   local watch_cmd = { cfg.bin or ${luaString(defaultRexBin)}, "watch", "--db", db, "--export-views" }
-  local chat_cmd = { "stateset-chat", "--db", db, "--rex-context" }
-  if cfg.apply then table.insert(chat_cmd, "--apply") end
+  local function make_chat_cmd(agent_name)
+    local cmd = { "stateset-chat", "--db", db, "--rex-context" }
+    if agent_name and agent_name ~= "" then
+      table.insert(cmd, "--agent")
+      table.insert(cmd, agent_name)
+    end
+    if cfg.apply then table.insert(cmd, "--apply") end
+    return cmd
+  end
+  local chat_cmd = make_chat_cmd(nil)
+  local server_views_cmd = { "stateset-server", "run", "--db", db, "--port", tostring(cfg.server_port or 3847), "--export-views" }
+  if cfg.strict then table.insert(server_views_cmd, "--strict") end
+  if cfg.apply then table.insert(server_views_cmd, "--apply") end
 
   local function block(label, cmd)
     local opts = { cwd = cwd, exit = { on_completion = false } }
@@ -416,6 +627,40 @@ local function build_workspace_layout(cfg, preset)
     return rex.layout.vertical(0.70,
       block("Agent Chat", chat_cmd),
       block("Governance Watch", watch_cmd)
+    )
+  elseif preset == "finance" then
+    return rex.layout.vertical(0.70,
+      block("Finance & AP/AR Agent", make_chat_cmd("invoices")),
+      block("Governance Watch", watch_cmd)
+    )
+  elseif preset == "edi" then
+    return rex.layout.vertical(0.70,
+      block("EDI & B2B Reconciler", make_chat_cmd("customer-service")),
+      block("Governance Watch", watch_cmd)
+    )
+  elseif preset == "support" then
+    return rex.layout.vertical(0.70,
+      block("Customer Support Agent", make_chat_cmd("customer-service")),
+      block("Governance Watch", watch_cmd)
+    )
+  elseif preset == "storefront" then
+    return rex.layout.horizontal(0.55,
+      rex.layout.vertical(0.55,
+        block("iCommerce Server (Live Views)", server_views_cmd),
+        block("MCP HTTP Server", mcp_cmd)
+      ),
+      block("Storefront Dev Shell", nil)
+    )
+  elseif preset == "swarm" then
+    return rex.layout.horizontal(0.50,
+      rex.layout.vertical(0.50,
+        block("Orders & Support Agent", make_chat_cmd("orders")),
+        block("Finance & AP/AR Agent", make_chat_cmd("invoices"))
+      ),
+      rex.layout.vertical(0.50,
+        block("Inventory & Ops Agent", make_chat_cmd("inventory")),
+        block("Governance Watch", watch_cmd)
+      )
     )
   elseif preset == "compact" then
     return rex.layout.horizontal(0.45,
@@ -575,45 +820,84 @@ function M.setup(opts)
     timeout = opts.timeout or 15,
     trust_resume = opts.trust_resume == true,
     bind_keys = opts.bind_keys == true,
+    stores = opts.stores or {},
   }
 
-  -- Optional OSC 7577 resume trust rules so Rex resumes StateSet blocks automatically
-  if cfg.trust_resume and rex.set and rex.match then
-    local base_dir = cfg.cwd or parent_dir(cfg.db) or "~"
-    rex.set("resume.trust.stateset_server", {
+  local function register_resume_trust(prefix, base_dir)
+    if not (rex.set and rex.match and base_dir) then return end
+    rex.set("resume.trust." .. prefix .. "_server", {
       command = { "stateset-server", "run", "--db", rex.match.under(base_dir) },
       dir = base_dir,
     })
-    rex.set("resume.trust.stateset_chat", {
+    rex.set("resume.trust." .. prefix .. "_chat", {
       command = { "stateset-chat", "--db", rex.match.under(base_dir) },
       dir = base_dir,
     })
-    rex.set("resume.trust.stateset_mcp_http", {
+    rex.set("resume.trust." .. prefix .. "_mcp_http", {
       command = { "stateset-mcp-http", "--db", rex.match.under(base_dir) },
       dir = base_dir,
     })
-    rex.set("resume.trust.stateset_rex", {
+    rex.set("resume.trust." .. prefix .. "_rex", {
       command = { cfg.bin or ${luaString(defaultRexBin)}, "watch", "--db", rex.match.under(base_dir) },
       dir = base_dir,
     })
   end
 
-  -- 1. Open multi-block StateSet Commerce Command Center window
+  -- Optional OSC 7577 resume trust rules so Rex resumes StateSet blocks automatically
+  if cfg.trust_resume then
+    register_resume_trust("stateset", cfg.cwd or parent_dir(cfg.db) or "~")
+    for idx, store in ipairs(cfg.stores) do
+      if type(store) == "table" and store.db then
+        register_resume_trust("stateset_s" .. tostring(idx), store.cwd or parent_dir(store.db))
+      end
+    end
+  end
+
+  local function open_dataset_or_group(ctx, target, fmt)
+    local open_sub = { "open", target, "--format", fmt or "csv" }
+    if ctx.session_id then
+      table.insert(open_sub, "--session")
+      table.insert(open_sub, ctx.session_id)
+    end
+    if ctx.block_id then
+      table.insert(open_sub, "--block")
+      table.insert(open_sub, ctx.block_id)
+    end
+    table.insert(open_sub, "--apply")
+    local outcome, err = exec_json(cfg, open_sub)
+    if not outcome then
+      local exported = exec_json(cfg, { "export-views", "--only", target == "dir" and "all" or target })
+      if exported and exported.viewsDir and ctx.session_id then
+        open_items_beside(ctx, { exported.viewsDir }, "horizontal")
+      else
+        rex.log("warn", "Could not open dataset " .. tostring(target) .. ": " .. tostring(err))
+      end
+      return
+    end
+    rex.log("info", "Opened live Rex block for " .. tostring(target))
+  end
+
+  -- 1. Open multi-block StateSet Commerce Command Center window (9 presets)
   rex.action{
     name = "stateset_workspace",
     title = "StateSet: Open Commerce Workspace",
-    description = "Open a multi-block StateSet iCommerce workspace (Files/Data, Server, Governance Watch, Agent Chat)",
+    description = "Open a multi-block StateSet iCommerce workspace (Data Studio, Finance Cockpit, Support Split, Multi-Agent Swarm, EDI, Storefront, Full, MCP)",
     category = "StateSet",
-    keywords = "commerce workspace layout server blocks data studio",
+    keywords = "commerce workspace layout server blocks data studio finance swarm edi support storefront",
     args = { preset = "string?" },
     run = function(ctx, args)
       local preset = args and args.preset
       if not preset then
         preset = rex.ui.pick{
-          title = "StateSet Workspace Layout",
+          title = "StateSet Workspace Layout (" .. (cfg.apply and "APPLY" or "PREVIEW") .. ")",
           placeholder = "Choose a multi-block preset...",
           items = {
             { id = "data", title = "Data + Agent Studio", subtitle = "Non-terminal Store Data/Files block beside Agent Chat + Governance Watch", detail = "non-terminal", icon = "database" },
+            { id = "finance", title = "Finance & AP/AR Cockpit", subtitle = "bills.csv + invoices.csv + trial-balance.csv beside Finance Agent & Watch", detail = "AP/AR/GL", icon = "document" },
+            { id = "support", title = "Customer Support & Explain Split", subtitle = "customers.csv + orders.csv + returns.csv beside Support Agent", detail = "explain", icon = "person" },
+            { id = "swarm", title = "Multi-Agent Commerce Swarm", subtitle = "Orders + Finance + Inventory/Ops agents + Governance Watch in one window", detail = "4 agents", icon = "star" },
+            { id = "edi", title = "EDI & B2B Reconciliation Studio", subtitle = "edi-documents.csv + bills.csv + orders.csv beside X12 EDI Reconciler", detail = "X12 EDI", icon = "folder" },
+            { id = "storefront", title = "Storefront + Live Store Studio", subtitle = "iCommerce Server (--export-views) + MCP HTTP + Storefront Shell + live carts/orders", detail = "live dev", icon = "globe" },
             { id = "full", title = "Full Command Center", subtitle = "iCommerce Server + Governance Watch + Agent Chat + Store Shell", detail = "4 blocks", icon = "server" },
             { id = "compact", title = "Compact Ops", subtitle = "Governance Watch + Agent Chat", detail = "2 blocks", icon = "terminal" },
             { id = "mcp", title = "MCP HTTP Stack", subtitle = "MCP HTTP Server + Governance Watch + Store Shell", detail = "3 blocks", icon = "globe" },
@@ -623,39 +907,51 @@ function M.setup(opts)
       if not preset then return end
 
       local win = rex.session.new_window{
-        title = "StateSet Commerce",
+        title = "StateSet Commerce (" .. preset .. ")",
         layout = build_workspace_layout(cfg, preset),
       }
-      if preset == "data" and win then
-        local exported = exec_json(cfg, { "export-views" })
-        if exported and exported.viewsDir and ctx.session_id then
-          open_items_beside(ctx, { exported.viewsDir }, "horizontal")
-        end
+      local preset_views = {
+        data = "dir",
+        finance = "finance",
+        support = "support",
+        edi = "edi",
+        storefront = "support",
+        swarm = "ops",
+      }
+      if preset_views[preset] and win and ctx.session_id then
+        open_dataset_or_group(ctx, preset_views[preset], "csv")
       end
     end,
   }
 
-  -- 2. Open Live Store Data in a Native Non-Terminal Rex Block (Table / CSV / JSON / Files)
+  -- 2. Open Live Store Data in a Native Non-Terminal Rex Block (14 datasets + 5 groups)
   rex.action{
     name = "stateset_open_data",
     title = "StateSet: Open Live Store Data Block",
-    description = "Export live store views and open Orders, Inventory, Approvals, Outbox, or Store Files beside your agent via session.open_items",
+    description = "Export live store views and open Orders, Inventory, Low Stock, Bills, Invoices, Trial Balance, Carts, EDI, or Audit Receipts beside your agent",
     category = "StateSet",
-    keywords = "non-terminal table csv json data block orders inventory files",
+    keywords = "non-terminal table csv json data block orders inventory bills invoices trial-balance edi audit carts low-stock",
     args = { dataset = "string?", format = "string?" },
     run = function(ctx, args)
       local dataset = args and args.dataset
       if not dataset then
         dataset = rex.ui.pick{
           title = "Open Live Store Data in Non-Terminal Block",
-          placeholder = "Choose a live commerce table or folder...",
+          placeholder = "Choose a live commerce table, group, or folder...",
           items = {
             { id = "orders", title = "Orders (orders.csv)", subtitle = "Live orders with exact decimal totals & fulfillment status", detail = "CSV", icon = "package" },
+            { id = "returns", title = "Returns (returns.csv)", subtitle = "Return requests, dispositions & refund amounts", detail = "CSV", icon = "tag" },
             { id = "inventory", title = "Inventory (inventory.csv)", subtitle = "SKUs, on-hand, allocated, available & reorder points", detail = "CSV", icon = "database" },
+            { id = "low-stock", title = "Low-Stock Exceptions (low-stock.csv)", subtitle = "SKUs below reorder point with exact deficit", detail = "CSV", icon = "clock" },
+            { id = "bills", title = "AP Bills (bills.csv)", subtitle = "Supplier bills, due dates, paid & balance due", detail = "Finance", icon = "document" },
+            { id = "invoices", title = "AR Invoices (invoices.csv)", subtitle = "Customer invoices, status & balance due", detail = "Finance", icon = "document" },
+            { id = "trial-balance", title = "GL Trial Balance (trial-balance.csv)", subtitle = "General ledger accounts & exact balances", detail = "Finance", icon = "database" },
+            { id = "audit-receipts", title = "Kernel Audit Receipts (audit-receipts.csv)", subtitle = "Sealed execution receipts, policy decisions & SHA-256 hashes", detail = "Forensics", icon = "star" },
             { id = "approvals", title = "Trust Kernel Approvals (approvals.csv)", subtitle = "Pending & decided agent approval requests", detail = "CSV", icon = "star" },
             { id = "outbox", title = "Outbox Dead Letters (outbox-dlq.csv)", subtitle = "Dead-lettered events awaiting redrive", detail = "CSV", icon = "clock" },
-            { id = "returns", title = "Returns (returns.csv)", subtitle = "Return requests, dispositions & refund amounts", detail = "CSV", icon = "tag" },
             { id = "customers", title = "Customers (customers.csv)", subtitle = "Customer directory & statuses", detail = "CSV", icon = "person" },
+            { id = "carts", title = "Active Carts (carts.csv)", subtitle = "Live shopping carts & checkout totals", detail = "CSV", icon = "package" },
+            { id = "edi", title = "EDI Documents (edi-documents.csv)", subtitle = "Inbound/outbound X12 850/810/856/997 documents", detail = "B2B", icon = "folder" },
             { id = "audit", title = "Audit Chain Summary (audit-summary.json)", subtitle = "Live KernelAudit verification report", detail = "JSON", icon = "document" },
             { id = "dir", title = "All Live Store Views Folder", subtitle = "Open .stateset-rex/views/ in a Rex Files block", detail = "Folder", icon = "folder" },
           },
@@ -663,20 +959,7 @@ function M.setup(opts)
       end
       if not dataset then return end
 
-      local fmt = (args and args.format) or "csv"
-      local exported, err = exec_json(cfg, { "export-views", "--only", dataset == "dir" and "all" or dataset })
-      if not exported then
-        rex.log("error", "Failed to export views: " .. tostring(err))
-        return
-      end
-
-      local target_path = exported.viewsDir
-      if dataset ~= "dir" and exported.files and exported.files[dataset] then
-        local entry = exported.files[dataset]
-        target_path = (fmt == "json" and entry.json) or entry.csv or entry.json or exported.viewsDir
-      end
-
-      open_items_beside(ctx, { target_path }, "horizontal")
+      open_dataset_or_group(ctx, dataset, (args and args.format) or "csv")
     end,
   }
 
@@ -930,7 +1213,7 @@ function M.setup(opts)
     title = "StateSet: Verify Audit Chain",
     description = "Verify cryptographic integrity of the embedded store's Trust Kernel audit chain",
     category = "StateSet",
-    keywords = "audit verify chain integrity trust kernel",
+    keywords = "audit verify chain integrity trust kernel forensics",
     run = function(ctx)
       local data, err = exec_json(cfg, { "audit", "verify" })
       if not data then
@@ -945,6 +1228,283 @@ function M.setup(opts)
     end,
   }
 
+  -- 11. Interactive Finance & AP/AR Cockpit + Forensics Picker
+  rex.action{
+    name = "stateset_open_finance",
+    title = "StateSet: Finance & Forensics Views",
+    description = "Open AP bills, AR invoices, GL trial balance, kernel audit receipts, or launch the Finance Cockpit",
+    category = "StateSet",
+    keywords = "finance ap ar bills invoices trial balance gl close forensics receipts",
+    run = function(ctx)
+      local choice = rex.ui.pick{
+        title = "Finance & Forensics Views",
+        placeholder = "Choose a live finance table or cockpit...",
+        items = {
+          { id = "finance", title = "All Finance Tables (bills + invoices + trial-balance)", subtitle = "Open all 3 live finance CSVs beside your agent", detail = "3 views", icon = "database" },
+          { id = "bills", title = "AP Bills (bills.csv)", subtitle = "Supplier bills for 3-way match & approval", detail = "AP", icon = "document" },
+          { id = "invoices", title = "AR Invoices (invoices.csv)", subtitle = "Customer invoices, aging & dunning", detail = "AR", icon = "document" },
+          { id = "trial-balance", title = "GL Trial Balance (trial-balance.csv)", subtitle = "General ledger accounts & balanced check", detail = "GL", icon = "database" },
+          { id = "audit-receipts", title = "Kernel Audit Receipts (audit-receipts.csv)", subtitle = "Cryptographic receipt chain forensics", detail = "Forensics", icon = "star" },
+          { id = "workspace:finance", title = "Launch Finance Cockpit Window", subtitle = "Open dedicated Finance Agent + Watch + live finance tables", detail = "Window", icon = "server" },
+        },
+      }
+      if not choice then return end
+
+      if choice == "workspace:finance" then
+        local win = rex.session.new_window{
+          title = "StateSet Finance Cockpit",
+          layout = build_workspace_layout(cfg, "finance"),
+        }
+        if win and ctx.session_id then
+          open_dataset_or_group(ctx, "finance", "csv")
+        end
+      else
+        open_dataset_or_group(ctx, choice, "csv")
+      end
+    end,
+  }
+
+  -- 12. Customer Support & "Explain Selected Order / Customer" Dossier
+  rex.action{
+    name = "stateset_explain_selected",
+    title = "StateSet: Explain Selected Order / Customer",
+    description = "Build a full exact-decimal support dossier from the neighboring Rex selection and open support-dossier.json beside your agent",
+    category = "StateSet",
+    keywords = "support explain order customer dossier returns lifetime spend",
+    args = { target = "string?" },
+    run = function(ctx, args)
+      local sub = { "explain", "--write-view" }
+      local target = args and args.target
+      if target and target ~= "" then
+        table.insert(sub, target)
+      else
+        table.insert(sub, "--from-context")
+        if ctx.session_id then
+          table.insert(sub, "--session")
+          table.insert(sub, ctx.session_id)
+        end
+        if ctx.block_id then
+          table.insert(sub, "--block")
+          table.insert(sub, ctx.block_id)
+        end
+      end
+
+      local dossier, err = exec_json(cfg, sub)
+      if not dossier then
+        local manual = rex.ui.input{
+          title = "Order ID/Number or Customer Email",
+          placeholder = "e.g. ORD-1001 or ada@example.com",
+        }
+        if not manual or manual == "" then return end
+        dossier, err = exec_json(cfg, { "explain", manual, "--write-view" })
+      end
+      if not dossier or not dossier.found then
+        rex.log("warn", "Support dossier unavailable: " .. tostring((dossier and dossier.error) or err))
+        return
+      end
+
+      if dossier.filePath and ctx.session_id then
+        open_items_beside(ctx, { dossier.filePath }, "horizontal")
+      end
+      local label = (dossier.order and (dossier.order.orderNumber or dossier.order.id))
+        or (dossier.customer and (dossier.customer.email or dossier.customer.id))
+        or "subject"
+      rex.log("info", "Built support dossier for " .. tostring(label))
+    end,
+  }
+
+  -- 13. Launch Parallel Multi-Agent Commerce Swarm Window
+  rex.action{
+    name = "stateset_swarm",
+    title = "StateSet: Launch Multi-Agent Commerce Swarm",
+    description = "Open Orders, Finance/AP-AR, Inventory/Ops agents and Governance Watch side-by-side on the same store",
+    category = "StateSet",
+    keywords = "swarm multi-agent parallel orders finance inventory watch",
+    run = function(ctx)
+      local win = rex.session.new_window{
+        title = "StateSet Multi-Agent Swarm",
+        layout = build_workspace_layout(cfg, "swarm"),
+      }
+      if win and ctx.session_id then
+        open_dataset_or_group(ctx, "ops", "csv")
+      end
+    end,
+  }
+
+  -- 14. Multi-Store Switcher (switches cfg.db & operator live across all Rex actions)
+  rex.action{
+    name = "stateset_switch_store",
+    title = "StateSet: Switch Store Database",
+    description = "Switch the active SQLite store database used by all StateSet Rex actions & workspaces",
+    category = "StateSet",
+    keywords = "store database switch multi-store db",
+    run = function(ctx)
+      local items = {}
+      for idx, store in ipairs(cfg.stores or {}) do
+        if type(store) == "table" and store.db then
+          table.insert(items, {
+            id = "store:" .. tostring(idx),
+            title = tostring(store.name or store.db),
+            subtitle = tostring(store.db) .. " | operator=" .. tostring(store.operator or cfg.operator),
+            detail = store.apply and "apply" or "preview",
+            icon = "database",
+          })
+        end
+      end
+      table.insert(items, {
+        id = "__custom__",
+        title = "Enter Custom Store DB Path...",
+        subtitle = "Current: " .. tostring(cfg.db),
+        detail = "path",
+        icon = "folder",
+      })
+
+      local pick = rex.ui.pick{
+        title = "Switch Active StateSet Store",
+        placeholder = "Choose a store...",
+        items = items,
+      }
+      if not pick then return end
+
+      if pick == "__custom__" then
+        local entered = rex.ui.input{
+          title = "Path to SQLite Store DB",
+          placeholder = tostring(cfg.db),
+        }
+        if not entered or entered == "" then return end
+        cfg.db = entered
+        cfg.cwd = parent_dir(entered)
+        if cfg.trust_resume then
+          register_resume_trust("stateset_custom", cfg.cwd)
+        end
+      else
+        local idx = tonumber(string.match(pick, "^store:(%d+)$"))
+        local chosen = idx and cfg.stores[idx]
+        if chosen and chosen.db then
+          cfg.db = chosen.db
+          cfg.cwd = chosen.cwd or parent_dir(chosen.db)
+          if chosen.operator then cfg.operator = chosen.operator end
+          if chosen.apply ~= nil then cfg.apply = chosen.apply == true end
+        end
+      end
+      rex.log("info", "Switched StateSet store to " .. tostring(cfg.db) .. " (apply=" .. tostring(cfg.apply) .. ")")
+    end,
+  }
+
+  -- 15. Toggle Preview-Only vs --apply Posture for Spawned Agent/Workspace Blocks
+  rex.action{
+    name = "stateset_toggle_apply",
+    title = "StateSet: Toggle Preview / Apply Mode",
+    description = "Switch newly spawned StateSet workspace and agent blocks between safe preview-only and --apply write mode",
+    category = "StateSet",
+    keywords = "apply preview safety write mode posture toggle",
+    run = function(ctx)
+      local next_mode = rex.ui.pick{
+        title = "Spawned Block Write Posture (currently " .. (cfg.apply and "--apply" or "preview-only") .. ")",
+        items = {
+          { id = "preview", title = "Preview-Only (Recommended Default)", subtitle = "New agent & server blocks preview writes without mutating store.db", detail = "safe", icon = "document" },
+          { id = "apply", title = "Write-Enabled (--apply)", subtitle = "New agent & server blocks may commit mutations (still confirmation/kernel gated)", detail = "write", icon = "gear" },
+        },
+      }
+      if not next_mode then return end
+      cfg.apply = next_mode == "apply"
+      rex.log("info", "StateSet Rex write posture set to " .. (cfg.apply and "--apply" or "preview-only"))
+    end,
+  }
+
+  -- 16. Browse & Launch All 100 Executable Rex × iCommerce Playbooks (10 domains x 10 workflows)
+  rex.action{
+    name = "stateset_playbooks",
+    title = "StateSet: Run 100 Commerce Playbooks",
+    description = "Browse or search 100 executable Rex x iCommerce workflows across Orders, Returns, AP, AR, GL, Inventory, Manufacturing, Catalog, EDI, and Governance",
+    category = "StateSet",
+    keywords = "playbooks 100 workflows recipes orders returns ap ar gl inventory manufacturing catalog edi governance",
+    args = { id = "string?", category = "string?" },
+    run = function(ctx, args)
+      local chosen_id = args and args.id
+      if not chosen_id then
+        local cat = args and args.category
+        if not cat then
+          cat = rex.ui.pick{
+            title = "StateSet 100 Commerce Playbooks — Choose Domain",
+            placeholder = "Pick a category or browse all 100...",
+            items = {
+              { id = "all", title = "All 100 Playbooks", subtitle = "Search across every Rex x iCommerce workflow", detail = "100", icon = "star" },
+              { id = "orders", title = "1. Orders & Fulfillment Ops", subtitle = "Click-to-ship, split shipments, backorders, waves, fraud", detail = "1-10", icon = "package" },
+              { id = "returns", title = "2. Returns, Refunds & Post-Purchase", subtitle = "RMAs, restock, store credit, warranties, chargebacks", detail = "11-20", icon = "tag" },
+              { id = "ap", title = "3. Accounts Payable & Procurement", subtitle = "3-way match, bills, payment runs, bank clear, POs", detail = "21-30", icon = "document" },
+              { id = "ar", title = "4. Accounts Receivable & Credit", subtitle = "AR aging, dunning, write-offs, credit memos & holds", detail = "31-40", icon = "person" },
+              { id = "gl", title = "5. General Ledger, Costing & Close", subtitle = "Trial balance, close, cost layers, variances, assets", detail = "41-50", icon = "database" },
+              { id = "inventory", title = "6. Inventory, Warehouse & Traceability", subtitle = "Low-stock deficits, bins, cycle counts, transfers, lots, serials", detail = "51-60", icon = "server" },
+              { id = "manufacturing", title = "7. Manufacturing, Quality & Supply Chain", subtitle = "BOMs, work orders, batches, QA inspections, NCR holds", detail = "61-70", icon = "gear" },
+              { id = "catalog", title = "8. Catalog, Pricing & Storefront", subtitle = "Products, price levels, coupons, carts, gift cards, loyalty", detail = "71-80", icon = "globe" },
+              { id = "edi", title = "9. EDI, B2B, Channels & Integrations", subtitle = "X12 850/810/856/997 reconciliation, B2B companies, purgatory", detail = "81-90", icon = "folder" },
+              { id = "governance", title = "10. Trust Kernel, Governance, Swarms & A2A", subtitle = "Approvals, outbox DLQ, audit forensics, swarms, x402/A2A", detail = "91-100", icon = "star" },
+            },
+          }
+        end
+        if not cat then return end
+
+        local list_sub = { "playbooks", "list" }
+        if cat ~= "all" then
+          table.insert(list_sub, "--category")
+          table.insert(list_sub, cat)
+        end
+        local listed, lerr = exec_json(cfg, list_sub)
+        if not listed or not listed.playbooks then
+          rex.log("error", "Could not load playbooks: " .. tostring(lerr))
+          return
+        end
+
+        local items = {}
+        for _, pb in ipairs(listed.playbooks) do
+          table.insert(items, {
+            id = pb.id,
+            title = "#" .. tostring(pb.number) .. " " .. tostring(pb.title),
+            subtitle = tostring(pb.summary),
+            detail = pb.requiresApply and "write" or "read",
+            icon = pb.icon or "star",
+          })
+        end
+
+        chosen_id = rex.ui.pick{
+          title = "Select Playbook (" .. tostring(#items) .. ")",
+          placeholder = "Filter by keyword, tool, or dataset...",
+          items = items,
+        }
+      end
+      if not chosen_id then return end
+
+      local run_sub = { "playbooks", "run", chosen_id }
+      if ctx.session_id then
+        table.insert(run_sub, "--session")
+        table.insert(run_sub, ctx.session_id)
+      end
+      if ctx.block_id then
+        table.insert(run_sub, "--block")
+        table.insert(run_sub, ctx.block_id)
+      end
+      if ctx.session_id then
+        table.insert(run_sub, "--apply")
+      end
+
+      local outcome, rerr = exec_json(cfg, run_sub)
+      if not outcome then
+        rex.log("error", "Playbook run failed: " .. tostring(rerr))
+        return
+      end
+
+      if outcome.prompt and ctx.block_id then
+        pcall(rex.block.call, "com.superlogical.terminal", "input", {
+          session_id = ctx.session_id,
+          block_id = ctx.block_id,
+          parts = { { paste = outcome.prompt } },
+        })
+      end
+      rex.log("info", "Launched Rex Playbook #" .. tostring(outcome.playbook and outcome.playbook.number or chosen_id) .. " (" .. tostring(chosen_id) .. ")")
+    end,
+  }
+
   if cfg.bind_keys and rex.bind then
     rex.bind("ctrl+g > w", "stateset_workspace")
     rex.bind("ctrl+g > d", "stateset_open_data")
@@ -954,6 +1514,13 @@ function M.setup(opts)
     rex.bind("ctrl+g > o", "stateset_outbox")
     rex.bind("ctrl+g > t", "stateset_attention")
     rex.bind("ctrl+g > s", "stateset_agent_split")
+    rex.bind("ctrl+g > v", "stateset_audit_verify")
+    rex.bind("ctrl+g > b", "stateset_open_finance")
+    rex.bind("ctrl+g > e", "stateset_explain_selected")
+    rex.bind("ctrl+g > m", "stateset_swarm")
+    rex.bind("ctrl+g > x", "stateset_switch_store")
+    rex.bind("ctrl+g > p", "stateset_toggle_apply")
+    rex.bind("ctrl+g > k", "stateset_playbooks")
   end
 
   rex.log("info", "StateSet iCommerce Rex module loaded (db=" .. tostring(cfg.db) .. ")")

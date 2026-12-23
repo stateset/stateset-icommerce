@@ -140,8 +140,8 @@ describe('StateSet × Superlogical Rex Blocks integration', () => {
           REX_RUNTIME_DIR: path.join(tmpDir, 'rex-runtime'),
         },
       });
-      assert.match(checkOut, /actions:\s*10/);
-      assert.match(checkOut, /bindings:\s*8/);
+      assert.match(checkOut, /actions:\s*16/);
+      assert.match(checkOut, /bindings:\s*15/);
       assert.match(checkOut, /stateset_server/);
       assert.doesNotMatch(checkOut, /\bwarning\b|\berror\b/i);
     }
@@ -860,8 +860,275 @@ describe('StateSet × Superlogical Rex Blocks integration', () => {
       assert.equal(applyOpenBody.applied, true);
       assert.equal(mockOpenCalls.length, 1);
       assert.equal(mockOpenCalls[0].session_id, 'sess-srv');
+
+      // 5. GET /api/rex/datasets lists all 24 datasets, 10 groups, and 9 presets
+      const dsRes = await fetch(`${info.url}/api/rex/datasets`, {
+        headers: { Authorization: 'Bearer ss_srv_rex_viewer_token_123456' },
+      });
+      assert.equal(dsRes.status, 200);
+      const dsBody = await dsRes.json();
+      assert.equal(dsBody.datasets.length, 24);
+      assert.equal(dsBody.presets.length, 9);
+      assert.ok(dsBody.groups.finance.includes('bills'));
+
+      // 5b. GET /api/rex/playbooks + GET /:id + POST /:id/run (preview & apply)
+      const pbListRes = await fetch(`${info.url}/api/rex/playbooks`, {
+        headers: { Authorization: 'Bearer ss_srv_rex_viewer_token_123456' },
+      });
+      assert.equal(pbListRes.status, 200);
+      const pbListBody = await pbListRes.json();
+      assert.equal(pbListBody.total, 100);
+      assert.equal(pbListBody.categories.length, 10);
+
+      const pbGetRes = await fetch(`${info.url}/api/rex/playbooks/21`, {
+        headers: { Authorization: 'Bearer ss_srv_rex_viewer_token_123456' },
+      });
+      assert.equal(pbGetRes.status, 200);
+      const pbGetBody = await pbGetRes.json();
+      assert.equal(pbGetBody.id, 'ap.three_way_match');
+
+      const pbRunPreview = await fetch(`${info.url}/api/rex/playbooks/ap.three_way_match/run`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ss_srv_rex_operator_token_123456',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ session_id: 'sess-srv', apply: false }),
+      });
+      assert.equal(pbRunPreview.status, 200);
+      const pbRunPreviewBody = await pbRunPreview.json();
+      assert.equal(pbRunPreviewBody.dryRun, true);
+      assert.equal(pbRunPreviewBody.playbook.id, 'ap.three_way_match');
+      assert.ok(pbRunPreviewBody.views.some((v) => v.endsWith('bills.csv')));
+
+      const pbRunApply = await fetch(`${info.url}/api/rex/playbooks/21/run`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ss_srv_rex_operator_token_123456',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ session_id: 'sess-srv', apply: true }),
+      });
+      assert.equal(pbRunApply.status, 200);
+      const pbRunApplyBody = await pbRunApply.json();
+      assert.equal(pbRunApplyBody.applied, true);
+      assert.equal(mockOpenCalls.length, 2);
+
+      // 6. GET /api/rex/explain builds exact-decimal customer/order dossier
+      const commerce = new Commerce(dbPath);
+      const cust = await commerce.customers.create({
+        email: 'support-rex@example.com',
+        firstName: 'Grace',
+        lastName: 'Hopper',
+      });
+      const ord = await commerce.orders.createExact({
+        customerId: cust.id,
+        currency: 'USD',
+        items: [{ sku: 'SKU-DOSSIER', name: 'Compiler Manual', quantity: 2, unitPrice: '49.95' }],
+      });
+      const expRes = await fetch(
+        `${info.url}/api/rex/explain?target=${encodeURIComponent(ord.orderNumber)}&write_view=true`,
+        { headers: { Authorization: 'Bearer ss_srv_rex_viewer_token_123456' } },
+      );
+      assert.equal(expRes.status, 200);
+      const expBody = await expRes.json();
+      assert.equal(expBody.found, true);
+      assert.equal(expBody.order.id, ord.id);
+      assert.equal(expBody.customer.email, 'support-rex@example.com');
+      assert.equal(expBody.customer.lifetimeSpend, '99.90');
+      assert.equal(fs.existsSync(expBody.filePath), true);
     } finally {
       await server.close();
     }
+  });
+
+  it('exports finance/low-stock/carts/EDI/audit-receipts views, reconciles X12 EDI files, and explains orders via CLI', async () => {
+    const commerce = new Commerce(dbPath);
+    const customer = await commerce.customers.create({
+      email: 'finance-rex@example.com',
+      firstName: 'Alan',
+      lastName: 'Turing',
+    });
+    const supplier = await commerce.purchaseOrders.createSupplier({
+      name: 'Bletchley Parts',
+      email: 'ap@bletchley.example',
+    });
+    const bill = await commerce.accountsPayable.createBill({
+      supplierId: supplier.id,
+      dueDate: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      currency: 'USD',
+      referenceNumber: 'INV-EDI-550',
+      items: [{ description: 'Enigma rotors', quantity: '2', unitPrice: '125.50' }],
+    });
+    const invoice = await commerce.invoices.create({
+      customerId: customer.id,
+      currency: 'USD',
+      items: [{ description: 'Advisory retainer', quantity: '1', unitPrice: '310.25' }],
+    });
+    await commerce.inventory.createItem({
+      sku: 'ROTOR-LOW',
+      name: 'Rotor Assembly',
+      initialQuantity: 2,
+      reorderPoint: 10,
+    });
+    const cart = await commerce.carts.create({
+      customerId: customer.id,
+      customerEmail: 'finance-rex@example.com',
+      currency: 'USD',
+    });
+    const ediDoc = await commerce.ediDocuments.create({
+      documentType: '810',
+      direction: 'inbound',
+      partner: 'Bletchley Parts',
+      reference: bill.billNumber,
+      payload: `ISA*00*          *00*          *ZZ*BLETCH         *ZZ*STATESET       *260401*1200*U*00401*000000777*0*P*>~ST*810*0001~BIG*20260401*${bill.billNumber}*20260330*PO-550~IT1*1*2*EA*125.50**VP*ROTOR-LOW~`,
+    });
+
+    // Export all 14 live datasets
+    const exported = await exportRexDataViews(commerce, { dbPath });
+    assert.equal(exported.counts.bills, 1);
+    assert.equal(exported.counts.invoices, 1);
+    assert.equal(exported.counts.lowStock, 1);
+    assert.equal(exported.counts.carts, 1);
+    assert.equal(exported.counts.ediDocuments, 1);
+    assert.equal(fs.existsSync(exported.files.bills.csv), true);
+    assert.equal(fs.existsSync(exported.files.invoices.csv), true);
+    assert.equal(fs.existsSync(exported.files['trial-balance'].csv), true);
+    assert.equal(fs.existsSync(exported.files['low-stock'].csv), true);
+    assert.equal(fs.existsSync(exported.files.carts.csv), true);
+    assert.equal(fs.existsSync(exported.files.edi.csv), true);
+    assert.equal(fs.existsSync(exported.files['audit-receipts'].csv), true);
+
+    // Exact stock levels exported in low-stock.csv (on_hand=2, available=2)
+    const lowStockCsv = fs.readFileSync(exported.files['low-stock'].csv, 'utf8');
+    assert.ok(lowStockCsv.includes('ROTOR-LOW'));
+    assert.match(lowStockCsv, /ROTOR-LOW,Rotor Assembly,2(?:\.0+)?,0(?:\.0+)?,2(?:\.0+)?/);
+
+    // Group open (`finance`) opens all 3 finance CSVs in one session.open_items preview
+    const financeOpen = await openInRexBlock({
+      commerce,
+      dbPath,
+      target: 'finance',
+      apply: false,
+    });
+    assert.equal(financeOpen.dryRun, true);
+    assert.equal(financeOpen.items.length, 3);
+    assert.ok(financeOpen.items.some((p) => p.endsWith('bills.csv')));
+    assert.ok(financeOpen.items.some((p) => p.endsWith('invoices.csv')));
+    assert.ok(financeOpen.items.some((p) => p.endsWith('trial-balance.csv')));
+
+    // Cross-block X12 EDI file selection hydrates matching EDI doc, bill, invoice, and low-stock SKU
+    const ediFilePath = path.join(tmpDir, 'inbound-810.edi');
+    fs.writeFileSync(
+      ediFilePath,
+      `ISA*00*          *00*          *ZZ*BLETCH         *ZZ*STATESET       *260401*1200*U*00401*000000777*0*P*>~ST*810*0001~BIG*20260401*${bill.billNumber}*20260330*PO-550~IT1*1*2*EA*125.50**VP*ROTOR-LOW~`,
+      'utf8',
+    );
+    const mockEdiApi = async (method, params) => {
+      if (method === 'session.list') {
+        return { ok: true, data: { sessions: [{ session_id: 'sess-edi' }] }, error: null };
+      }
+      if (method === 'session.view') {
+        return {
+          ok: true,
+          data: {
+            active_window_id: 'win-edi',
+            windows: [
+              {
+                window_id: 'win-edi',
+                layout: {
+                  split: {
+                    before: {
+                      block: {
+                        block_id: 'blk-agent',
+                        label: 'EDI Agent',
+                        creator: 'com.superlogical.terminal',
+                      },
+                    },
+                    after: {
+                      block: {
+                        block_id: 'blk-files',
+                        label: 'EDI Files',
+                        creator: 'com.superlogical.files',
+                        flavor: 'com.superlogical.files.browser',
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+          error: null,
+        };
+      }
+      if (method === 'session.describe_block') {
+        return {
+          ok: true,
+          data: {
+            block_id: params.block_id,
+            label: params.block_id === 'blk-files' ? 'EDI Files' : 'EDI Agent',
+            creator:
+              params.block_id === 'blk-files'
+                ? 'com.superlogical.files'
+                : 'com.superlogical.terminal',
+            api: { methods: [{ name: 'selected_items' }] },
+          },
+          error: null,
+        };
+      }
+      if (method === 'block.method' && params.method === 'selected_items') {
+        return {
+          ok: true,
+          data: {
+            items: [ediFilePath],
+            extra: { invoice_number: invoice.invoiceNumber, cart_number: cart.cartNumber },
+          },
+          error: null,
+        };
+      }
+      return { ok: false, data: null, error: 'unexpected' };
+    };
+
+    const ediSnap = await inspectRexNeighborBlocks({
+      currentBlockId: 'blk-agent',
+      commerce,
+      apiCall: mockEdiApi,
+    });
+    assert.equal(ediSnap.ediContext.detected, true);
+    assert.ok(ediSnap.ediContext.invoiceNumbers.includes(bill.billNumber));
+    assert.equal(ediSnap.hydratedEntities.ediDocuments.length, 1);
+    assert.equal(ediSnap.hydratedEntities.ediDocuments[0].id, ediDoc.id);
+    assert.equal(ediSnap.hydratedEntities.bills.length, 1);
+    assert.equal(ediSnap.hydratedEntities.bills[0].id, bill.id);
+    assert.equal(ediSnap.hydratedEntities.invoices.length, 1);
+    assert.equal(ediSnap.hydratedEntities.invoices[0].id, invoice.id);
+    assert.equal(ediSnap.hydratedEntities.inventory.length, 1);
+    assert.equal(ediSnap.hydratedEntities.inventory[0].lowStock, true);
+    assert.equal(ediSnap.hydratedEntities.carts.length, 1);
+
+    const ediPrompt = formatRexContextPrompt(ediSnap);
+    assert.ok(ediPrompt.includes('Detected X12 EDI selection'));
+    assert.ok(ediPrompt.includes(bill.billNumber));
+    assert.ok(ediPrompt.includes('[LOW STOCK]'));
+
+    // CLI explain by customer email writes support-dossier.json
+    const cliExplain = JSON.parse(
+      runRexCli(['explain', 'finance-rex@example.com', '--db', dbPath, '--write-view', '--json']),
+    );
+    assert.equal(cliExplain.found, true);
+    assert.equal(cliExplain.customer.email, 'finance-rex@example.com');
+    assert.equal(fs.existsSync(cliExplain.filePath), true);
+
+    // CLI playbooks list/show/run across all 100 workflows
+    const cliPbList = JSON.parse(runRexCli(['playbooks', 'list', '--json']));
+    assert.equal(cliPbList.total, 100);
+    const cliPbShow = JSON.parse(runRexCli(['playbooks', 'show', '82', '--json']));
+    assert.equal(cliPbShow.id, 'edi.x12_810_invoice_match');
+    const cliPbRun = JSON.parse(
+      runRexCli(['playbooks', 'run', 'edi.x12_810_invoice_match', '--db', dbPath, '--json']),
+    );
+    assert.equal(cliPbRun.dryRun, true);
+    assert.ok(cliPbRun.views.some((v) => v.endsWith('edi-documents.csv')));
+    assert.ok(cliPbRun.prompt.includes('X12 810 Vendor Invoice Match'));
   });
 });

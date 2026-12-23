@@ -57,12 +57,15 @@ export {
   redriveRexDeadLetter,
   listRexOrders,
   getRexAttention,
+  sumDecimalStrings,
+  buildRexSupportDossier,
   verifyRexAuditChain,
   diagnoseRexIntegration,
 } from './bridge.js';
 
 export {
   REX_DATA_DATASETS,
+  REX_DATA_GROUPS,
   serializeCsv,
   resolveRexViewsDir,
   exportRexDataViews,
@@ -70,7 +73,18 @@ export {
   listRexBlockCreators,
   openInRexBlock,
   resolveActiveRexSession,
+  parseX12SelectionReferences,
   inspectRexNeighborBlocks,
   hydrateCommerceEntitiesFromSelection,
   formatRexContextPrompt,
 } from './context.js';
+
+export {
+  REX_VALID_PICK_ICONS,
+  REX_PLAYBOOK_CATEGORIES,
+  REX_PLAYBOOKS,
+  listRexPlaybooks,
+  getRexPlaybook,
+  buildRexPlaybookPrompt,
+  runRexPlaybook,
+} from './playbooks.js';

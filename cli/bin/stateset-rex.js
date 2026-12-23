@@ -17,7 +17,12 @@ import { CLI_VERSION } from '../src/config.js';
 import { runMain } from '../src/graceful-shutdown.js';
 import {
   ProgramStatusReporter,
+  REX_DATA_DATASETS,
+  REX_DATA_GROUPS,
+  REX_PLAYBOOK_CATEGORIES,
+  WORKSPACE_PRESETS,
   buildOsc7501Id,
+  buildRexSupportDossier,
   createRexBlockLifecycle,
   decideRexApproval,
   diagnoseRexIntegration,
@@ -25,6 +30,7 @@ import {
   formatRexContextPrompt,
   getRexAttention,
   getRexOutboxHealth,
+  getRexPlaybook,
   inspectRexNeighborBlocks,
   installRexPlugin,
   launchRexWorkspace,
@@ -32,8 +38,11 @@ import {
   listRexBlockCreators,
   listRexDeadLetters,
   listRexOrders,
+  listRexPlaybooks,
   openInRexBlock,
   redriveRexDeadLetter,
+  resolveRexViewsDir,
+  runRexPlaybook,
   sanitizeOsc7501Segment,
   verifyRexAuditChain,
 } from '../src/rex/index.js';
@@ -49,7 +58,7 @@ ${chalk.dim('USAGE:')}
 ${chalk.dim('SETUP & WORKSPACE:')}
   ${chalk.yellow('init')} [--dir <path>] [--apply] [--force]
                              Preview or install stateset.lua & watch-commerce.lua into Rex config
-  ${chalk.yellow('workspace')} [--preset data|full|compact|mcp] [--session <id>] [--apply]
+  ${chalk.yellow('workspace')} [--preset data|finance|support|swarm|edi|storefront|full|compact|mcp] [--session <id>] [--apply]
                              Preview or launch a multi-block StateSet Commerce window in Rex
   ${chalk.yellow('watch')} [--interval <sec>] [--export-views]
                              Run a live Rex governance monitor block (emits OSC 7501 & 7577)
@@ -59,9 +68,15 @@ ${chalk.dim('SETUP & WORKSPACE:')}
 ${chalk.dim('NON-TERMINAL BLOCKS & CROSS-BLOCK AGENT CONTEXT:')}
   ${chalk.yellow('export-views')} [--only <ds>] [--out-dir <dir>]
                              Materialize live exact-decimal CSV + JSON commerce views for Rex blocks
-  ${chalk.yellow('open')} [orders|inventory|approvals|outbox|returns|customers|audit|dir|<path>] [--apply]
-                             Export live store data and open it beside you via Rex session.open_items
-  ${chalk.yellow('context')} [--prompt]         Inspect sibling Rex blocks & selections + hydrate live store entities
+  ${chalk.yellow('open')} [<dataset|group|dir|path>] [--apply]
+                             Export live store data (orders, inventory, low-stock, bills, invoices,
+                             trial-balance, carts, edi, audit-receipts, finance, ops, support, forensics)
+                             and open it beside you via Rex session.open_items
+  ${chalk.yellow('context')} [--prompt]         Inspect sibling Rex blocks, X12 EDI selections & hydrate live store entities
+  ${chalk.yellow('explain')} [<target>] [--from-context] [--write-view]
+                             Build an exact-decimal order/customer support dossier (optionally from Rex selection)
+  ${chalk.yellow('playbooks')} [list|show|run] [<id|1..100>] [--category <cat>] [--search <q>] [--apply]
+                             Browse, inspect, or run all 100 executable Rex × iCommerce workflows
   ${chalk.yellow('creators')}                   List registered terminal & non-terminal Rex block creators
 
 ${chalk.dim('GOVERNANCE & STORE BRIDGE (USED BY stateset.lua ACTIONS):')}
@@ -83,7 +98,11 @@ ${chalk.dim('OPTIONS:')}
   --db <path>                Path to SQLite store (default: ./store.db)
   --dir <path>               Rex config directory override (default: $XDG_CONFIG_HOME/rex or ~/.config/rex)
   --out-dir <path>           Output directory for materialized live CSV/JSON views
-  --only <datasets>          Comma-separated datasets for export-views (orders,inventory,approvals,outbox,returns,customers,audit)
+  --only <datasets>          Comma-separated datasets or groups (${REX_DATA_DATASETS.join(',')} | ${Object.keys(REX_DATA_GROUPS).join(',')})
+  --from-context             Resolve target for explain from active neighboring Rex block selection
+  --write-view               Materialize support-dossier.json inside .stateset-rex/views/ for Rex viewer blocks
+  --category <cat>           Filter playbooks by category (${REX_PLAYBOOK_CATEGORIES.map((c) => c.id).join(',')})
+  --search <query>           Filter playbooks by keyword, tool, or dataset name
   --format <csv|json>        File format for open (default: csv)
   --with <flavor>            Explicit Rex block flavor for session.open_items (e.g. com.example.table.grid)
   --direction <h|v>          Split direction for open: horizontal (default) or vertical
@@ -94,7 +113,7 @@ ${chalk.dim('OPTIONS:')}
   --by <operator>            Operator identity for approvals approve/deny (fail-closed non-self-approval)
   --note <text>              Optional decision note for approvals approve/deny
   --status <state>           Filter for approvals list: pending, approved, denied, expired, all
-  --preset <name>            Workspace preset: data, full, compact, mcp (default: full)
+  --preset <name>            Workspace preset: ${WORKSPACE_PRESETS.join(', ')} (default: full)
   --session <id>             Target Rex session ID/name
   --block <id>               Explicit current/opener Rex block ID (defaults to $REX_BLOCK)
   --interval <sec>           Poll interval in seconds for watch (default: 5)
@@ -749,6 +768,179 @@ async function cmdAttention(values) {
   }
 }
 
+async function cmdExplain(positionals, values) {
+  const dbPath = values.db || './store.db';
+  const commerce = await openCommerce(dbPath);
+  let target = positionals[1] || null;
+
+  if (!target && values['from-context']) {
+    const snapshot = await inspectRexNeighborBlocks({
+      sessionId: values.session || null,
+      currentBlockId: values.block || null,
+      commerce,
+    });
+    const h = snapshot?.hydratedEntities || {};
+    target =
+      h.orders?.[0]?.id ||
+      h.orders?.[0]?.orderNumber ||
+      h.customers?.[0]?.id ||
+      h.customers?.[0]?.email ||
+      h.returns?.[0]?.orderId ||
+      h.invoices?.[0]?.customerId ||
+      null;
+  }
+
+  if (!target) {
+    throw new Error(
+      'Explain requires an order ID/number, customer ID/email, or --from-context with an active Rex selection.',
+    );
+  }
+
+  const viewsDir = resolveRexViewsDir(dbPath, values['out-dir'] || null);
+  const dossier = await buildRexSupportDossier(commerce, {
+    target,
+    viewsDir,
+    writeView: Boolean(values['write-view']),
+  });
+
+  if (values.json) {
+    printJson(dossier);
+    return;
+  }
+
+  if (!dossier.found) {
+    console.log(chalk.yellow(dossier.error || `No order or customer found for "${target}".`));
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log('');
+  console.log(chalk.bold(`  StateSet Support Dossier (${dossier.subjectType})`));
+  if (dossier.order) {
+    console.log(
+      `  ${chalk.dim('Order:')}     ${dossier.order.orderNumber || dossier.order.id} [${dossier.order.status}] ${dossier.order.totalAmount} ${dossier.order.currency}`,
+    );
+    console.log(
+      `  ${chalk.dim('Payment:')}   ${dossier.order.paymentStatus || 'unknown'} (${dossier.order.payments.length} payment(s), ${dossier.order.shipments.length} shipment(s), ${dossier.order.returns.length} return(s))`,
+    );
+  }
+  if (dossier.customer) {
+    console.log(
+      `  ${chalk.dim('Customer:')}  ${dossier.customer.name || 'n/a'} <${dossier.customer.email || 'n/a'}>`,
+    );
+    console.log(
+      `  ${chalk.dim('History:')}   ${dossier.customer.orderCount} order(s), lifetime=${dossier.customer.lifetimeSpend}, credit=${dossier.customer.storeCreditBalance}, openReturns=${dossier.customer.openReturnCount}`,
+    );
+  }
+  if (dossier.filePath) {
+    console.log(`  ${chalk.dim('View File:')} ${dossier.filePath}`);
+  }
+  console.log('');
+}
+
+async function cmdPlaybooks(positionals, values) {
+  const action = (positionals[1] || 'list').toLowerCase();
+
+  if (action === 'list' || action === 'ls') {
+    const playbooks = listRexPlaybooks({
+      category: values.category || null,
+      search: values.search || null,
+    });
+    if (values.json) {
+      printJson({
+        total: playbooks.length,
+        categories: REX_PLAYBOOK_CATEGORIES,
+        playbooks,
+      });
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  StateSet × Rex Playbooks (${playbooks.length})`));
+    for (const pb of playbooks) {
+      const badge = pb.requiresApply ? chalk.yellow('write') : chalk.green('read');
+      console.log(
+        `  #${String(pb.number).padStart(3, ' ')}  ${chalk.cyan(pb.id.padEnd(32))} [${badge}]  ${pb.title}`,
+      );
+    }
+    console.log('');
+    return;
+  }
+
+  if (action === 'show' || action === 'get') {
+    const id = positionals[2];
+    const pb = getRexPlaybook(id);
+    if (!pb) {
+      throw new Error(`Unknown playbook "${id}". Pass 1..100 or a playbook ID.`);
+    }
+    if (values.json) {
+      printJson(pb);
+      return;
+    }
+    console.log('');
+    console.log(chalk.bold(`  #${pb.number} ${pb.title} (${pb.id})`));
+    console.log(`  ${chalk.dim('Category:')} ${pb.category}`);
+    console.log(`  ${chalk.dim('Summary:')}  ${pb.summary}`);
+    console.log(`  ${chalk.dim('Preset:')}   ${pb.preset}`);
+    console.log(`  ${chalk.dim('Agent:')}    ${pb.agent}`);
+    console.log(`  ${chalk.dim('Views:')}    ${pb.views.join(', ')}`);
+    console.log(`  ${chalk.dim('Tools:')}    ${pb.tools.join(', ')}`);
+    console.log(
+      `  ${chalk.dim('Posture:')}  ${pb.requiresApply ? 'preview-first (--apply to mutate)' : 'read-only'}`,
+    );
+    console.log(`  ${chalk.dim('Prompt:')}   ${pb.promptTemplate}`);
+    console.log('');
+    return;
+  }
+
+  if (action === 'run') {
+    const id = positionals[2];
+    const dbPath = values.db || './store.db';
+    const commerce = await openCommerce(dbPath);
+    const direction =
+      values.direction === 'vertical' || values.direction === 'v' ? 'vertical' : 'horizontal';
+    const outcome = await runRexPlaybook(commerce, id, {
+      dbPath,
+      outDir: values['out-dir'] || null,
+      format: values.format === 'json' ? 'json' : 'csv',
+      sessionId: values.session || null,
+      openerBlockId: values.block || null,
+      direction,
+      apply: Boolean(values.apply),
+    });
+    if (values.json) {
+      printJson(outcome);
+      return;
+    }
+    console.log('');
+    console.log(
+      chalk.bold(
+        `  Playbook #${outcome.playbook.number}: ${outcome.playbook.title} — ${outcome.dryRun ? chalk.yellow('PREVIEW') : chalk.green('LAUNCHED')}`,
+      ),
+    );
+    console.log(`  ${chalk.dim('Views:')}  ${outcome.views.join(', ')}`);
+    console.log(`  ${chalk.dim('Agent:')}  ${outcome.playbook.agent}`);
+    console.log(`  ${chalk.dim('Prompt:')} ${outcome.prompt}`);
+    if (outcome.dryRun) {
+      console.log(chalk.yellow('  Preview only — re-run with --apply to open views in Rex.'));
+    }
+    console.log('');
+    return;
+  }
+
+  // Allow shorthand `stateset-rex playbooks 42` -> show
+  const direct = getRexPlaybook(action);
+  if (direct) {
+    if (values.json) {
+      printJson(direct);
+    } else {
+      console.log(`#${direct.number} ${direct.id} — ${direct.title}: ${direct.summary}`);
+    }
+    return;
+  }
+
+  throw new Error(`Unknown playbooks subcommand "${action}". Expected: list, show, run.`);
+}
+
 async function cmdAudit(positionals, values) {
   const action = (positionals[1] || 'verify').toLowerCase();
   if (action !== 'verify') {
@@ -790,6 +982,10 @@ async function main() {
       block: { type: 'string' },
       interval: { type: 'string' },
       'export-views': { type: 'boolean', default: false },
+      'from-context': { type: 'boolean', default: false },
+      'write-view': { type: 'boolean', default: false },
+      category: { type: 'string' },
+      search: { type: 'string' },
       prompt: { type: 'boolean', default: false },
       limit: { type: 'string' },
       'reset-attempts': { type: 'boolean', default: false },
@@ -840,6 +1036,13 @@ async function main() {
       return;
     case 'context':
       await cmdContext(values);
+      return;
+    case 'explain':
+      await cmdExplain(positionals, values);
+      return;
+    case 'playbooks':
+    case 'playbook':
+      await cmdPlaybooks(positionals, values);
       return;
     case 'creators':
       await cmdCreators(values);

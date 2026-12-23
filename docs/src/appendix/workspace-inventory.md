@@ -105,9 +105,9 @@ workspace membership because they require host runtimes or headers.
 | `chains` | 10 |
 | `x402` | 10 |
 | `connectors` | 7 |
+| `rex` | 7 |
 | `knowledge` | 6 |
 | `memory` | 6 |
-| `rex` | 6 |
 | `skills` | 5 |
 | `treasury` | 5 |
 | `compliance` | 4 |

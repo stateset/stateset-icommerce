@@ -24,14 +24,23 @@ import {
 } from '../../../bin/stateset-verify.js';
 import { buildLiveStateProof } from '../../tools/state-proof-builder.js';
 import {
+  REX_DATA_DATASETS,
+  REX_DATA_GROUPS,
+  REX_PLAYBOOK_CATEGORIES,
+  WORKSPACE_PRESETS,
+  buildRexSupportDossier,
   checkRexCli,
   detectRexEnvironment,
   exportRexDataViews,
   formatRexContextPrompt,
   getRexAttention,
   getRexOutboxHealth,
+  getRexPlaybook,
   inspectRexNeighborBlocks,
+  listRexPlaybooks,
   openInRexBlock,
+  resolveRexViewsDir,
+  runRexPlaybook,
 } from '../../rex/index.js';
 
 function safeDecodeParam(raw) {
@@ -1247,6 +1256,108 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
       actor: auth.principal.name || auth.principal.id,
     });
     sendJson(res, 200, exported);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/rex/datasets') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    sendJson(res, 200, {
+      datasets: REX_DATA_DATASETS,
+      groups: REX_DATA_GROUPS,
+      presets: WORKSPACE_PRESETS,
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/rex/explain') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    if (!commerce) {
+      sendJson(res, 503, { error: 'Commerce store is not attached.' });
+      return true;
+    }
+    const target =
+      url.searchParams.get('target') ||
+      url.searchParams.get('order') ||
+      url.searchParams.get('customer') ||
+      null;
+    if (!target) {
+      sendJson(res, 400, { error: 'Missing required query parameter: target' });
+      return true;
+    }
+    const writeView = url.searchParams.get('write_view') === 'true';
+    const dossier = await buildRexSupportDossier(commerce, {
+      target,
+      viewsDir: resolveRexViewsDir(dbPath || ':memory:', rexViewsDir || null),
+      writeView,
+    });
+    sendJson(res, dossier.found ? 200 : 404, dossier);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/rex/playbooks') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const category = url.searchParams.get('category') || null;
+    const search = url.searchParams.get('search') || null;
+    const dataset = url.searchParams.get('dataset') || null;
+    const playbooks = listRexPlaybooks({ category, search, dataset });
+    sendJson(res, 200, {
+      total: playbooks.length,
+      categories: REX_PLAYBOOK_CATEGORIES,
+      playbooks,
+    });
+    return true;
+  }
+
+  const playbookRunMatch = pathname.match(/^\/api\/rex\/playbooks\/([^/]+)\/run$/);
+  if (method === 'POST' && playbookRunMatch) {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!commerce) {
+      sendJson(res, 503, { error: 'Commerce store is not attached.' });
+      return true;
+    }
+    const id = decodeURIComponent(playbookRunMatch[1]);
+    const body = (await readJsonBody(req)) || {};
+    const requestedApply = Boolean(body.apply);
+    if (requestedApply && !allowApply) {
+      sendJson(res, 403, {
+        error:
+          'Server is running in preview/read-only mode. Start with --apply to launch Rex playbook blocks.',
+      });
+      return true;
+    }
+    try {
+      const outcome = await runRexPlaybook(commerce, id, {
+        dbPath: dbPath || ':memory:',
+        outDir: rexViewsDir || null,
+        format: body.format === 'json' ? 'json' : 'csv',
+        sessionId: typeof body.session_id === 'string' ? body.session_id : null,
+        openerBlockId: typeof body.opener === 'string' ? body.opener : null,
+        direction: body.direction === 'vertical' ? 'vertical' : 'horizontal',
+        apply: requestedApply,
+        ...(typeof rexApiCall === 'function' ? { apiCall: rexApiCall } : {}),
+      });
+      sendJson(res, 200, outcome);
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  const playbookGetMatch = pathname.match(/^\/api\/rex\/playbooks\/([^/]+)$/);
+  if (method === 'GET' && playbookGetMatch) {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const id = decodeURIComponent(playbookGetMatch[1]);
+    const playbook = getRexPlaybook(id);
+    if (!playbook) {
+      sendJson(res, 404, { error: `Unknown Rex playbook: ${id}` });
+      return true;
+    }
+    sendJson(res, 200, playbook);
     return true;
   }
 

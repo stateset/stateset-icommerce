@@ -12,6 +12,7 @@ import {
   OSC_7577_TOKEN_ENV,
   ProgramResumeReporter,
   ProgramStatusReporter,
+  WORKSPACE_PRESETS,
   buildOsc7501Id,
   buildWorkspacePlan,
   computeOsc7577Mac,
@@ -25,10 +26,12 @@ import {
   isValidOsc7501Id,
   isValidOsc7577Token,
   isValidResumeCommand,
+  parseX12SelectionReferences,
   sanitizeOsc7501Segment,
   sanitizeOsc7501Text,
   sanitizeResumeArgv,
   stripOsc7577FromEnv,
+  sumDecimalStrings,
 } from '../../src/rex/index.js';
 
 function createMemoryStream(isTTY = true) {
@@ -293,9 +296,20 @@ describe('OSC 7577 Program Resume Protocol (v0.6)', () => {
   });
 });
 
-describe('Rex Lua Plugin & Workspace Generators', () => {
-  it('generates valid workspace plans and Lua scripts for data, full, compact, and mcp presets', () => {
-    for (const preset of ['data', 'full', 'compact', 'mcp']) {
+describe('Rex Lua Plugin, Workspace Generators, X12 Parser & Exact Math', () => {
+  it('generates valid workspace plans and Lua scripts for all 9 presets', () => {
+    assert.deepEqual([...WORKSPACE_PRESETS].sort(), [
+      'compact',
+      'data',
+      'edi',
+      'finance',
+      'full',
+      'mcp',
+      'storefront',
+      'support',
+      'swarm',
+    ]);
+    for (const preset of WORKSPACE_PRESETS) {
       const plan = buildWorkspacePlan({
         dbPath: '/tmp/store.db',
         preset,
@@ -308,14 +322,20 @@ describe('Rex Lua Plugin & Workspace Generators', () => {
       assert.ok(script.includes('rex.session.new_window'));
       assert.ok(script.includes('com.superlogical.terminal.shell'));
       assert.ok(script.includes('session_id = "commerce-ops"'));
-      if (preset === 'data') {
-        assert.ok(script.includes('session.open_items'));
-        assert.ok(script.includes('export-views'));
+      if (plan.openNonTerminalViews) {
+        assert.ok(
+          script.includes('session.open_items'),
+          `${preset} should open non-terminal views`,
+        );
+        assert.ok(script.includes('export-views'), `${preset} should export live views`);
       }
     }
+    const swarmPlan = buildWorkspacePlan({ dbPath: '/tmp/store.db', preset: 'swarm' });
+    assert.equal(swarmPlan.blocks.length, 4);
+    assert.ok(swarmPlan.blocks.some((b) => b.command?.includes('--agent')));
   });
 
-  it('generates stateset.lua with all 10 Rex Command Palette actions, valid rex.ui.pick schema, and watch-commerce.lua', () => {
+  it('generates stateset.lua with all 16 Rex Command Palette actions, 15 bindings, multi-store resume trust, and watch-commerce.lua', () => {
     const lua = generateStatesetLuaModule({
       dbPath: '/tmp/store.db',
       operator: 'operator:dom',
@@ -332,6 +352,12 @@ describe('Rex Lua Plugin & Workspace Generators', () => {
       'stateset_orders',
       'stateset_agent_split',
       'stateset_audit_verify',
+      'stateset_open_finance',
+      'stateset_explain_selected',
+      'stateset_swarm',
+      'stateset_switch_store',
+      'stateset_toggle_apply',
+      'stateset_playbooks',
     ]) {
       assert.ok(lua.includes(`name = "${actionName}"`), `missing rex.action ${actionName}`);
     }
@@ -341,6 +367,12 @@ describe('Rex Lua Plugin & Workspace Generators', () => {
     assert.ok(lua.includes('rex.json.decode'));
     assert.ok(lua.includes('session.open_items'));
     assert.ok(lua.includes('ctrl+g > d'));
+    assert.ok(lua.includes('ctrl+g > b'));
+    assert.ok(lua.includes('ctrl+g > e'));
+    assert.ok(lua.includes('ctrl+g > m'));
+    assert.ok(lua.includes('ctrl+g > x'));
+    assert.ok(lua.includes('ctrl+g > p'));
+    assert.ok(lua.includes('ctrl+g > k'));
     assert.equal(lua.includes('rex.invoke('), false);
 
     const watcher = generateWatchCommerceLuaScript();
@@ -350,5 +382,27 @@ describe('Rex Lua Plugin & Workspace Generators', () => {
 
     const snippet = generateInitLuaSnippet({ dbPath: '/tmp/store.db', operator: 'operator:dom' });
     assert.ok(snippet.includes('require("stateset").setup'));
+  });
+
+  it('parses X12 EDI segments (850/810/856) from text selections and adds exact decimals without float drift', () => {
+    const tokens = new Set();
+    const edi = parseX12SelectionReferences({
+      rawTexts: [
+        'ISA*00*          *00*          *ZZ*ACME           *ZZ*STATESET       *260401*1200*U*00401*000000101*0*P*>~ST*850*0001~BEG*00*SA*PO-88421**20260401~PO1*1*10*EA*24.50**VP*SKU-WIDGET-9~SE*4*0001~',
+        'ST*810*0002~BIG*20260402*INV-99012*20260401*PO-88421~ST*856*0003~BSN*00*ASN-7710*20260402*1400~PRF*PO-88421~',
+      ],
+      tokens,
+    });
+    assert.equal(edi.detected, true);
+    assert.deepEqual(edi.transactionSets.sort(), ['810', '850', '856']);
+    assert.ok(edi.poNumbers.includes('PO-88421'));
+    assert.ok(edi.invoiceNumbers.includes('INV-99012'));
+    assert.ok(edi.shipmentIds.includes('ASN-7710'));
+    assert.ok(edi.skus.includes('SKU-WIDGET-9'));
+    assert.ok(tokens.has('PO-88421'));
+    assert.ok(tokens.has('INV-99012'));
+
+    assert.equal(sumDecimalStrings(['0.10', '0.20', '19.995']), '20.295');
+    assert.equal(sumDecimalStrings([]), '0.00');
   });
 });

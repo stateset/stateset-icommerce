@@ -344,9 +344,6 @@ CREATE TABLE IF NOT EXISTS webhook_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_webhook_events_received ON webhook_events(received_at DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_source_ext_id
-  ON webhook_events(source, external_event_id)
-  WHERE external_event_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS outbound_webhooks (
   id TEXT PRIMARY KEY,
