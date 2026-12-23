@@ -6,11 +6,8 @@
   "totalDomainModules": 89,
   "totalDomainTools": 1073,
   "totalCommerceGetters": 70,
-  "mappedCommerceGetters": 68,
-  "uncoveredCommerceGetters": [
-    "approvals",
-    "outbox"
-  ],
+  "mappedCommerceGetters": 70,
+  "uncoveredCommerceGetters": [],
   "staleGetterMappings": [],
   "getters": [
     {
@@ -35,8 +32,8 @@
     },
     {
       "getter": "approvals",
-      "module": null,
-      "toolCount": 0
+      "module": "audit",
+      "toolCount": 16
     },
     {
       "getter": "backorder",
@@ -180,8 +177,8 @@
     },
     {
       "getter": "outbox",
-      "module": null,
-      "toolCount": 0
+      "module": "audit",
+      "toolCount": 16
     },
     {
       "getter": "paymentObligations",

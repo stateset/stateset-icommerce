@@ -17,7 +17,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Domain tool modules | 89 |
 | Domain tools | 1073 |
 | Commerce getters | 70 |
-| Mapped getters | 68 |
+| Mapped getters | 70 |
 | Audited classes | 32 |
 | Audited methods | 809 |
 | Mapped audited methods | 668 |
@@ -31,7 +31,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `accountsReceivable` | `accounts-receivable` | 19 |
 | `activityLogs` | `activity-logs` | 5 |
 | `analytics` | `analytics` | 14 |
-| `approvals` | missing | 0 |
+| `approvals` | `audit` | 16 |
 | `backorder` | `backorders` | 20 |
 | `backorders` | `backorders` | 20 |
 | `bom` | `manufacturing` | 14 |
@@ -60,7 +60,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `loyalty` | `loyalty` | 8 |
 | `maintenance` | `maintenance` | 5 |
 | `orders` | `orders` | 6 |
-| `outbox` | missing | 0 |
+| `outbox` | `audit` | 16 |
 | `paymentObligations` | `payment-obligations` | 7 |
 | `payments` | `payments` | 21 |
 | `prepayments` | `prepayments` | 8 |
@@ -137,8 +137,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 
 ## Uncovered Commerce Getters
 
-- `approvals`
-- `outbox`
+None.
 
 ## Stale Getter Mappings
 
