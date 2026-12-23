@@ -3,7 +3,7 @@
  */
 
 import { z } from 'zod';
-import { nonnegativeDecimalString } from '../utils/decimal-schema.js';
+import { nonnegativeDecimalString, positiveDecimalString } from '../utils/decimal-schema.js';
 
 const providerMoney = z
   .union([z.string().regex(/^\d{1,40}(?:\.\d{1,36})?$/), z.number().nonnegative().finite()])
@@ -264,9 +264,12 @@ export const taxTools = [
   },
   {
     name: 'calculate_item_tax',
-    description: 'Calculate tax for a single line item and destination address.',
+    description:
+      'Calculate exact-decimal tax for a single line item and destination address (uses calculateForItemExact when available).',
     inputSchema: {
-      unitPrice: z.number().positive().describe('Unit price'),
+      unitPrice: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Unit price as exact decimal string (preferred) or positive number'),
       quantity: z.number().int().positive().describe('Quantity'),
       category: z.string().optional().describe('Optional product tax category'),
       shippingAddress: z
@@ -280,8 +283,17 @@ export const taxTools = [
     },
     permission: 'read',
     handler: async ({ commerce, params }) => {
+      if (typeof commerce.tax.calculateForItemExact === 'function') {
+        const taxAmountExact = await commerce.tax.calculateForItemExact(
+          String(params.unitPrice),
+          String(params.quantity),
+          params.category,
+          params.shippingAddress,
+        );
+        return { success: true, taxAmount: Number(taxAmountExact), taxAmountExact };
+      }
       const taxAmount = await commerce.tax.calculateForItem(
-        params.unitPrice,
+        Number(params.unitPrice),
         params.quantity,
         params.category,
         params.shippingAddress,

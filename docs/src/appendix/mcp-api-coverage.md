@@ -15,12 +15,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1073 |
+| Domain tools | 1082 |
 | Commerce getters | 70 |
 | Mapped getters | 70 |
 | Audited classes | 32 |
 | Audited methods | 809 |
-| Mapped audited methods | 668 |
+| Mapped audited methods | 679 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
@@ -49,7 +49,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `fixedAssets` | `fixed-assets` | 9 |
 | `fraud` | `fraud` | 6 |
 | `fulfillment` | `fulfillment` | 20 |
-| `generalLedger` | `general-ledger` | 28 |
+| `generalLedger` | `general-ledger` | 29 |
 | `giftCards` | `gift-cards` | 7 |
 | `inboundShipments` | `inbound-shipments` | 8 |
 | `integrationFieldMappings` | `integration-field-mappings` | 8 |
@@ -59,10 +59,10 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `lots` | `lots` | 17 |
 | `loyalty` | `loyalty` | 8 |
 | `maintenance` | `maintenance` | 5 |
-| `orders` | `orders` | 6 |
+| `orders` | `orders` | 8 |
 | `outbox` | `audit` | 16 |
 | `paymentObligations` | `payment-obligations` | 7 |
-| `payments` | `payments` | 21 |
+| `payments` | `payments` | 23 |
 | `prepayments` | `prepayments` | 8 |
 | `priceLevels` | `price-levels` | 9 |
 | `priceSchedules` | `price-schedules` | 10 |
@@ -73,14 +73,14 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `purchaseOrders` | `suppliers` | 12 |
 | `purgatory` | `purgatory` | 6 |
 | `quality` | `quality` | 17 |
-| `receiving` | `receiving` | 16 |
-| `returns` | `returns` | 12 |
+| `receiving` | `receiving` | 17 |
+| `returns` | `returns` | 14 |
 | `revenueRecognition` | `revenue-recognition` | 6 |
 | `reviews` | `reviews` | 7 |
 | `searchConfig` | `search-config` | 7 |
 | `segments` | `segments` | 5 |
 | `serials` | `serials` | 10 |
-| `shipments` | `shipments` | 20 |
+| `shipments` | `shipments` | 21 |
 | `shippingZones` | `shipping-zones` | 7 |
 | `stockSnapshots` | `stock-snapshots` | 5 |
 | `storeCredits` | `store-credits` | 5 |
@@ -114,22 +114,22 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Customers` | 13 | 13 | 0 | 0 | 0 |
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
 | `Fulfillment` | 44 | 27 | 17 | 0 | 0 |
-| `GeneralLedger` | 36 | 35 | 1 | 0 | 0 |
+| `GeneralLedger` | 36 | 36 | 0 | 0 | 0 |
 | `Inventory` | 16 | 16 | 0 | 0 | 0 |
 | `Invoices` | 22 | 14 | 8 | 0 | 0 |
 | `Lots` | 29 | 19 | 10 | 0 | 0 |
-| `Orders` | 18 | 15 | 3 | 0 | 0 |
-| `Payments` | 24 | 22 | 2 | 0 | 0 |
+| `Orders` | 18 | 18 | 0 | 0 | 0 |
+| `Payments` | 24 | 24 | 0 | 0 | 0 |
 | `Products` | 17 | 17 | 0 | 0 | 0 |
 | `Promotions` | 20 | 20 | 0 | 0 | 0 |
 | `PurchaseOrders` | 25 | 17 | 8 | 0 | 0 |
 | `Quality` | 32 | 27 | 5 | 0 | 0 |
-| `Receiving` | 21 | 20 | 1 | 0 | 0 |
-| `Returns` | 15 | 13 | 2 | 0 | 0 |
+| `Receiving` | 21 | 21 | 0 | 0 | 0 |
+| `Returns` | 15 | 15 | 0 | 0 | 0 |
 | `Serials` | 30 | 15 | 15 | 0 | 0 |
-| `Shipments` | 23 | 22 | 1 | 0 | 0 |
+| `Shipments` | 23 | 23 | 0 | 0 | 0 |
 | `Subscriptions` | 30 | 30 | 0 | 0 | 0 |
-| `Tax` | 22 | 21 | 1 | 0 | 0 |
+| `Tax` | 22 | 22 | 0 | 0 | 0 |
 | `Warehouse` | 39 | 28 | 11 | 0 | 0 |
 | `Warranties` | 24 | 18 | 6 | 0 | 0 |
 | `WorkOrders` | 23 | 14 | 9 | 0 | 0 |
@@ -190,7 +190,6 @@ None.
 - `Fulfillment.printLabel`
 - `Fulfillment.reportShort`
 - `Fulfillment.startPack`
-- `GeneralLedger.updateAccount`
 - `Invoices.addItem`
 - `Invoices.dispute`
 - `Invoices.markViewed`
@@ -209,11 +208,6 @@ None.
 - `Lots.split`
 - `Lots.transfer`
 - `Lots.update`
-- `Orders.addItem`
-- `Orders.removeItem`
-- `Orders.removeItemWith`
-- `Payments.markProcessing`
-- `Payments.update`
 - `PurchaseOrders.acknowledge`
 - `PurchaseOrders.addItem`
 - `PurchaseOrders.complete`
@@ -227,9 +221,6 @@ None.
 - `Quality.deactivateDefectCode`
 - `Quality.recordInspectionResult`
 - `Quality.updateInspection`
-- `Receiving.updateReceipt`
-- `Returns.setItemDisposition`
-- `Returns.update`
 - `Serials.activate`
 - `Serials.changeStatus`
 - `Serials.confirmReservation`
@@ -245,8 +236,6 @@ None.
 - `Serials.transferOwnership`
 - `Serials.update`
 - `Serials.validate`
-- `Shipments.addEvent`
-- `Tax.calculateForItemExact`
 - `Warehouse.adjustBinLevel`
 - `Warehouse.adjustInventory`
 - `Warehouse.createBin`

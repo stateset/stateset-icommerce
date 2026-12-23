@@ -41,6 +41,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   `docs/src/migration/chrono-to-jiff.md`):
   - Added `wasm-js` (`jiff/js`) support and full calendar/duration/SQLite-UTC parsing helpers on `stateset_primitives::{Timestamp, CalendarDate}`, plus lossless v2.x `chrono` interop helpers in `stateset_core::time` (re-exporting `Timestamp`, `CalendarDate`, and `TimestampError` from `stateset_core`).
   - Migrated `bindings/wasm` off `chrono` onto `stateset_primitives::Timestamp` (`wasm-js`) and removed unused `chrono` dependencies from `bindings/dotnet` and `crates/stateset-test-utils`.
+- **100% API Command Coverage (`89/89`) & 100% Core-Domain MCP API Coverage**
+  (`cli/src/coverage/{tool-module-files,mcp-api-coverage}.js`,
+  `cli/src/tools/{tax,shipments,general-ledger,receiving,payments,returns,orders}.js`,
+  `cli/src/kernel-host/{tools,local}.js`, `cli/src/permissions.js`,
+  `crates/stateset-core/src/models/host_effect_commands.json`,
+  `kernel/host-effects.json`):
+  - Marked `state-proof-builder.js` as a tool support helper in `TOOL_SUPPORT_FILES`, bringing [api-command-coverage.md](docs/src/appendix/api-command-coverage.md) to **`89/89` (`fullyCovered = true`)**.
+  - Upgraded `calculate_item_tax` to prefer exact-decimal `commerce.tax.calculateForItemExact` and added 9 Trust Kernel governed MCP tools (`add_order_item`, `remove_order_item`, `add_shipment_event`, `update_gl_account`, `update_receipt`, `mark_payment_processing`, `update_payment`, `update_return`, `set_return_item_disposition`), bringing `Orders`, `Payments`, `Returns`, `Shipments`, `Tax`, `GeneralLedger`, and `Receiving` to **100%** MCP API coverage (`537/537` governed mutations, `0` blocked; `225` smoke-gated `core` tools).
 
 ## [2.8.0] - 2026-12-22
 

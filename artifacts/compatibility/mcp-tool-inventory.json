@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1106,
+  "totalTools": 1115,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1088
+      "count": 1097
     },
     {
       "name": "stateset-scaffold",
@@ -163,7 +163,7 @@
     },
     {
       "name": "general_ledger",
-      "count": 28
+      "count": 29
     },
     {
       "name": "gift_cards",
@@ -211,7 +211,7 @@
     },
     {
       "name": "orders",
-      "count": 6
+      "count": 8
     },
     {
       "name": "payment-obligations",
@@ -219,7 +219,7 @@
     },
     {
       "name": "payments",
-      "count": 21
+      "count": 23
     },
     {
       "name": "policies",
@@ -267,11 +267,11 @@
     },
     {
       "name": "receiving",
-      "count": 16
+      "count": 17
     },
     {
       "name": "returns",
-      "count": 12
+      "count": 14
     },
     {
       "name": "revenue_recognition",
@@ -299,7 +299,7 @@
     },
     {
       "name": "shipments",
-      "count": 20
+      "count": 21
     },
     {
       "name": "shipping_zones",
@@ -393,7 +393,7 @@
     },
     {
       "name": "delete",
-      "count": 20
+      "count": 21
     },
     {
       "name": "read",
@@ -401,14 +401,14 @@
     },
     {
       "name": "write",
-      "count": 412
+      "count": 420
     }
   ],
   "permissionCounts": {
     "admin": 105,
-    "delete": 20,
+    "delete": 21,
     "read": 569,
-    "write": 412
+    "write": 420
   },
   "tools": [
     {
@@ -1726,6 +1726,15 @@
       "permission": "write"
     },
     {
+      "name": "add_order_item",
+      "description": "Add a line item to an existing order using exact-decimal unit pricing.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_order_item",
+      "policyDomain": "orders",
+      "permission": "write"
+    },
+    {
       "name": "add_product_variant",
       "description": "Add a variant to an existing product.",
       "serverName": "stateset-commerce",
@@ -1759,6 +1768,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__add_return_tracking",
       "policyDomain": "returns",
+      "permission": "write"
+    },
+    {
+      "name": "add_shipment_event",
+      "description": "Record a carrier or lifecycle tracking event on a shipment.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_shipment_event",
+      "policyDomain": "shipments",
       "permission": "write"
     },
     {
@@ -2744,7 +2762,7 @@
     },
     {
       "name": "calculate_item_tax",
-      "description": "Calculate tax for a single line item and destination address.",
+      "description": "Calculate exact-decimal tax for a single line item and destination address (uses calculateForItemExact when available).",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__calculate_item_tax",
@@ -8260,6 +8278,15 @@
       "permission": "write"
     },
     {
+      "name": "mark_payment_processing",
+      "description": "Transition a pending payment to processing state.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__mark_payment_processing",
+      "policyDomain": "payments",
+      "permission": "write"
+    },
+    {
       "name": "mark_return_received",
       "description": "Mark a return as physically received at the warehouse.",
       "serverName": "stateset-commerce",
@@ -8773,6 +8800,15 @@
       "permission": "write"
     },
     {
+      "name": "remove_order_item",
+      "description": "Remove a line item from an existing order (optionally allowing overpayment via allowOverpayment).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__remove_order_item",
+      "policyDomain": "orders",
+      "permission": "delete"
+    },
+    {
       "name": "remove_production_batch_work_order",
       "description": "Remove a work order from a production batch.",
       "serverName": "stateset-commerce",
@@ -9130,6 +9166,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__set_price_schedule_entry",
       "policyDomain": "price_schedules",
+      "permission": "write"
+    },
+    {
+      "name": "set_return_item_disposition",
+      "description": "Set inspection disposition (restock, refurbish, scrap, return_to_vendor, quarantine) for a return line item.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__set_return_item_disposition",
+      "policyDomain": "returns",
       "permission": "write"
     },
     {
@@ -9646,6 +9691,15 @@
       "permission": "admin"
     },
     {
+      "name": "update_gl_account",
+      "description": "Update a general ledger account name, description, parent account, or status.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_gl_account",
+      "policyDomain": "general_ledger",
+      "permission": "write"
+    },
+    {
       "name": "update_integration_field_mapping",
       "description": "Update an integration field mapping.",
       "serverName": "stateset-commerce",
@@ -9670,6 +9724,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__update_order_status",
       "policyDomain": "orders",
+      "permission": "write"
+    },
+    {
+      "name": "update_payment",
+      "description": "Update payment status, external processor reference, failure details, or metadata.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_payment",
+      "policyDomain": "payments",
       "permission": "write"
     },
     {
@@ -9724,6 +9787,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__update_promotion",
       "policyDomain": "promotions",
+      "permission": "write"
+    },
+    {
+      "name": "update_receipt",
+      "description": "Update carrier, tracking number, expected date, or notes on a receiving receipt.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_receipt",
+      "policyDomain": "receiving",
+      "permission": "write"
+    },
+    {
+      "name": "update_return",
+      "description": "Update return status, tracking number, exact refund amount, refund method, or notes.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_return",
+      "policyDomain": "returns",
       "permission": "write"
     },
     {

@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1073,
+  "totalDomainTools": 1082,
   "totalCommerceGetters": 70,
   "mappedCommerceGetters": 70,
   "uncoveredCommerceGetters": [],
@@ -123,7 +123,7 @@
     {
       "getter": "generalLedger",
       "module": "general-ledger",
-      "toolCount": 28
+      "toolCount": 29
     },
     {
       "getter": "giftCards",
@@ -173,7 +173,7 @@
     {
       "getter": "orders",
       "module": "orders",
-      "toolCount": 6
+      "toolCount": 8
     },
     {
       "getter": "outbox",
@@ -188,7 +188,7 @@
     {
       "getter": "payments",
       "module": "payments",
-      "toolCount": 21
+      "toolCount": 23
     },
     {
       "getter": "prepayments",
@@ -243,12 +243,12 @@
     {
       "getter": "receiving",
       "module": "receiving",
-      "toolCount": 16
+      "toolCount": 17
     },
     {
       "getter": "returns",
       "module": "returns",
-      "toolCount": 12
+      "toolCount": 14
     },
     {
       "getter": "revenueRecognition",
@@ -278,7 +278,7 @@
     {
       "getter": "shipments",
       "module": "shipments",
-      "toolCount": 20
+      "toolCount": 21
     },
     {
       "getter": "shippingZones",
@@ -363,7 +363,7 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 809,
-  "mappedAuditedMethods": 668,
+  "mappedAuditedMethods": 679,
   "uncoveredAuditedMethods": [
     "AccountsPayable.addBillItem",
     "AccountsPayable.clearPayment",
@@ -410,7 +410,6 @@
     "Fulfillment.printLabel",
     "Fulfillment.reportShort",
     "Fulfillment.startPack",
-    "GeneralLedger.updateAccount",
     "Invoices.addItem",
     "Invoices.dispute",
     "Invoices.markViewed",
@@ -429,11 +428,6 @@
     "Lots.split",
     "Lots.transfer",
     "Lots.update",
-    "Orders.addItem",
-    "Orders.removeItem",
-    "Orders.removeItemWith",
-    "Payments.markProcessing",
-    "Payments.update",
     "PurchaseOrders.acknowledge",
     "PurchaseOrders.addItem",
     "PurchaseOrders.complete",
@@ -447,9 +441,6 @@
     "Quality.deactivateDefectCode",
     "Quality.recordInspectionResult",
     "Quality.updateInspection",
-    "Receiving.updateReceipt",
-    "Returns.setItemDisposition",
-    "Returns.update",
     "Serials.activate",
     "Serials.changeStatus",
     "Serials.confirmReservation",
@@ -465,8 +456,6 @@
     "Serials.transferOwnership",
     "Serials.update",
     "Serials.validate",
-    "Shipments.addEvent",
-    "Tax.calculateForItemExact",
     "Warehouse.adjustBinLevel",
     "Warehouse.adjustInventory",
     "Warehouse.createBin",
@@ -660,10 +649,8 @@
     {
       "className": "GeneralLedger",
       "methodCount": 36,
-      "mappedMethodCount": 35,
-      "uncoveredMethods": [
-        "updateAccount"
-      ],
+      "mappedMethodCount": 36,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -714,23 +701,16 @@
     {
       "className": "Orders",
       "methodCount": 18,
-      "mappedMethodCount": 15,
-      "uncoveredMethods": [
-        "addItem",
-        "removeItem",
-        "removeItemWith"
-      ],
+      "mappedMethodCount": 18,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
     {
       "className": "Payments",
       "methodCount": 24,
-      "mappedMethodCount": 22,
-      "uncoveredMethods": [
-        "markProcessing",
-        "update"
-      ],
+      "mappedMethodCount": 24,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -784,21 +764,16 @@
     {
       "className": "Receiving",
       "methodCount": 21,
-      "mappedMethodCount": 20,
-      "uncoveredMethods": [
-        "updateReceipt"
-      ],
+      "mappedMethodCount": 21,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
     {
       "className": "Returns",
       "methodCount": 15,
-      "mappedMethodCount": 13,
-      "uncoveredMethods": [
-        "setItemDisposition",
-        "update"
-      ],
+      "mappedMethodCount": 15,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -829,10 +804,8 @@
     {
       "className": "Shipments",
       "methodCount": 23,
-      "mappedMethodCount": 22,
-      "uncoveredMethods": [
-        "addEvent"
-      ],
+      "mappedMethodCount": 23,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -847,10 +820,8 @@
     {
       "className": "Tax",
       "methodCount": 22,
-      "mappedMethodCount": 21,
-      "uncoveredMethods": [
-        "calculateForItemExact"
-      ],
+      "mappedMethodCount": 22,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },

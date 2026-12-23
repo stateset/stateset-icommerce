@@ -879,6 +879,33 @@ export const shipmentTools = [
       return { success: true, shipmentId: params.shipmentId, count: events.length, events };
     },
   },
+
+  {
+    name: 'add_shipment_event',
+    description: 'Record a carrier or lifecycle tracking event on a shipment.',
+    inputSchema: {
+      shipmentId: z.string().min(1).describe('Shipment ID'),
+      eventType: z
+        .string()
+        .min(1)
+        .max(120)
+        .describe('Tracking event type (e.g., in_transit, out_for_delivery)'),
+      location: z.string().max(255).optional().describe('Event location (city/facility)'),
+      description: z.string().max(1000).optional().describe('Human-readable event description'),
+      eventTime: z.string().optional().describe('Optional RFC 3339 timestamp; defaults to now'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) return applyRequired('Add shipment event', params);
+      const event = await commerce.shipments.addEvent(params.shipmentId, {
+        eventType: params.eventType,
+        location: params.location,
+        description: params.description,
+        eventTime: params.eventTime,
+      });
+      return { success: true, message: 'Shipment event recorded', event };
+    },
+  },
 ];
 
 export default shipmentTools;

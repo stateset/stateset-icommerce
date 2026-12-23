@@ -6,6 +6,8 @@
  */
 
 import { z } from 'zod';
+import { applyRequired } from '../utils/apply-guard.js';
+import { positiveDecimalString } from '../utils/decimal-schema.js';
 
 /**
  * Order tool definitions
@@ -336,6 +338,78 @@ export const orderTools = [
           orderNumber: order.orderNumber,
           status: order.status,
         },
+      };
+    },
+  },
+
+  {
+    name: 'add_order_item',
+    description: 'Add a line item to an existing order using exact-decimal unit pricing.',
+    inputSchema: {
+      orderId: z.string().min(1).describe('Order ID (UUID)'),
+      sku: z.string().min(1).max(100).describe('Product SKU'),
+      name: z.string().min(1).max(255).describe('Line item name'),
+      quantity: z.number().int().positive().max(100000).describe('Item quantity'),
+      unitPrice: z
+        .union([positiveDecimalString, z.number().positive()])
+        .describe('Unit price as exact decimal string (preferred) or positive number'),
+      productId: z.string().uuid().optional().describe('Optional product UUID'),
+      variantId: z.string().uuid().optional().describe('Optional product variant UUID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Add order item', params);
+      }
+
+      const item = await commerce.orders.addItem(params.orderId, {
+        sku: params.sku,
+        name: params.name,
+        quantity: params.quantity,
+        unitPriceExact: String(params.unitPrice),
+        productId: params.productId,
+        variantId: params.variantId,
+      });
+
+      return {
+        success: true,
+        message: 'Order item added successfully',
+        item,
+      };
+    },
+  },
+
+  {
+    name: 'remove_order_item',
+    description:
+      'Remove a line item from an existing order (optionally allowing overpayment via allowOverpayment).',
+    inputSchema: {
+      orderId: z.string().min(1).describe('Order ID (UUID)'),
+      itemId: z.string().min(1).describe('Order item ID (UUID)'),
+      allowOverpayment: z
+        .boolean()
+        .optional()
+        .describe('Allow removing an item even when captured payments exceed the new order total'),
+    },
+    permission: 'delete',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Remove order item', params);
+      }
+
+      if (params.allowOverpayment !== undefined) {
+        await commerce.orders.removeItemWith(params.orderId, params.itemId, {
+          allowOverpayment: params.allowOverpayment,
+        });
+      } else {
+        await commerce.orders.removeItem(params.orderId, params.itemId);
+      }
+
+      return {
+        success: true,
+        message: 'Order item removed successfully',
+        orderId: params.orderId,
+        itemId: params.itemId,
       };
     },
   },

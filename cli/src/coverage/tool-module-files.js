@@ -4,6 +4,7 @@ export const TOOL_SUPPORT_FILES = Object.freeze([
   'fulfillment-recovery.js',
   'index.js',
   'scoped-store.js',
+  'state-proof-builder.js',
   'structured-errors.js',
   'tool-tiers.js',
 ]);

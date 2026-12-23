@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { applyRequired } from '../utils/apply-guard.js';
+import { nonnegativeDecimalString } from '../utils/decimal-schema.js';
 
 const withPolicyDomain = (policyDomain, tools) => tools.map((tool) => ({ policyDomain, ...tool }));
 
@@ -316,6 +317,99 @@ export const returnTools = withPolicyDomain('returns', [
         success: true,
         message: 'Tracking added',
         return: { id: ret.id, status: ret.status },
+      };
+    },
+  },
+
+  {
+    name: 'update_return',
+    description:
+      'Update return status, tracking number, exact refund amount, refund method, or notes.',
+    inputSchema: {
+      returnId: z.string().min(1).describe('Return ID (UUID)'),
+      status: z
+        .enum([
+          'requested',
+          'approved',
+          'rejected',
+          'in_transit',
+          'received',
+          'inspecting',
+          'completed',
+          'cancelled',
+        ])
+        .optional()
+        .describe('Updated return status'),
+      trackingNumber: z.string().max(200).optional().describe('Return shipment tracking number'),
+      refundAmount: nonnegativeDecimalString
+        .optional()
+        .describe('Exact base-10 decimal refund amount'),
+      refundMethod: z.string().max(100).optional().describe('Refund method'),
+      notes: z.string().max(2000).optional().describe('Return notes'),
+      writeOffUndispositioned: z
+        .boolean()
+        .optional()
+        .describe('Allow writing off undispositioned items when completing'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update return', params);
+      }
+
+      const ret = await commerce.returns.update(params.returnId, {
+        status: params.status,
+        trackingNumber: params.trackingNumber,
+        refundAmount: params.refundAmount,
+        refundMethod: params.refundMethod,
+        notes: params.notes,
+        writeOffUndispositioned: params.writeOffUndispositioned,
+      });
+      return {
+        success: true,
+        message: 'Return updated',
+        return: { id: ret.id, status: ret.status, trackingNumber: ret.trackingNumber },
+      };
+    },
+  },
+
+  {
+    name: 'set_return_item_disposition',
+    description:
+      'Set inspection disposition (restock, refurbish, scrap, return_to_vendor, quarantine) for a return line item.',
+    inputSchema: {
+      returnId: z.string().min(1).describe('Return ID (UUID)'),
+      itemId: z.string().min(1).describe('Return item ID (UUID)'),
+      disposition: z
+        .enum(['restock', 'refurbish', 'scrap', 'return_to_vendor', 'quarantine'])
+        .describe('Item inspection disposition'),
+      warehouseId: z.number().int().optional().describe('Destination warehouse ID'),
+      binId: z.number().int().optional().describe('Destination bin ID'),
+      dispositionBy: z.string().max(200).optional().describe('Inspector / operator identifier'),
+      lotId: z.string().uuid().optional().describe('Lot UUID for traceable items'),
+      serialIds: z
+        .array(z.string().uuid())
+        .optional()
+        .describe('Serial UUIDs for serialized items'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Set return item disposition', params);
+      }
+
+      const item = await commerce.returns.setItemDisposition(params.returnId, params.itemId, {
+        disposition: params.disposition,
+        warehouseId: params.warehouseId,
+        binId: params.binId,
+        dispositionBy: params.dispositionBy,
+        lotId: params.lotId,
+        serialIds: params.serialIds,
+      });
+      return {
+        success: true,
+        message: 'Return item disposition recorded',
+        item,
       };
     },
   },

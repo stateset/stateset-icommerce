@@ -5,25 +5,25 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1073 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1082 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
-| core | 218 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 604 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| core | 225 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
+| extended | 606 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1088 | every domain |
-| checkout | 170 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
-| core (default) | 218 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 253 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
-| finance | 190 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
+| all | 1097 | every domain |
+| checkout | 177 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
+| core (default) | 225 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
+| operations | 255 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| finance | 193 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
@@ -34,11 +34,11 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | Domain | Tier | Tools |
 | --- | --- | ---: |
 | [customers](#customers) | core | 11 |
-| [orders](#orders) | core | 6 |
+| [orders](#orders) | core | 8 |
 | [products](#products) | core | 14 |
 | [inventory](#inventory) | core | 12 |
 | [custom-objects](#custom-objects) | extended | 12 |
-| [returns](#returns) | core | 12 |
+| [returns](#returns) | core | 14 |
 | [carts](#carts) | core | 30 |
 | [analytics](#analytics) | core | 14 |
 | [currency](#currency) | extended | 13 |
@@ -47,7 +47,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [subscriptions](#subscriptions) | extended | 20 |
 | [sync](#sync) | experimental | 20 |
 | [manufacturing](#manufacturing) | extended | 14 |
-| [payments](#payments) | core | 21 |
+| [payments](#payments) | core | 23 |
 | [stablecoin](#stablecoin) | experimental | 4 |
 | [treasury](#treasury) | experimental | 6 |
 | [erc8004](#erc8004) | experimental | 5 |
@@ -55,7 +55,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [agent-cards](#agent-cards) | experimental | 5 |
 | [a2a](#a2a) | experimental | 59 |
 | [agent-runtime](#agent-runtime) | experimental | 29 |
-| [shipments](#shipments) | core | 20 |
+| [shipments](#shipments) | core | 21 |
 | [suppliers](#suppliers) | extended | 12 |
 | [invoices](#invoices) | extended | 7 |
 | [warranties](#warranties) | extended | 10 |
@@ -95,14 +95,14 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [search-config](#search-config) | extended | 7 |
 | [serials](#serials) | extended | 10 |
 | [warehouse](#warehouse) | extended | 20 |
-| [receiving](#receiving) | extended | 16 |
+| [receiving](#receiving) | extended | 17 |
 | [fulfillment](#fulfillment) | extended | 20 |
 | [accounts-payable](#accounts-payable) | extended | 27 |
 | [accounts-receivable](#accounts-receivable) | extended | 19 |
 | [cost-accounting](#cost-accounting) | extended | 14 |
 | [credit](#credit) | extended | 15 |
 | [backorders](#backorders) | extended | 20 |
-| [general-ledger](#general-ledger) | extended | 28 |
+| [general-ledger](#general-ledger) | extended | 29 |
 | [agent-receipt](#agent-receipt) | experimental | 11 |
 | [fixed-assets](#fixed-assets) | extended | 9 |
 | [maintenance](#maintenance) | extended | 5 |
@@ -153,6 +153,8 @@ Tier: **core**
 | `update_order_status` | core | write | Update the status of an order. Valid statuses: pending, confirmed, processing, shipped, delivered, cancelled, refunded. |
 | `ship_order` | core | write | Mark an order as shipped with optional tracking number. |
 | `cancel_order` | core | delete | Cancel an order. Only pending or confirmed orders can be cancelled. |
+| `add_order_item` | core | write | Add a line item to an existing order using exact-decimal unit pricing. |
+| `remove_order_item` | core | delete | Remove a line item from an existing order (optionally allowing overpayment via allowOverpayment). |
 
 ## products
 
@@ -231,6 +233,8 @@ Tier: **core**
 | `complete_return` | core | write | Complete a return and process the refund. |
 | `cancel_return` | core | write | Cancel a return request. |
 | `add_return_tracking` | core | write | Add a return-shipping tracking number and mark the return in transit. |
+| `update_return` | core | write | Update return status, tracking number, exact refund amount, refund method, or notes. |
+| `set_return_item_disposition` | core | write | Set inspection disposition (restock, refurbish, scrap, return_to_vendor, quarantine) for a return line item. |
 
 ## carts
 
@@ -318,7 +322,7 @@ Tier: **core**
 | --- | --- | --- | --- |
 | `calculate_tax` | core | read | Calculate tax for a transaction based on shipping address and line items. Supports US sales tax, EU VAT, and Canadian GST/HST/PST. |
 | `get_tax_rate` | core | read | Get the effective tax rate for a shipping address and product category. |
-| `calculate_item_tax` | core | read | Calculate tax for a single line item and destination address. |
+| `calculate_item_tax` | core | read | Calculate exact-decimal tax for a single line item and destination address (uses calculateForItemExact when available). |
 | `get_tax_jurisdiction` | core | read | Get a tax jurisdiction by ID or code. |
 | `list_tax_jurisdictions` | core | read | List tax jurisdictions with optional filtering by country or level. |
 | `create_tax_jurisdiction` | core | write | Create a tax jurisdiction. Requires --apply flag. |
@@ -455,6 +459,8 @@ Tier: **core**
 | `get_payment` | core | read | Get a payment by ID. |
 | `create_payment` | core | write | Create a payment for an order. |
 | `complete_payment` | core | write | Mark a payment as completed. |
+| `mark_payment_processing` | core | write | Transition a pending payment to processing state. |
+| `update_payment` | core | write | Update payment status, external processor reference, failure details, or metadata. |
 | `mark_failed_payment` | core | write | Mark a payment as failed with a required reason and optional failure code. |
 | `cancel_payment` | core | delete | Cancel a payment before settlement is finalized. |
 | `create_refund` | core | write | Create a refund for a payment. |
@@ -670,6 +676,7 @@ Tier: **core**
 | `handle_fulfillment_exception` | core | write | Plan or execute fulfillment exception workflows. Partial shipment returns a read-only reconciliation plan; automatic follow-up shipment creation is unavailable. |
 | `get_shipment_items` | core | read | List line items packed into a shipment. |
 | `get_shipment_events` | core | read | List carrier and lifecycle tracking events recorded for a shipment. |
+| `add_shipment_event` | core | write | Record a carrier or lifecycle tracking event on a shipment. |
 
 ## suppliers
 
@@ -1345,6 +1352,7 @@ Tier: **extended**
 | `start_receiving` | extended | write | Start receiving against a receipt. |
 | `complete_receiving` | extended | write | Complete receiving against a receipt. |
 | `cancel_receipt` | extended | write | Cancel a receipt. |
+| `update_receipt` | extended | write | Update carrier, tracking number, expected date, or notes on a receiving receipt. |
 | `count_receipts` | extended | read | Count receipts. |
 | `receive_receipt_items` | extended | write | Receive accepted goods into an explicit receiving location and record rejected quantities, lots and serials. |
 | `create_put_away` | extended | write | Create a put-away task from a received line into its destination location. |
@@ -1523,6 +1531,7 @@ Tier: **extended**
 | `list_gl_accounts` | extended | read | List general ledger accounts. |
 | `get_gl_account` | extended | read | Get a general ledger account by ID or account number. |
 | `create_gl_account` | extended | write | Create a general ledger account. |
+| `update_gl_account` | extended | write | Update a general ledger account name, description, parent account, or status. |
 | `initialize_chart_of_accounts` | extended | admin | Initialize the standard chart of accounts. |
 | `list_journal_entries` | extended | read | List journal entries. |
 | `get_journal_entry` | extended | read | Get a journal entry by ID. |

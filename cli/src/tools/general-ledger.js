@@ -107,6 +107,34 @@ export const generalLedgerTools = withPolicyDomain('general_ledger', [
     },
   },
   {
+    name: 'update_gl_account',
+    description: 'Update a general ledger account name, description, parent account, or status.',
+    inputSchema: {
+      accountId: z.string().min(1).describe('GL account ID (UUID)'),
+      name: z.string().min(1).max(255).optional().describe('Updated account name'),
+      description: z.string().max(2000).optional().describe('Updated account description'),
+      parentAccountId: z.string().min(1).optional().describe('Updated parent account ID (UUID)'),
+      status: z
+        .enum(['active', 'inactive', 'archived'])
+        .optional()
+        .describe('Updated account status'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update GL account', params);
+      }
+
+      const account = await commerce.generalLedger.updateAccount(params.accountId, {
+        name: params.name,
+        description: params.description,
+        parentAccountId: params.parentAccountId,
+        status: params.status,
+      });
+      return { success: true, message: 'GL account updated', account };
+    },
+  },
+  {
     name: 'initialize_chart_of_accounts',
     description: 'Initialize the standard chart of accounts.',
     inputSchema: {},

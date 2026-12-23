@@ -214,9 +214,9 @@ const RATE_LIMITS = {
 
 ---
 
-### ⏳ **6. Event Streaming** (IN PROGRESS)
+### ✅ **6. Event Streaming** (IMPLEMENTED)
 
-**File:** `cli/src/mcp-event-streamer.js` (TODO)
+**File:** `cli/src/mcp-event-streamer.js`
 
 **Features:**
 - Real-time order status updates

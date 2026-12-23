@@ -158,6 +158,31 @@ export const receivingTools = withPolicyDomain('receiving', [
     },
   },
   {
+    name: 'update_receipt',
+    description: 'Update carrier, tracking number, expected date, or notes on a receiving receipt.',
+    inputSchema: {
+      receiptId: z.string().min(1).describe('Receipt ID (UUID)'),
+      carrier: z.string().max(120).optional().describe('Carrier name'),
+      trackingNumber: z.string().max(200).optional().describe('Inbound tracking number'),
+      expectedDate: z.string().optional().describe('Expected arrival timestamp (RFC 3339)'),
+      notes: z.string().max(2000).optional().describe('Receiving notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update receipt', params);
+      }
+
+      const receipt = await commerce.receiving.updateReceipt(params.receiptId, {
+        carrier: params.carrier,
+        trackingNumber: params.trackingNumber,
+        expectedDate: params.expectedDate,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Receipt updated', receipt };
+    },
+  },
+  {
     name: 'count_receipts',
     description: 'Count receipts.',
     inputSchema: {},

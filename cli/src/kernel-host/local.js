@@ -72,6 +72,15 @@ const direct = new Set([
   'kernel_create_approval',
   'kernel_decide_approval',
   'outbox_redrive_dead_letter',
+  'add_order_item',
+  'remove_order_item',
+  'add_shipment_event',
+  'update_gl_account',
+  'update_receipt',
+  'mark_payment_processing',
+  'update_payment',
+  'update_return',
+  'set_return_item_disposition',
   'export_audit_trail',
   'generate_1099k',
   'export_gdpr_data',
@@ -232,6 +241,67 @@ export function localSummary(name, args, result) {
         return {
           event_id: result.eventId,
           redriven: result.redriven,
+        };
+      break;
+    case 'add_order_item':
+      if (result.item?.id && result.item?.sku)
+        return {
+          order_id: args.orderId,
+          item_id: result.item.id,
+          sku: result.item.sku,
+        };
+      break;
+    case 'remove_order_item':
+      if (result.orderId === args.orderId && result.itemId === args.itemId)
+        return {
+          order_id: args.orderId,
+          item_id: args.itemId,
+          removed: true,
+        };
+      break;
+    case 'add_shipment_event':
+      if (result.event?.id)
+        return {
+          shipment_id: args.shipmentId,
+          event_id: result.event.id,
+          event_type: args.eventType,
+        };
+      break;
+    case 'update_gl_account':
+      if (result.account?.id)
+        return {
+          account_id: result.account.id,
+          status: result.account.status,
+        };
+      break;
+    case 'update_receipt':
+      if (result.receipt?.id)
+        return {
+          receipt_id: result.receipt.id,
+          status: result.receipt.status,
+        };
+      break;
+    case 'mark_payment_processing':
+    case 'update_payment':
+      if (result.payment?.id)
+        return {
+          payment_id: result.payment.id,
+          status: result.payment.status,
+        };
+      break;
+    case 'update_return':
+      if (result.return?.id)
+        return {
+          return_id: result.return.id,
+          status: result.return.status,
+        };
+      break;
+    case 'set_return_item_disposition':
+      if (result.item?.id)
+        return {
+          return_id: args.returnId,
+          item_id: result.item.id,
+          disposition: result.item.disposition,
         };
       break;
     case 'audit_export':

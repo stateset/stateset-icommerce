@@ -120,6 +120,69 @@ export const paymentTools = [
   },
 
   {
+    name: 'mark_payment_processing',
+    description: 'Transition a pending payment to processing state.',
+    inputSchema: {
+      paymentId: z.string().min(1).describe('Payment ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Mark payment as processing', params);
+      }
+
+      const payment = await commerce.payments.markProcessing(params.paymentId);
+      return { success: true, message: 'Payment marked as processing', payment };
+    },
+  },
+
+  {
+    name: 'update_payment',
+    description:
+      'Update payment status, external processor reference, failure details, or metadata.',
+    inputSchema: {
+      paymentId: z.string().min(1).describe('Payment ID'),
+      status: z
+        .enum([
+          'pending',
+          'processing',
+          'requires_action',
+          'completed',
+          'failed',
+          'cancelled',
+          'refunded',
+          'partially_refunded',
+          'disputed',
+        ])
+        .optional()
+        .describe('Updated payment transaction status'),
+      externalId: z
+        .string()
+        .max(255)
+        .optional()
+        .describe('External gateway/processor reference ID'),
+      failureReason: z.string().max(500).optional().describe('Failure reason'),
+      failureCode: z.string().max(100).optional().describe('Processor failure code'),
+      metadata: z.string().max(4000).optional().describe('JSON metadata string'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update payment', params);
+      }
+
+      const payment = await commerce.payments.update(params.paymentId, {
+        status: params.status,
+        externalId: params.externalId,
+        failureReason: params.failureReason,
+        failureCode: params.failureCode,
+        metadata: params.metadata,
+      });
+      return { success: true, message: 'Payment updated', payment };
+    },
+  },
+
+  {
     name: 'mark_failed_payment',
     description: 'Mark a payment as failed with a required reason and optional failure code.',
     inputSchema: {

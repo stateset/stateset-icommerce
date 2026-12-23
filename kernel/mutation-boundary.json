@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:644694224bd87d52e1369e61346541ba126f61446506de4acc7429744ebac03b",
+  "digest": "sha256:a590f732ba56cdfa673f9071b5f05d18a83431be177e1fae3f84c2a44e6b164f",
   "counts": {
-    "total": 1088,
+    "total": 1097,
     "readOnly": 560,
-    "mutations": 528,
-    "governed": 526,
+    "mutations": 537,
+    "governed": 535,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -1143,6 +1143,15 @@
       "commandType": "customers.address.add"
     },
     {
+      "name": "add_order_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.add_order_item",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
+    },
+    {
       "name": "add_product_variant",
       "permission": "write",
       "mutation": true,
@@ -1169,6 +1178,15 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "returns.tracking.add"
+    },
+    {
+      "name": "add_shipment_event",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.add_shipment_event",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
     },
     {
       "name": "add_shipment_item",
@@ -6377,6 +6395,15 @@
       "commandType": "warehouse.inbound.in_transit"
     },
     {
+      "name": "mark_payment_processing",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.mark_payment_processing",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
+    },
+    {
       "name": "mark_return_received",
       "permission": "write",
       "mutation": true,
@@ -6788,6 +6815,15 @@
       "commandType": "wishlists.remove_item"
     },
     {
+      "name": "remove_order_item",
+      "permission": "delete",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.remove_order_item",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
+    },
+    {
       "name": "remove_production_batch_work_order",
       "permission": "write",
       "mutation": true,
@@ -7070,6 +7106,15 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "price_schedules.entry.set"
+    },
+    {
+      "name": "set_return_item_disposition",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.set_return_item_disposition",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
     },
     {
       "name": "set_tax_enabled",
@@ -7497,6 +7542,15 @@
       "commandType": "fraud.update_rule"
     },
     {
+      "name": "update_gl_account",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.update_gl_account",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
+    },
+    {
       "name": "update_integration_field_mapping",
       "permission": "write",
       "mutation": true,
@@ -7516,6 +7570,15 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "orders.transition"
+    },
+    {
+      "name": "update_payment",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.update_payment",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
     },
     {
       "name": "update_price_level",
@@ -7560,6 +7623,24 @@
       "disposition": "governed",
       "commandType": "promotions.update",
       "alternateCommandType": "promotions.update_status"
+    },
+    {
+      "name": "update_receipt",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.update_receipt",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "update_return",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.update_return",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
     },
     {
       "name": "update_search_config",

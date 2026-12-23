@@ -81,6 +81,8 @@ export const TOOL_PERMISSIONS = {
   update_order_status: 'write',
   ship_order: 'write',
   cancel_order: 'delete',
+  add_order_item: 'write',
+  remove_order_item: 'delete',
 
   // Product tools
   list_products: 'read',
@@ -290,6 +292,8 @@ export const TOOL_PERMISSIONS = {
   get_payment: 'read',
   create_payment: 'write',
   complete_payment: 'write',
+  mark_payment_processing: 'write',
+  update_payment: 'write',
   mark_failed_payment: 'write',
   cancel_payment: 'delete',
   create_refund: 'write',
@@ -315,6 +319,7 @@ export const TOOL_PERMISSIONS = {
   update_shipment: 'write',
   add_shipment_item: 'write',
   remove_shipment_item: 'write',
+  add_shipment_event: 'write',
   ship_shipment: 'write',
   deliver_shipment: 'write',
   cancel_shipment: 'delete',
@@ -418,6 +423,7 @@ export const TOOL_PERMISSIONS = {
   start_receiving: 'write',
   complete_receiving: 'write',
   cancel_receipt: 'write',
+  update_receipt: 'write',
   count_receipts: 'read',
 
   // Fulfillment
@@ -501,6 +507,7 @@ export const TOOL_PERMISSIONS = {
   list_gl_accounts: 'read',
   get_gl_account: 'read',
   create_gl_account: 'write',
+  update_gl_account: 'write',
   initialize_chart_of_accounts: 'admin',
   list_journal_entries: 'read',
   get_journal_entry: 'read',
@@ -1164,6 +1171,8 @@ export const TOOL_PERMISSIONS = {
   complete_return: 'write',
   cancel_return: 'write',
   add_return_tracking: 'write',
+  update_return: 'write',
+  set_return_item_disposition: 'write',
   // revenue-recognition.js
   list_revenue_contracts: 'read',
   get_revenue_contract: 'read',
