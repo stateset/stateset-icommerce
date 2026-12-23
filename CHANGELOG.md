@@ -6,6 +6,17 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Security
+
+- **Zero JS Vulnerabilities Across `cli/` and `admin/` Lockfiles**
+  (`cli/package.json`, `cli/package-lock.json`, `admin/package.json`,
+  `admin/package-lock.json`): patched `axios` (`1.20.0` → `1.23.0`,
+  `GHSA-6746-99mh-37fc`), `hono` (`4.13.23` → `4.13.28`, `GHSA-fchq-xxfc-3c5m`),
+  `parse5` (`8.0.1` → `8.1.1`, `GHSA-wp8c-jm64-5g84`), and
+  `postcss-selector-parser` (`7.1.6` → `7.2.1`, `GHSA-67xj-gfww-g738`),
+  bringing `npm audit --audit-level=low` to `0` vulnerabilities across root,
+  `cli/`, `admin/`, and `bindings/node/`.
+
 ### Added
 
 - **Full-Stack Kernel Approvals & Durable Outbox Control Plane (Node, Python, Go, MCP/CLI)**
