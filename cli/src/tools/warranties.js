@@ -214,6 +214,164 @@ export const warrantyTools = [
       return { success: true, warrantyId: params.warrantyId, count: claims.length, claims };
     },
   },
+  {
+    name: 'update_warranty',
+    description: 'Update warranty status, serial number, end date, coverage terms, or notes.',
+    inputSchema: {
+      warrantyId: z.string().min(1).describe('Warranty ID'),
+      status: z
+        .enum(['active', 'expired', 'voided', 'transferred'])
+        .optional()
+        .describe('Updated warranty status'),
+      serialNumber: z.string().min(1).max(255).optional().describe('Updated serial number'),
+      endDate: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Updated coverage end date (RFC 3339)'),
+      coverageDescription: z.string().max(2000).optional().describe('Updated coverage description'),
+      terms: z.string().max(4000).optional().describe('Updated terms and conditions'),
+      notes: z.string().max(2000).optional().describe('Updated notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update warranty', params);
+      }
+
+      const warranty = await commerce.warranties.update(params.warrantyId, {
+        status: params.status,
+        serialNumber: params.serialNumber,
+        endDate: params.endDate,
+        coverageDescription: params.coverageDescription,
+        terms: params.terms,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Warranty updated', warranty };
+    },
+  },
+  {
+    name: 'void_warranty',
+    description: 'Void an active or transferred warranty so no further claims can be filed.',
+    inputSchema: {
+      warrantyId: z.string().min(1).describe('Warranty ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Void warranty', params);
+      }
+
+      const warranty = await commerce.warranties.void(params.warrantyId);
+      return { success: true, message: 'Warranty voided', warranty };
+    },
+  },
+  {
+    name: 'expire_warranty',
+    description: 'Mark an active or transferred warranty as expired.',
+    inputSchema: {
+      warrantyId: z.string().min(1).describe('Warranty ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Expire warranty', params);
+      }
+
+      const warranty = await commerce.warranties.expire(params.warrantyId);
+      return { success: true, message: 'Warranty expired', warranty };
+    },
+  },
+  {
+    name: 'transfer_warranty',
+    description: 'Transfer an active warranty to a different customer.',
+    inputSchema: {
+      warrantyId: z.string().min(1).describe('Warranty ID'),
+      newCustomerId: z.string().min(1).describe('Target customer ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Transfer warranty', params);
+      }
+
+      const warranty = await commerce.warranties.transfer(params.warrantyId, params.newCustomerId);
+      return { success: true, message: 'Warranty transferred', warranty };
+    },
+  },
+  {
+    name: 'update_warranty_claim',
+    description:
+      'Update a warranty claim status, resolution, repair cost, refund amount, replacement product, or notes.',
+    inputSchema: {
+      claimId: z.string().min(1).describe('Warranty claim ID'),
+      status: z
+        .enum([
+          'submitted',
+          'under_review',
+          'info_requested',
+          'approved',
+          'denied',
+          'in_progress',
+          'completed',
+          'cancelled',
+        ])
+        .optional()
+        .describe('Updated claim status'),
+      resolution: z
+        .enum(['none', 'repair', 'replacement', 'refund', 'store_credit', 'denied'])
+        .optional()
+        .describe('Updated claim resolution'),
+      repairCost: z
+        .string()
+        .regex(/^(0|[1-9]\d{0,17})(\.\d{1,6})?$/)
+        .optional()
+        .describe('Exact decimal repair cost'),
+      replacementProductId: z.string().uuid().optional().describe('Replacement product ID'),
+      refundAmount: z
+        .string()
+        .regex(/^(0|[1-9]\d{0,17})(\.\d{1,6})?$/)
+        .optional()
+        .describe('Exact decimal refund amount'),
+      denialReason: z.string().max(1000).optional().describe('Denial reason'),
+      internalNotes: z.string().max(2000).optional().describe('Internal handling notes'),
+      customerNotes: z.string().max(2000).optional().describe('Customer-facing notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update warranty claim', params);
+      }
+
+      const claim = await commerce.warranties.updateClaim(params.claimId, {
+        status: params.status,
+        resolution: params.resolution,
+        repairCost: params.repairCost,
+        replacementProductId: params.replacementProductId,
+        refundAmount: params.refundAmount,
+        denialReason: params.denialReason,
+        internalNotes: params.internalNotes,
+        customerNotes: params.customerNotes,
+      });
+      return { success: true, message: 'Warranty claim updated', claim };
+    },
+  },
+  {
+    name: 'cancel_warranty_claim',
+    description: 'Cancel an open warranty claim.',
+    inputSchema: {
+      claimId: z.string().min(1).describe('Warranty claim ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Cancel warranty claim', params);
+      }
+
+      const claim = await commerce.warranties.cancelClaim(params.claimId);
+      return { success: true, message: 'Warranty claim cancelled', claim };
+    },
+  },
 ];
 
 export default warrantyTools;

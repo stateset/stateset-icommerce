@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1165,
+  "totalTools": 1179,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1147
+      "count": 1161
     },
     {
       "name": "stateset-scaffold",
@@ -331,7 +331,7 @@
     },
     {
       "name": "suppliers",
-      "count": 12
+      "count": 20
     },
     {
       "name": "sync",
@@ -375,7 +375,7 @@
     },
     {
       "name": "warranties",
-      "count": 10
+      "count": 16
     },
     {
       "name": "wishlists",
@@ -401,14 +401,14 @@
     },
     {
       "name": "write",
-      "count": 444
+      "count": 458
     }
   ],
   "permissionCounts": {
     "admin": 128,
     "delete": 24,
     "read": 569,
-    "write": 444
+    "write": 458
   },
   "tools": [
     {
@@ -1663,6 +1663,15 @@
       "permission": "write"
     },
     {
+      "name": "acknowledge_purchase_order",
+      "description": "Record supplier acknowledgement of a sent purchase order with an optional supplier reference.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__acknowledge_purchase_order",
+      "policyDomain": "suppliers",
+      "permission": "write"
+    },
+    {
       "name": "activate_bom",
       "description": "Activate a BOM to make it available for work orders.",
       "serverName": "stateset-commerce",
@@ -1777,6 +1786,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__add_promotion_condition",
       "policyDomain": "promotions",
+      "permission": "write"
+    },
+    {
+      "name": "add_purchase_order_item",
+      "description": "Add a line item to an editable draft or pending-approval purchase order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__add_purchase_order_item",
+      "policyDomain": "suppliers",
       "permission": "write"
     },
     {
@@ -3067,6 +3085,15 @@
       "permission": "write"
     },
     {
+      "name": "cancel_warranty_claim",
+      "description": "Cancel an open warranty claim.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__cancel_warranty_claim",
+      "policyDomain": "warranties",
+      "permission": "write"
+    },
+    {
       "name": "cancel_work_order",
       "description": "Cancel a work order.",
       "serverName": "stateset-commerce",
@@ -3451,6 +3478,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__complete_print_job",
       "policyDomain": "print-stations",
+      "permission": "write"
+    },
+    {
+      "name": "complete_purchase_order",
+      "description": "Mark a received purchase order as completed.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__complete_purchase_order",
+      "policyDomain": "suppliers",
       "permission": "write"
     },
     {
@@ -4954,6 +4990,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__expire_cart",
       "policyDomain": "carts",
+      "permission": "write"
+    },
+    {
+      "name": "expire_warranty",
+      "description": "Mark an active or transferred warranty as expired.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__expire_warranty",
+      "policyDomain": "warranties",
       "permission": "write"
     },
     {
@@ -6835,6 +6880,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__handle_fulfillment_exception",
       "policyDomain": "shipments",
+      "permission": "write"
+    },
+    {
+      "name": "hold_purchase_order",
+      "description": "Place an open purchase order on hold.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__hold_purchase_order",
+      "policyDomain": "suppliers",
       "permission": "write"
     },
     {
@@ -9106,6 +9160,15 @@
       "permission": "write"
     },
     {
+      "name": "remove_purchase_order_item",
+      "description": "Remove a line item from an editable draft or pending-approval purchase order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__remove_purchase_order_item",
+      "policyDomain": "suppliers",
+      "permission": "write"
+    },
+    {
       "name": "remove_shipment_item",
       "description": "Remove an item from a shipment, releasing its order-line allocation. Rejects a stale expectedVersion.",
       "serverName": "stateset-commerce",
@@ -9862,6 +9925,15 @@
       "permission": "read"
     },
     {
+      "name": "transfer_warranty",
+      "description": "Transfer an active warranty to a different customer.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__transfer_warranty",
+      "policyDomain": "warranties",
+      "permission": "write"
+    },
+    {
       "name": "treasury_balance",
       "description": "Get treasury balances for an agent.",
       "serverName": "stateset-commerce",
@@ -10213,6 +10285,24 @@
       "permission": "write"
     },
     {
+      "name": "update_purchase_order",
+      "description": "Update purchase order shipping address, expected delivery date, charges, payment terms, or notes.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_purchase_order",
+      "policyDomain": "suppliers",
+      "permission": "write"
+    },
+    {
+      "name": "update_purchase_order_item",
+      "description": "Update an existing line item on an editable purchase order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_purchase_order_item",
+      "policyDomain": "suppliers",
+      "permission": "write"
+    },
+    {
       "name": "update_receipt",
       "description": "Update carrier, tracking number, expected date, or notes on a receiving receipt.",
       "serverName": "stateset-commerce",
@@ -10285,6 +10375,15 @@
       "permission": "write"
     },
     {
+      "name": "update_supplier",
+      "description": "Update supplier contact details, payment terms, currency, lead time, or status.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_supplier",
+      "policyDomain": "suppliers",
+      "permission": "write"
+    },
+    {
       "name": "update_supplier_sku",
       "description": "Update a supplier SKU.",
       "serverName": "stateset-commerce",
@@ -10300,6 +10399,24 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__update_tax_settings",
       "policyDomain": "tax",
+      "permission": "write"
+    },
+    {
+      "name": "update_warranty",
+      "description": "Update warranty status, serial number, end date, coverage terms, or notes.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_warranty",
+      "policyDomain": "warranties",
+      "permission": "write"
+    },
+    {
+      "name": "update_warranty_claim",
+      "description": "Update a warranty claim status, resolution, repair cost, refund amount, replacement product, or notes.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_warranty_claim",
+      "policyDomain": "warranties",
       "permission": "write"
     },
     {
@@ -10571,6 +10688,15 @@
       "qualifiedName": "mcp__stateset-commerce__void_tax_transaction",
       "policyDomain": "tax",
       "permission": "delete"
+    },
+    {
+      "name": "void_warranty",
+      "description": "Void an active or transferred warranty so no further claims can be filed.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__void_warranty",
+      "policyDomain": "warranties",
+      "permission": "write"
     },
     {
       "name": "withdraw_credit_application",

@@ -490,6 +490,385 @@ impl PgWarrantyRepository {
         Ok(claim)
     }
 
+    pub(super) async fn update_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: WarrantyId,
+        input: UpdateWarranty,
+    ) -> Result<Warranty> {
+        let warranty = Self::lock_warranty(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let now = Utc::now();
+        let new_status = input.status.unwrap_or(warranty.status);
+
+        sqlx::query(
+            "UPDATE warranties SET status = $1, serial_number = $2, end_date = $3,
+             coverage_description = $4, terms = $5, notes = $6, updated_at = $7 WHERE id = $8",
+        )
+        .bind(new_status.to_string())
+        .bind(input.serial_number.or(warranty.serial_number))
+        .bind(input.end_date.or(warranty.end_date))
+        .bind(input.coverage_description.or(warranty.coverage_description))
+        .bind(input.terms.or(warranty.terms))
+        .bind(input.notes.or(warranty.notes))
+        .bind(now)
+        .bind(id.into_uuid())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "warranty.updated",
+                aggregate_type: "warranty",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "warranty_id": id_str,
+                    "warranty_number": warranty.warranty_number,
+                    "customer_id": warranty.customer_id.to_string(),
+                    "previous_status": warranty.status.to_string(),
+                    "status": new_status.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::lock_warranty(tx, id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn void_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: WarrantyId,
+    ) -> Result<Warranty> {
+        let now = Utc::now();
+        let existing_row: WarrantyRow =
+            sqlx::query_as("SELECT * FROM warranties WHERE id = $1 FOR UPDATE")
+                .bind(id.into_uuid())
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_warranty(existing_row)?;
+        Self::ensure_can_void(&existing)?;
+
+        let updated_row: WarrantyRow = sqlx::query_as(
+            "UPDATE warranties SET status = $1, updated_at = $2
+             WHERE id = $3 AND status IN ($4, $5)
+             RETURNING *",
+        )
+        .bind(WarrantyStatus::Voided.to_string())
+        .bind(now)
+        .bind(id.into_uuid())
+        .bind(WarrantyStatus::Active.to_string())
+        .bind(WarrantyStatus::Transferred.to_string())
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or_else(|| CommerceError::Conflict(format!("Warranty {id} changed concurrently")))?;
+
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "warranty.voided",
+                aggregate_type: "warranty",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "warranty_id": id_str,
+                    "customer_id": existing.customer_id.to_string(),
+                    "previous_status": existing.status.to_string(),
+                    "status": WarrantyStatus::Voided.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::row_to_warranty(updated_row)
+    }
+
+    pub(super) async fn expire_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: WarrantyId,
+    ) -> Result<Warranty> {
+        let now = Utc::now();
+        let existing_row: WarrantyRow =
+            sqlx::query_as("SELECT * FROM warranties WHERE id = $1 FOR UPDATE")
+                .bind(id.into_uuid())
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_warranty(existing_row)?;
+        Self::ensure_can_expire(&existing)?;
+
+        let updated_row: WarrantyRow = sqlx::query_as(
+            "UPDATE warranties SET status = $1, updated_at = $2
+             WHERE id = $3 AND status IN ($4, $5)
+             RETURNING *",
+        )
+        .bind(WarrantyStatus::Expired.to_string())
+        .bind(now)
+        .bind(id.into_uuid())
+        .bind(WarrantyStatus::Active.to_string())
+        .bind(WarrantyStatus::Transferred.to_string())
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or_else(|| CommerceError::Conflict(format!("Warranty {id} changed concurrently")))?;
+
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "warranty.expired",
+                aggregate_type: "warranty",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "warranty_id": id_str,
+                    "customer_id": existing.customer_id.to_string(),
+                    "previous_status": existing.status.to_string(),
+                    "status": WarrantyStatus::Expired.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::row_to_warranty(updated_row)
+    }
+
+    pub(super) async fn transfer_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: WarrantyId,
+        new_customer_id: CustomerId,
+    ) -> Result<Warranty> {
+        let now = Utc::now();
+        let existing = Self::lock_warranty(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        Self::ensure_can_transfer(&existing, new_customer_id)?;
+
+        let updated = sqlx::query(
+            "UPDATE warranties SET customer_id = $1, status = $2, updated_at = $3
+             WHERE id = $4 AND customer_id <> $1 AND status IN ($5, $6)",
+        )
+        .bind(new_customer_id.into_uuid())
+        .bind(WarrantyStatus::Transferred.to_string())
+        .bind(now)
+        .bind(id.into_uuid())
+        .bind(WarrantyStatus::Active.to_string())
+        .bind(WarrantyStatus::Transferred.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        if updated.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(format!("Warranty {id} changed concurrently")));
+        }
+
+        let id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "warranty.transferred",
+                aggregate_type: "warranty",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "warranty_id": id_str,
+                    "previous_customer_id": existing.customer_id.to_string(),
+                    "customer_id": new_customer_id.to_string(),
+                    "previous_status": existing.status.to_string(),
+                    "status": WarrantyStatus::Transferred.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::lock_warranty(tx, id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn update_claim_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateWarrantyClaim,
+    ) -> Result<WarrantyClaim> {
+        let now = Utc::now();
+        let claim = Self::lock_claim(tx, id).await?.ok_or(CommerceError::NotFound)?;
+
+        if input.refund_amount.is_some() || input.repair_cost.is_some() {
+            let new_refund = input.refund_amount.or(claim.refund_amount);
+            let new_repair = input.repair_cost.or(claim.repair_cost);
+            if new_refund.is_some_and(|a| a < Decimal::ZERO)
+                || new_repair.is_some_and(|a| a < Decimal::ZERO)
+            {
+                return Err(CommerceError::ValidationError(
+                    "Claim payout amounts must be non-negative".to_string(),
+                ));
+            }
+            let warranty =
+                Self::lock_warranty(tx, claim.warranty_id).await?.ok_or(CommerceError::NotFound)?;
+            if let Some(max) = warranty.max_coverage_amount {
+                let total = new_refund.unwrap_or_default() + new_repair.unwrap_or_default();
+                if total > max {
+                    return Err(CommerceError::ValidationError(format!(
+                        "Claim payout {total} exceeds warranty coverage limit {max}"
+                    )));
+                }
+            }
+        }
+
+        let status = input.status.unwrap_or(claim.status);
+        if status != claim.status {
+            Self::ensure_claim_transition(claim.status, status)?;
+        }
+
+        let mut resolution = input.resolution.unwrap_or(claim.resolution);
+        let denial_reason = input.denial_reason.or(claim.denial_reason);
+        let mut approved_at = claim.approved_at;
+        let mut resolved_at = claim.resolved_at;
+
+        match status {
+            ClaimStatus::Approved => {
+                if claim.status != ClaimStatus::Approved {
+                    approved_at = Some(now);
+                }
+            }
+            ClaimStatus::Denied => {
+                if let Some(res) = input.resolution
+                    && res != ClaimResolution::Denied
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Denied claims must use denied resolution".to_string(),
+                    ));
+                }
+                resolution = ClaimResolution::Denied;
+                if denial_reason.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                    return Err(CommerceError::ValidationError(
+                        "Denial reason is required".to_string(),
+                    ));
+                }
+                if claim.status != ClaimStatus::Denied {
+                    resolved_at = Some(now);
+                }
+            }
+            ClaimStatus::Completed => {
+                if matches!(resolution, ClaimResolution::None | ClaimResolution::Denied) {
+                    return Err(CommerceError::ValidationError(
+                        "Completed claims require a non-denied resolution".to_string(),
+                    ));
+                }
+                if claim.status != ClaimStatus::Completed {
+                    resolved_at = Some(now);
+                }
+            }
+            ClaimStatus::Cancelled => {
+                if claim.status != ClaimStatus::Cancelled {
+                    resolved_at = Some(now);
+                }
+            }
+            _ => {}
+        }
+
+        if status != ClaimStatus::Denied && resolution == ClaimResolution::Denied {
+            return Err(CommerceError::ValidationError(
+                "Denied resolution is only valid for denied claims".to_string(),
+            ));
+        }
+
+        let new_repair_cost = input.repair_cost.or(claim.repair_cost);
+        let new_replacement_product_id =
+            input.replacement_product_id.or(claim.replacement_product_id);
+        let new_refund_amount = input.refund_amount.or(claim.refund_amount);
+        sqlx::query(
+            "UPDATE warranty_claims SET status = $1, resolution = $2, repair_cost = $3,
+             replacement_product_id = $4, refund_amount = $5, denial_reason = $6,
+             internal_notes = $7, customer_notes = $8, approved_at = $9, resolved_at = $10, updated_at = $11 WHERE id = $12"
+        )
+        .bind(status.to_string())
+        .bind(resolution.to_string())
+        .bind(new_repair_cost)
+        .bind(new_replacement_product_id.map(|pid| pid.into_uuid()))
+        .bind(new_refund_amount)
+        .bind(denial_reason)
+        .bind(input.internal_notes.or(claim.internal_notes))
+        .bind(input.customer_notes.or(claim.customer_notes))
+        .bind(approved_at)
+        .bind(resolved_at)
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let claim_id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "warranty_claim.updated",
+                aggregate_type: "warranty_claim",
+                aggregate_id: &claim_id_str,
+                payload: serde_json::json!({
+                    "claim_id": claim_id_str,
+                    "claim_number": claim.claim_number,
+                    "warranty_id": claim.warranty_id.to_string(),
+                    "customer_id": claim.customer_id.to_string(),
+                    "previous_status": claim.status.to_string(),
+                    "status": status.to_string(),
+                    "resolution": resolution.to_string(),
+                    "repair_cost": new_repair_cost.map(|d| d.to_string()),
+                    "refund_amount": new_refund_amount.map(|d| d.to_string()),
+                    "replacement_product_id": new_replacement_product_id.map(|pid| pid.to_string()),
+                }),
+            },
+        )
+        .await?;
+        Self::lock_claim(tx, id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn cancel_claim_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<WarrantyClaim> {
+        let now = Utc::now();
+        let existing = Self::lock_claim(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        Self::ensure_claim_can_cancel(&existing)?;
+
+        let updated = sqlx::query(
+            "UPDATE warranty_claims SET status = $1, resolved_at = $2, updated_at = $2
+             WHERE id = $3 AND status IN ($4, $5, $6, $7, $8)",
+        )
+        .bind(ClaimStatus::Cancelled.to_string())
+        .bind(now)
+        .bind(id)
+        .bind(ClaimStatus::Submitted.to_string())
+        .bind(ClaimStatus::UnderReview.to_string())
+        .bind(ClaimStatus::InfoRequested.to_string())
+        .bind(ClaimStatus::Approved.to_string())
+        .bind(ClaimStatus::InProgress.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        if updated.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(format!(
+                "Warranty claim {id} changed concurrently"
+            )));
+        }
+
+        let claim_id_str = id.to_string();
+        record_outbox_fact(
+            tx.as_mut(),
+            RecordedFact {
+                event_type: "warranty_claim.cancelled",
+                aggregate_type: "warranty_claim",
+                aggregate_id: &claim_id_str,
+                payload: serde_json::json!({
+                    "claim_id": claim_id_str,
+                    "claim_number": existing.claim_number,
+                    "warranty_id": existing.warranty_id.to_string(),
+                    "customer_id": existing.customer_id.to_string(),
+                    "previous_status": existing.status.to_string(),
+                    "status": ClaimStatus::Cancelled.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::lock_claim(tx, id).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -945,44 +1324,7 @@ impl PgWarrantyRepository {
     /// Update warranty (async)
     pub async fn update_async(&self, id: WarrantyId, input: UpdateWarranty) -> Result<Warranty> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let warranty = Self::lock_warranty(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-        let now = Utc::now();
-        let new_status = input.status.unwrap_or(warranty.status);
-
-        sqlx::query(
-            "UPDATE warranties SET status = $1, serial_number = $2, end_date = $3,
-             coverage_description = $4, terms = $5, notes = $6, updated_at = $7 WHERE id = $8",
-        )
-        .bind(new_status.to_string())
-        .bind(input.serial_number.or(warranty.serial_number))
-        .bind(input.end_date.or(warranty.end_date))
-        .bind(input.coverage_description.or(warranty.coverage_description))
-        .bind(input.terms.or(warranty.terms))
-        .bind(input.notes.or(warranty.notes))
-        .bind(now)
-        .bind(id.into_uuid())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "warranty.updated",
-                aggregate_type: "warranty",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "warranty_id": id_str,
-                    "warranty_number": warranty.warranty_number,
-                    "customer_id": warranty.customer_id.to_string(),
-                    "previous_status": warranty.status.to_string(),
-                    "status": new_status.to_string(),
-                }),
-            },
-        )
-        .await?;
-        let updated = Self::lock_warranty(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let updated = Self::update_in_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1030,102 +1372,20 @@ impl PgWarrantyRepository {
     /// so concurrent `void` / `expire` / `transfer` calls serialize on the row
     /// rather than letting a stale snapshot overwrite a terminal status.
     pub async fn void_async(&self, id: WarrantyId) -> Result<Warranty> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let existing_row: WarrantyRow =
-            sqlx::query_as("SELECT * FROM warranties WHERE id = $1 FOR UPDATE")
-                .bind(id.into_uuid())
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
-        let existing = Self::row_to_warranty(existing_row)?;
-        Self::ensure_can_void(&existing)?;
-
-        let updated_row: WarrantyRow = sqlx::query_as(
-            "UPDATE warranties SET status = $1, updated_at = $2
-             WHERE id = $3 AND status IN ($4, $5)
-             RETURNING *",
-        )
-        .bind(WarrantyStatus::Voided.to_string())
-        .bind(now)
-        .bind(id.into_uuid())
-        .bind(WarrantyStatus::Active.to_string())
-        .bind(WarrantyStatus::Transferred.to_string())
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or_else(|| CommerceError::Conflict(format!("Warranty {id} changed concurrently")))?;
-
-        let id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "warranty.voided",
-                aggregate_type: "warranty",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "warranty_id": id_str,
-                    "customer_id": existing.customer_id.to_string(),
-                    "previous_status": existing.status.to_string(),
-                    "status": WarrantyStatus::Voided.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let updated = Self::void_in_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Self::row_to_warranty(updated_row)
+        Ok(updated)
     }
 
     /// Expire warranty (async).
     ///
     /// Locks the warranty row and records `warranty.expired` in the same transaction.
     pub async fn expire_async(&self, id: WarrantyId) -> Result<Warranty> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let existing_row: WarrantyRow =
-            sqlx::query_as("SELECT * FROM warranties WHERE id = $1 FOR UPDATE")
-                .bind(id.into_uuid())
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
-        let existing = Self::row_to_warranty(existing_row)?;
-        Self::ensure_can_expire(&existing)?;
-
-        let updated_row: WarrantyRow = sqlx::query_as(
-            "UPDATE warranties SET status = $1, updated_at = $2
-             WHERE id = $3 AND status IN ($4, $5)
-             RETURNING *",
-        )
-        .bind(WarrantyStatus::Expired.to_string())
-        .bind(now)
-        .bind(id.into_uuid())
-        .bind(WarrantyStatus::Active.to_string())
-        .bind(WarrantyStatus::Transferred.to_string())
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or_else(|| CommerceError::Conflict(format!("Warranty {id} changed concurrently")))?;
-
-        let id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "warranty.expired",
-                aggregate_type: "warranty",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "warranty_id": id_str,
-                    "customer_id": existing.customer_id.to_string(),
-                    "previous_status": existing.status.to_string(),
-                    "status": WarrantyStatus::Expired.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let updated = Self::expire_in_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Self::row_to_warranty(updated_row)
+        Ok(updated)
     }
 
     /// Transfer warranty to new customer (async).
@@ -1140,47 +1400,8 @@ impl PgWarrantyRepository {
         id: WarrantyId,
         new_customer_id: CustomerId,
     ) -> Result<Warranty> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let existing = Self::lock_warranty(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-        Self::ensure_can_transfer(&existing, new_customer_id)?;
-
-        let updated = sqlx::query(
-            "UPDATE warranties SET customer_id = $1, status = $2, updated_at = $3
-             WHERE id = $4 AND customer_id <> $1 AND status IN ($5, $6)",
-        )
-        .bind(new_customer_id.into_uuid())
-        .bind(WarrantyStatus::Transferred.to_string())
-        .bind(now)
-        .bind(id.into_uuid())
-        .bind(WarrantyStatus::Active.to_string())
-        .bind(WarrantyStatus::Transferred.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        if updated.rows_affected() == 0 {
-            return Err(CommerceError::Conflict(format!("Warranty {id} changed concurrently")));
-        }
-
-        let id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "warranty.transferred",
-                aggregate_type: "warranty",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "warranty_id": id_str,
-                    "previous_customer_id": existing.customer_id.to_string(),
-                    "customer_id": new_customer_id.to_string(),
-                    "previous_status": existing.status.to_string(),
-                    "status": WarrantyStatus::Transferred.to_string(),
-                }),
-            },
-        )
-        .await?;
-        let transferred = Self::lock_warranty(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let transferred = Self::transfer_in_tx(&mut tx, id, new_customer_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(transferred)
     }
@@ -1248,141 +1469,8 @@ impl PgWarrantyRepository {
         id: Uuid,
         input: UpdateWarrantyClaim,
     ) -> Result<WarrantyClaim> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let claim = Self::lock_claim(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-
-        // Payout guards: amounts must be non-negative, and the combined
-        // refund + repair payout must fit the warranty's coverage limit.
-        if input.refund_amount.is_some() || input.repair_cost.is_some() {
-            let new_refund = input.refund_amount.or(claim.refund_amount);
-            let new_repair = input.repair_cost.or(claim.repair_cost);
-            if new_refund.is_some_and(|a| a < Decimal::ZERO)
-                || new_repair.is_some_and(|a| a < Decimal::ZERO)
-            {
-                return Err(CommerceError::ValidationError(
-                    "Claim payout amounts must be non-negative".to_string(),
-                ));
-            }
-            let warranty = Self::lock_warranty(&mut tx, claim.warranty_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            if let Some(max) = warranty.max_coverage_amount {
-                let total = new_refund.unwrap_or_default() + new_repair.unwrap_or_default();
-                if total > max {
-                    return Err(CommerceError::ValidationError(format!(
-                        "Claim payout {total} exceeds warranty coverage limit {max}"
-                    )));
-                }
-            }
-        }
-
-        let status = input.status.unwrap_or(claim.status);
-        if status != claim.status {
-            Self::ensure_claim_transition(claim.status, status)?;
-        }
-
-        let mut resolution = input.resolution.unwrap_or(claim.resolution);
-        let denial_reason = input.denial_reason.or(claim.denial_reason);
-        let mut approved_at = claim.approved_at;
-        let mut resolved_at = claim.resolved_at;
-
-        match status {
-            ClaimStatus::Approved => {
-                if claim.status != ClaimStatus::Approved {
-                    approved_at = Some(now);
-                }
-            }
-            ClaimStatus::Denied => {
-                if let Some(res) = input.resolution
-                    && res != ClaimResolution::Denied
-                {
-                    return Err(CommerceError::ValidationError(
-                        "Denied claims must use denied resolution".to_string(),
-                    ));
-                }
-                resolution = ClaimResolution::Denied;
-                if denial_reason.as_deref().is_none_or(|value| value.trim().is_empty()) {
-                    return Err(CommerceError::ValidationError(
-                        "Denial reason is required".to_string(),
-                    ));
-                }
-                if claim.status != ClaimStatus::Denied {
-                    resolved_at = Some(now);
-                }
-            }
-            ClaimStatus::Completed => {
-                if matches!(resolution, ClaimResolution::None | ClaimResolution::Denied) {
-                    return Err(CommerceError::ValidationError(
-                        "Completed claims require a non-denied resolution".to_string(),
-                    ));
-                }
-                if claim.status != ClaimStatus::Completed {
-                    resolved_at = Some(now);
-                }
-            }
-            ClaimStatus::Cancelled => {
-                if claim.status != ClaimStatus::Cancelled {
-                    resolved_at = Some(now);
-                }
-            }
-            _ => {}
-        }
-
-        if status != ClaimStatus::Denied && resolution == ClaimResolution::Denied {
-            return Err(CommerceError::ValidationError(
-                "Denied resolution is only valid for denied claims".to_string(),
-            ));
-        }
-
-        let new_repair_cost = input.repair_cost.or(claim.repair_cost);
-        let new_replacement_product_id =
-            input.replacement_product_id.or(claim.replacement_product_id);
-        let new_refund_amount = input.refund_amount.or(claim.refund_amount);
-        sqlx::query(
-            "UPDATE warranty_claims SET status = $1, resolution = $2, repair_cost = $3,
-             replacement_product_id = $4, refund_amount = $5, denial_reason = $6,
-             internal_notes = $7, customer_notes = $8, approved_at = $9, resolved_at = $10, updated_at = $11 WHERE id = $12"
-        )
-        .bind(status.to_string())
-        .bind(resolution.to_string())
-        .bind(new_repair_cost)
-        .bind(new_replacement_product_id.map(|pid| pid.into_uuid()))
-        .bind(new_refund_amount)
-        .bind(denial_reason)
-        .bind(input.internal_notes.or(claim.internal_notes))
-        .bind(input.customer_notes.or(claim.customer_notes))
-        .bind(approved_at)
-        .bind(resolved_at)
-        .bind(now)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let claim_id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "warranty_claim.updated",
-                aggregate_type: "warranty_claim",
-                aggregate_id: &claim_id_str,
-                payload: serde_json::json!({
-                    "claim_id": claim_id_str,
-                    "claim_number": claim.claim_number,
-                    "warranty_id": claim.warranty_id.to_string(),
-                    "customer_id": claim.customer_id.to_string(),
-                    "previous_status": claim.status.to_string(),
-                    "status": status.to_string(),
-                    "resolution": resolution.to_string(),
-                    "repair_cost": new_repair_cost.map(|d| d.to_string()),
-                    "refund_amount": new_refund_amount.map(|d| d.to_string()),
-                    "replacement_product_id": new_replacement_product_id.map(|pid| pid.to_string()),
-                }),
-            },
-        )
-        .await?;
-        let updated = Self::lock_claim(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let updated = Self::update_claim_in_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1463,52 +1551,8 @@ impl PgWarrantyRepository {
     /// Cancel claim (async). Cancelling is legal from every live status, so the
     /// guard is the set of statuses that are not already terminal.
     pub async fn cancel_claim_async(&self, id: Uuid) -> Result<WarrantyClaim> {
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let existing = Self::lock_claim(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
-        Self::ensure_claim_can_cancel(&existing)?;
-
-        let updated = sqlx::query(
-            "UPDATE warranty_claims SET status = $1, resolved_at = $2, updated_at = $2
-             WHERE id = $3 AND status IN ($4, $5, $6, $7, $8)",
-        )
-        .bind(ClaimStatus::Cancelled.to_string())
-        .bind(now)
-        .bind(id)
-        .bind(ClaimStatus::Submitted.to_string())
-        .bind(ClaimStatus::UnderReview.to_string())
-        .bind(ClaimStatus::InfoRequested.to_string())
-        .bind(ClaimStatus::Approved.to_string())
-        .bind(ClaimStatus::InProgress.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        if updated.rows_affected() == 0 {
-            return Err(CommerceError::Conflict(format!(
-                "Warranty claim {id} changed concurrently"
-            )));
-        }
-
-        let claim_id_str = id.to_string();
-        record_outbox_fact(
-            tx.as_mut(),
-            RecordedFact {
-                event_type: "warranty_claim.cancelled",
-                aggregate_type: "warranty_claim",
-                aggregate_id: &claim_id_str,
-                payload: serde_json::json!({
-                    "claim_id": claim_id_str,
-                    "claim_number": existing.claim_number,
-                    "warranty_id": existing.warranty_id.to_string(),
-                    "customer_id": existing.customer_id.to_string(),
-                    "previous_status": existing.status.to_string(),
-                    "status": ClaimStatus::Cancelled.to_string(),
-                }),
-            },
-        )
-        .await?;
-        let claim = Self::lock_claim(&mut tx, id).await?.ok_or(CommerceError::NotFound)?;
+        let claim = Self::cancel_claim_in_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(claim)
     }

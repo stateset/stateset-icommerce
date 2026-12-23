@@ -615,6 +615,47 @@ pub struct ReceiveProcurementOrder {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ChangeSupplier {
+    pub supplier_id: Uuid,
+    pub changes: super::UpdateSupplier,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePurchaseOrder {
+    pub purchase_order_id: crate::PurchaseOrderId,
+    pub changes: super::UpdatePurchaseOrder,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcknowledgePurchaseOrder {
+    pub purchase_order_id: crate::PurchaseOrderId,
+    pub supplier_reference: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddPurchaseOrderItemCommand {
+    pub purchase_order_id: crate::PurchaseOrderId,
+    pub item: super::CreatePurchaseOrderItem,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePurchaseOrderItemCommand {
+    pub item_id: Uuid,
+    pub item: super::CreatePurchaseOrderItem,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PurchaseOrderItemTarget {
+    pub item_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChangeChannel {
     pub id: crate::ChannelId,
     pub changes: super::UpdateChannel,

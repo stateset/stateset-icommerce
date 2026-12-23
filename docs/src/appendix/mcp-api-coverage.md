@@ -15,12 +15,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1132 |
+| Domain tools | 1146 |
 | Commerce getters | 70 |
 | Mapped getters | 70 |
 | Audited classes | 32 |
 | Audited methods | 809 |
-| Mapped audited methods | 729 |
+| Mapped audited methods | 743 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
@@ -70,7 +70,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `productionBatches` | `production-batches` | 8 |
 | `products` | `products` | 14 |
 | `promotions` | `promotions` | 17 |
-| `purchaseOrders` | `suppliers` | 12 |
+| `purchaseOrders` | `suppliers` | 20 |
 | `purgatory` | `purgatory` | 6 |
 | `quality` | `quality` | 22 |
 | `receiving` | `receiving` | 17 |
@@ -93,7 +93,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `vendorCredits` | `vendor-credits` | 8 |
 | `vendorReturns` | `vendor-returns` | 6 |
 | `warehouse` | `warehouse` | 20 |
-| `warranties` | `warranties` | 10 |
+| `warranties` | `warranties` | 16 |
 | `wishlists` | `wishlists` | 6 |
 | `workOrders` | `manufacturing` | 26 |
 | `x402` | `x402` | 14 |
@@ -122,7 +122,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Payments` | 24 | 24 | 0 | 0 | 0 |
 | `Products` | 17 | 17 | 0 | 0 | 0 |
 | `Promotions` | 20 | 20 | 0 | 0 | 0 |
-| `PurchaseOrders` | 25 | 17 | 8 | 0 | 0 |
+| `PurchaseOrders` | 25 | 25 | 0 | 0 | 0 |
 | `Quality` | 32 | 32 | 0 | 0 | 0 |
 | `Receiving` | 21 | 21 | 0 | 0 | 0 |
 | `Returns` | 15 | 15 | 0 | 0 | 0 |
@@ -131,7 +131,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Subscriptions` | 30 | 30 | 0 | 0 | 0 |
 | `Tax` | 22 | 22 | 0 | 0 | 0 |
 | `Warehouse` | 39 | 28 | 11 | 0 | 0 |
-| `Warranties` | 24 | 18 | 6 | 0 | 0 |
+| `Warranties` | 24 | 24 | 0 | 0 | 0 |
 | `WorkOrders` | 23 | 23 | 0 | 0 | 0 |
 | `X402` | 60 | 47 | 13 | 0 | 0 |
 
@@ -172,14 +172,6 @@ None.
 - `Lots.split`
 - `Lots.transfer`
 - `Lots.update`
-- `PurchaseOrders.acknowledge`
-- `PurchaseOrders.addItem`
-- `PurchaseOrders.complete`
-- `PurchaseOrders.hold`
-- `PurchaseOrders.removeItem`
-- `PurchaseOrders.update`
-- `PurchaseOrders.updateItem`
-- `PurchaseOrders.updateSupplier`
 - `Serials.activate`
 - `Serials.changeStatus`
 - `Serials.confirmReservation`
@@ -206,12 +198,6 @@ None.
 - `Warehouse.updateLocation`
 - `Warehouse.updateWarehouse`
 - `Warehouse.updateZone`
-- `Warranties.cancelClaim`
-- `Warranties.expire`
-- `Warranties.transfer`
-- `Warranties.update`
-- `Warranties.updateClaim`
-- `Warranties.void`
 - `X402.cancelIntent`
 - `X402.chargeCreditTerms`
 - `X402.confirmDelivery`

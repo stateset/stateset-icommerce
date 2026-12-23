@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1132,
+  "totalDomainTools": 1146,
   "totalCommerceGetters": 70,
   "mappedCommerceGetters": 70,
   "uncoveredCommerceGetters": [],
@@ -228,7 +228,7 @@
     {
       "getter": "purchaseOrders",
       "module": "suppliers",
-      "toolCount": 12
+      "toolCount": 20
     },
     {
       "getter": "purgatory",
@@ -343,7 +343,7 @@
     {
       "getter": "warranties",
       "module": "warranties",
-      "toolCount": 10
+      "toolCount": 16
     },
     {
       "getter": "wishlists",
@@ -363,7 +363,7 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 809,
-  "mappedAuditedMethods": 729,
+  "mappedAuditedMethods": 743,
   "uncoveredAuditedMethods": [
     "Fulfillment.addCarton",
     "Fulfillment.addCartonItem",
@@ -392,14 +392,6 @@
     "Lots.split",
     "Lots.transfer",
     "Lots.update",
-    "PurchaseOrders.acknowledge",
-    "PurchaseOrders.addItem",
-    "PurchaseOrders.complete",
-    "PurchaseOrders.hold",
-    "PurchaseOrders.removeItem",
-    "PurchaseOrders.update",
-    "PurchaseOrders.updateItem",
-    "PurchaseOrders.updateSupplier",
     "Serials.activate",
     "Serials.changeStatus",
     "Serials.confirmReservation",
@@ -426,12 +418,6 @@
     "Warehouse.updateLocation",
     "Warehouse.updateWarehouse",
     "Warehouse.updateZone",
-    "Warranties.cancelClaim",
-    "Warranties.expire",
-    "Warranties.transfer",
-    "Warranties.update",
-    "Warranties.updateClaim",
-    "Warranties.void",
     "X402.cancelIntent",
     "X402.chargeCreditTerms",
     "X402.confirmDelivery",
@@ -641,17 +627,8 @@
     {
       "className": "PurchaseOrders",
       "methodCount": 25,
-      "mappedMethodCount": 17,
-      "uncoveredMethods": [
-        "acknowledge",
-        "addItem",
-        "complete",
-        "hold",
-        "removeItem",
-        "update",
-        "updateItem",
-        "updateSupplier"
-      ],
+      "mappedMethodCount": 25,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
@@ -750,15 +727,8 @@
     {
       "className": "Warranties",
       "methodCount": 24,
-      "mappedMethodCount": 18,
-      "uncoveredMethods": [
-        "cancelClaim",
-        "expire",
-        "transfer",
-        "update",
-        "updateClaim",
-        "void"
-      ],
+      "mappedMethodCount": 24,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },

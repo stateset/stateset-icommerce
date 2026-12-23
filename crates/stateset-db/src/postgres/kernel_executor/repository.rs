@@ -3425,6 +3425,244 @@ impl PgKernelExecutor {
         )
         .await
     }
+
+    /// Execute `suppliers.update` under the configured kernel policy.
+    pub async fn execute_update_supplier_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeSupplier>,
+    ) -> Result<ExecutionReceipt<stateset_core::Supplier>> {
+        self.repository_step(
+            command,
+            "suppliers.update",
+            "supplier",
+            "suppliers.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.changes.minimum_order.is_some_and(|v| v < rust_decimal::Decimal::ZERO) {
+                    return Err(CommerceError::ValidationError(
+                        "Minimum order cannot be negative".into(),
+                    ));
+                }
+                if p.changes.lead_time_days.is_some_and(|d| d < 0) {
+                    return Err(CommerceError::ValidationError(
+                        "Lead time days cannot be negative".into(),
+                    ));
+                }
+                let result = db::PgPurchaseOrderRepository::update_supplier_tx(
+                    tx,
+                    p.supplier_id,
+                    p.changes.clone(),
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `procurement.update` under the configured kernel policy.
+    pub async fn execute_update_purchase_order_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangePurchaseOrder>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
+        self.repository_step(
+            command,
+            "procurement.update",
+            "purchase_order",
+            "procurement.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.changes.tax_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                    || p.changes.shipping_cost.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                    || p.changes.discount_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order amounts cannot be negative".into(),
+                    ));
+                }
+                let result = db::PgPurchaseOrderRepository::update_tx(
+                    tx,
+                    p.purchase_order_id.into_uuid(),
+                    p.changes.clone(),
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `procurement.acknowledge` under the configured kernel policy.
+    pub async fn execute_acknowledge_purchase_order_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AcknowledgePurchaseOrder>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
+        self.repository_step(
+            command,
+            "procurement.acknowledge",
+            "purchase_order",
+            "procurement.acknowledge.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgPurchaseOrderRepository::acknowledge_tx(
+                    tx,
+                    p.purchase_order_id.into_uuid(),
+                    p.supplier_reference.as_deref(),
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `procurement.hold` under the configured kernel policy.
+    pub async fn execute_hold_purchase_order_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::PurchaseOrderTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
+        self.repository_step(
+            command,
+            "procurement.hold",
+            "purchase_order",
+            "procurement.hold.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgPurchaseOrderRepository::update_status_tx(
+                    tx,
+                    p.purchase_order_id.into_uuid(),
+                    stateset_core::PurchaseOrderStatus::OnHold,
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `procurement.complete` under the configured kernel policy.
+    pub async fn execute_complete_purchase_order_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::PurchaseOrderTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
+        self.repository_step(
+            command,
+            "procurement.complete",
+            "purchase_order",
+            "procurement.complete.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgPurchaseOrderRepository::update_status_tx(
+                    tx,
+                    p.purchase_order_id.into_uuid(),
+                    stateset_core::PurchaseOrderStatus::Completed,
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `procurement.item.add` under the configured kernel policy.
+    pub async fn execute_add_purchase_order_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddPurchaseOrderItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrderItem>> {
+        self.repository_step(
+            command,
+            "procurement.item.add",
+            "purchase_order",
+            "procurement.item.add.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.item.sku.trim().is_empty() || p.item.name.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item SKU and name are required".into(),
+                    ));
+                }
+                if p.item.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item quantity must be positive".into(),
+                    ));
+                }
+                if p.item.unit_cost < rust_decimal::Decimal::ZERO
+                    || p.item.tax_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                    || p.item.discount_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item amounts cannot be negative".into(),
+                    ));
+                }
+                let result = db::PgPurchaseOrderRepository::add_item_tx(
+                    tx,
+                    p.purchase_order_id.into_uuid(),
+                    p.item.clone(),
+                )
+                .await?;
+                Ok((result.purchase_order_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `procurement.item.update` under the configured kernel policy.
+    pub async fn execute_update_purchase_order_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdatePurchaseOrderItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrderItem>> {
+        self.repository_step(
+            command,
+            "procurement.item.update",
+            "purchase_order",
+            "procurement.item.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.item.sku.trim().is_empty() || p.item.name.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item SKU and name are required".into(),
+                    ));
+                }
+                if p.item.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item quantity must be positive".into(),
+                    ));
+                }
+                if p.item.unit_cost < rust_decimal::Decimal::ZERO
+                    || p.item.tax_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                    || p.item.discount_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item amounts cannot be negative".into(),
+                    ));
+                }
+                let result =
+                    db::PgPurchaseOrderRepository::update_item_tx(tx, p.item_id, p.item.clone())
+                        .await?;
+                Ok((result.purchase_order_id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Execute `procurement.item.remove` under the configured kernel policy.
+    pub async fn execute_remove_purchase_order_item_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::PurchaseOrderItemTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "procurement.item.remove",
+            "purchase_order",
+            "procurement.item.remove.v1",
+            async |tx| {
+                let p = &command.payload;
+                let po_id = db::PgPurchaseOrderRepository::remove_item_tx(tx, p.item_id).await?;
+                Ok((po_id.to_string(), p.item_id))
+            },
+        )
+        .await
+    }
     /// Execute `channels.create` under the configured kernel policy.
     pub async fn execute_create_channel_async(
         &self,

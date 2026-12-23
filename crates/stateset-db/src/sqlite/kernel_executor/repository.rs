@@ -3220,6 +3220,222 @@ impl SqliteKernelExecutor {
             },
         )
     }
+
+    /// Execute `suppliers.update` under the configured kernel policy.
+    pub fn execute_update_supplier(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeSupplier>,
+    ) -> Result<ExecutionReceipt<stateset_core::Supplier>> {
+        self.repository_step(command, "suppliers.update", "supplier", "suppliers.update.v1", |tx| {
+            let p = &command.payload;
+            if p.changes.minimum_order.is_some_and(|v| v < rust_decimal::Decimal::ZERO) {
+                return Err(CommerceError::ValidationError(
+                    "Minimum order cannot be negative".into(),
+                ));
+            }
+            if p.changes.lead_time_days.is_some_and(|d| d < 0) {
+                return Err(CommerceError::ValidationError(
+                    "Lead time days cannot be negative".into(),
+                ));
+            }
+            let result = db::SqlitePurchaseOrderRepository::update_supplier_tx(
+                tx,
+                p.supplier_id,
+                p.changes.clone(),
+            )?;
+            Ok((result.id.to_string(), result))
+        })
+    }
+
+    /// Execute `procurement.update` under the configured kernel policy.
+    pub fn execute_update_purchase_order(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangePurchaseOrder>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
+        self.repository_step(
+            command,
+            "procurement.update",
+            "purchase_order",
+            "procurement.update.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.changes.tax_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                    || p.changes.shipping_cost.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                    || p.changes.discount_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order amounts cannot be negative".into(),
+                    ));
+                }
+                let result = db::SqlitePurchaseOrderRepository::update_tx(
+                    tx,
+                    p.purchase_order_id,
+                    p.changes.clone(),
+                )?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `procurement.acknowledge` under the configured kernel policy.
+    pub fn execute_acknowledge_purchase_order(
+        &self,
+        command: &CommandEnvelope<stateset_core::AcknowledgePurchaseOrder>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
+        self.repository_step(
+            command,
+            "procurement.acknowledge",
+            "purchase_order",
+            "procurement.acknowledge.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqlitePurchaseOrderRepository::acknowledge_tx(
+                    tx,
+                    p.purchase_order_id,
+                    p.supplier_reference.as_deref(),
+                )
+                .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `procurement.hold` under the configured kernel policy.
+    pub fn execute_hold_purchase_order(
+        &self,
+        command: &CommandEnvelope<stateset_core::PurchaseOrderTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
+        self.repository_step(
+            command,
+            "procurement.hold",
+            "purchase_order",
+            "procurement.hold.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqlitePurchaseOrderRepository::hold_tx(tx, p.purchase_order_id)
+                    .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `procurement.complete` under the configured kernel policy.
+    pub fn execute_complete_purchase_order(
+        &self,
+        command: &CommandEnvelope<stateset_core::PurchaseOrderTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrder>> {
+        self.repository_step(
+            command,
+            "procurement.complete",
+            "purchase_order",
+            "procurement.complete.v1",
+            |tx| {
+                let p = &command.payload;
+                let result =
+                    db::SqlitePurchaseOrderRepository::complete_tx(tx, p.purchase_order_id)
+                        .map_err(db::map_db_error)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `procurement.item.add` under the configured kernel policy.
+    pub fn execute_add_purchase_order_item(
+        &self,
+        command: &CommandEnvelope<stateset_core::AddPurchaseOrderItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrderItem>> {
+        self.repository_step(
+            command,
+            "procurement.item.add",
+            "purchase_order",
+            "procurement.item.add.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.item.sku.trim().is_empty() || p.item.name.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item SKU and name are required".into(),
+                    ));
+                }
+                if p.item.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item quantity must be positive".into(),
+                    ));
+                }
+                if p.item.unit_cost < rust_decimal::Decimal::ZERO
+                    || p.item.tax_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                    || p.item.discount_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item amounts cannot be negative".into(),
+                    ));
+                }
+                let result = db::SqlitePurchaseOrderRepository::add_item_tx(
+                    tx,
+                    p.purchase_order_id,
+                    p.item.clone(),
+                )?;
+                Ok((result.purchase_order_id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `procurement.item.update` under the configured kernel policy.
+    pub fn execute_update_purchase_order_item(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdatePurchaseOrderItemCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::PurchaseOrderItem>> {
+        self.repository_step(
+            command,
+            "procurement.item.update",
+            "purchase_order",
+            "procurement.item.update.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.item.sku.trim().is_empty() || p.item.name.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item SKU and name are required".into(),
+                    ));
+                }
+                if p.item.quantity <= rust_decimal::Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item quantity must be positive".into(),
+                    ));
+                }
+                if p.item.unit_cost < rust_decimal::Decimal::ZERO
+                    || p.item.tax_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                    || p.item.discount_amount.is_some_and(|v| v < rust_decimal::Decimal::ZERO)
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Purchase order item amounts cannot be negative".into(),
+                    ));
+                }
+                let result = db::SqlitePurchaseOrderRepository::update_item_tx(
+                    tx,
+                    p.item_id,
+                    p.item.clone(),
+                )?;
+                Ok((result.purchase_order_id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `procurement.item.remove` under the configured kernel policy.
+    pub fn execute_remove_purchase_order_item(
+        &self,
+        command: &CommandEnvelope<stateset_core::PurchaseOrderItemTarget>,
+    ) -> Result<ExecutionReceipt<Uuid>> {
+        self.repository_step(
+            command,
+            "procurement.item.remove",
+            "purchase_order",
+            "procurement.item.remove.v1",
+            |tx| {
+                let p = &command.payload;
+                let po_id = db::SqlitePurchaseOrderRepository::remove_item_tx(tx, p.item_id)?;
+                Ok((po_id.to_string(), p.item_id))
+            },
+        )
+    }
     /// Execute `channels.create` under the configured kernel policy.
     pub fn execute_create_channel(
         &self,

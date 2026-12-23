@@ -5,24 +5,24 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1132 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1146 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 225 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 656 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 670 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1147 | every domain |
+| all | 1161 | every domain |
 | checkout | 177 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 225 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
-| operations | 272 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
+| operations | 286 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 226 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
@@ -56,9 +56,9 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [a2a](#a2a) | experimental | 59 |
 | [agent-runtime](#agent-runtime) | experimental | 29 |
 | [shipments](#shipments) | core | 21 |
-| [suppliers](#suppliers) | extended | 12 |
+| [suppliers](#suppliers) | extended | 20 |
 | [invoices](#invoices) | extended | 15 |
-| [warranties](#warranties) | extended | 10 |
+| [warranties](#warranties) | extended | 16 |
 | [import](#import) | experimental | 12 |
 | [policies](#policies) | extended | 5 |
 | [vector](#vector) | experimental | 16 |
@@ -708,6 +708,14 @@ Tier: **extended**
 | `cancel_purchase_order` | extended | write | Cancel a purchase order. |
 | `get_purchase_order_items` | extended | read | Read persisted purchase-order lines with exact costs and ordered/received quantities. |
 | `receive_purchase_order` | extended | write | Receive exact quantities against sent PO lines into an explicit warehouse location. PO quantities, receipt documents, and inventory stock are posted atomically. |
+| `update_supplier` | extended | write | Update supplier contact details, payment terms, currency, lead time, or status. |
+| `update_purchase_order` | extended | write | Update purchase order shipping address, expected delivery date, charges, payment terms, or notes. |
+| `acknowledge_purchase_order` | extended | write | Record supplier acknowledgement of a sent purchase order with an optional supplier reference. |
+| `hold_purchase_order` | extended | write | Place an open purchase order on hold. |
+| `complete_purchase_order` | extended | write | Mark a received purchase order as completed. |
+| `add_purchase_order_item` | extended | write | Add a line item to an editable draft or pending-approval purchase order. |
+| `update_purchase_order_item` | extended | write | Update an existing line item on an editable purchase order. |
+| `remove_purchase_order_item` | extended | write | Remove a line item from an editable draft or pending-approval purchase order. |
 
 ## invoices
 
@@ -747,6 +755,12 @@ Tier: **extended**
 | `list_warranty_claims` | extended | read | List warranty claims with optional warranty, customer, and status filters. |
 | `get_warranty_claim` | extended | read | Get details of a single warranty claim by ID. |
 | `get_claims_for_warranty` | extended | read | List all claims filed against a specific warranty. |
+| `update_warranty` | extended | write | Update warranty status, serial number, end date, coverage terms, or notes. |
+| `void_warranty` | extended | write | Void an active or transferred warranty so no further claims can be filed. |
+| `expire_warranty` | extended | write | Mark an active or transferred warranty as expired. |
+| `transfer_warranty` | extended | write | Transfer an active warranty to a different customer. |
+| `update_warranty_claim` | extended | write | Update a warranty claim status, resolution, repair cost, refund amount, replacement product, or notes. |
+| `cancel_warranty_claim` | extended | write | Cancel an open warranty claim. |
 
 ## import
 

@@ -24,6 +24,51 @@ pub struct CompleteWarrantyClaim {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct WarrantyTarget {
+    pub warranty_id: crate::WarrantyId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateWarrantyRecord {
+    pub warranty_id: crate::WarrantyId,
+    pub status: Option<super::WarrantyStatus>,
+    pub serial_number: Option<String>,
+    pub end_date: Option<chrono::DateTime<chrono::Utc>>,
+    pub coverage_description: Option<String>,
+    pub terms: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferWarranty {
+    pub warranty_id: crate::WarrantyId,
+    pub new_customer_id: crate::CustomerId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateWarrantyClaimRecord {
+    pub claim_id: Uuid,
+    pub status: Option<super::ClaimStatus>,
+    pub resolution: Option<super::ClaimResolution>,
+    pub repair_cost: Option<rust_decimal::Decimal>,
+    pub replacement_product_id: Option<crate::ProductId>,
+    pub refund_amount: Option<rust_decimal::Decimal>,
+    pub denial_reason: Option<String>,
+    pub internal_notes: Option<String>,
+    pub customer_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelWarrantyClaim {
+    pub claim_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AdjustCustomerCreditLimit {
     pub customer_id: crate::CustomerId,
     pub new_limit: rust_decimal::Decimal,

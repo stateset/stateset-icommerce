@@ -1841,3 +1841,210 @@ test('strict quality lifecycle: inspection updates, item results, NCR cancellati
   assert.equal(storedCode.isActive, false);
   assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });
+
+test('strict procurement lifecycle: supplier updates, PO line edits, acknowledgement, hold, and completion', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'suppliers.create',
+    'suppliers.update',
+    'procurement.create',
+    'procurement.update',
+    'procurement.item.add',
+    'procurement.item.update',
+    'procurement.item.remove',
+    'procurement.submit',
+    'procurement.approve',
+    'procurement.send',
+    'procurement.acknowledge',
+    'procurement.hold',
+    'procurement.receive',
+    'procurement.complete',
+  ]);
+
+  const wh = await commerce.warehouse.createWarehouse({ code: 'PROC-1', name: 'Receiving Hub' });
+  const dock = await commerce.warehouse.createLocation({
+    warehouseId: wh.id,
+    code: 'DOCK-A',
+    locationType: 'receiving',
+  });
+
+  const { supplier } = await call(checker, 'create_supplier', {
+    name: 'Acme Components',
+    email: 'sales@acme.invalid',
+  });
+  const { supplier: updatedSupplier } = await call(checker, 'update_supplier', {
+    supplierId: supplier.id,
+    contactName: 'Dana Buyer',
+    paymentTerms: 'net30',
+    leadTimeDays: 14,
+    minimumOrder: '100.00',
+  });
+  assert.equal(updatedSupplier.contact_name, 'Dana Buyer');
+  assert.equal(updatedSupplier.payment_terms, 'net30');
+  assert.equal(updatedSupplier.lead_time_days, 14);
+
+  const { purchaseOrder: po } = await call(checker, 'create_purchase_order', {
+    supplierId: supplier.id,
+    items: JSON.stringify([
+      { sku: 'PO-SKU-1', name: 'Bearing Pack', quantity: 5, unitCostExact: '10.00' },
+    ]),
+  });
+
+  const { purchaseOrder: editedPo } = await call(checker, 'update_purchase_order', {
+    purchaseOrderId: po.id,
+    paymentTerms: 'net45',
+    shippingCost: '15.00',
+    notes: 'Priority air freight',
+  });
+  assert.equal(editedPo.payment_terms, 'net45');
+  assert.match(editedPo.total, /^65(?:\.0+)?$/);
+
+  const { item: addedItem } = await call(checker, 'add_purchase_order_item', {
+    purchaseOrderId: po.id,
+    sku: 'PO-SKU-2',
+    name: 'Seal Kit',
+    quantity: '2',
+    unitCost: '20.00',
+  });
+  const { item: tempItem } = await call(checker, 'add_purchase_order_item', {
+    purchaseOrderId: po.id,
+    sku: 'PO-SKU-TMP',
+    name: 'Temp Line',
+    quantity: '1',
+    unitCost: '5.00',
+  });
+
+  const removed = await checker.executeTool('remove_purchase_order_item', { itemId: tempItem.id });
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+
+  const { item: updatedItem } = await call(checker, 'update_purchase_order_item', {
+    itemId: addedItem.id,
+    sku: 'PO-SKU-2',
+    name: 'Heavy-Duty Seal Kit',
+    quantity: '3',
+    unitCost: '25.00',
+  });
+  assert.equal(updatedItem.name, 'Heavy-Duty Seal Kit');
+  assert.match(updatedItem.line_total, /^75(?:\.0+)?$/);
+
+  await call(checker, 'submit_purchase_order', { purchaseOrderId: po.id });
+  await call(checker, 'approve_purchase_order', {
+    purchaseOrderId: po.id,
+    approvedBy: 'spoofed',
+  });
+  await call(checker, 'send_purchase_order', { purchaseOrderId: po.id });
+
+  const { purchaseOrder: acked } = await call(checker, 'acknowledge_purchase_order', {
+    purchaseOrderId: po.id,
+    supplierReference: 'SUP-CONF-88',
+  });
+  assert.equal(acked.status, 'acknowledged');
+  assert.equal(acked.supplier_reference, 'SUP-CONF-88');
+
+  const lines = await commerce.purchaseOrders.getItems(po.id);
+  assert.equal(lines.length, 2);
+  await call(checker, 'receive_purchase_order', {
+    purchaseOrderId: po.id,
+    warehouseId: wh.id,
+    receivingLocationId: dock.id,
+    items: lines.map((line) => ({
+      itemId: line.id,
+      quantityReceivedExact: String(line.quantityOrderedExact ?? line.quantityOrdered),
+    })),
+  });
+
+  const { purchaseOrder: completed } = await call(checker, 'complete_purchase_order', {
+    purchaseOrderId: po.id,
+  });
+  assert.equal(completed.status, 'completed');
+
+  const { purchaseOrder: heldPo } = await call(checker, 'create_purchase_order', {
+    supplierId: supplier.id,
+    items: JSON.stringify([{ sku: 'PO-HOLD-1', name: 'Hold Item', quantity: 1, unitCostExact: '12.00' }]),
+  });
+  await call(checker, 'submit_purchase_order', { purchaseOrderId: heldPo.id });
+  const { purchaseOrder: onHold } = await call(checker, 'hold_purchase_order', {
+    purchaseOrderId: heldPo.id,
+  });
+  assert.equal(onHold.status, 'on_hold');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict warranty lifecycle: updates, transfers, claim edits, cancellation, expire, and void', async (t) => {
+  const { checker, commerce } = await fixture(t, 'all', [
+    'warranties.create',
+    'warranties.update',
+    'warranties.transfer',
+    'warranties.expire',
+    'warranties.void',
+    'warranties.claim.create',
+    'warranties.claim.update',
+    'warranties.claim.cancel',
+  ]);
+
+  const alice = await commerce.customers.create({
+    email: 'alice.warranty@example.invalid',
+    firstName: 'Alice',
+    lastName: 'Owner',
+  });
+  const bob = await commerce.customers.create({
+    email: 'bob.warranty@example.invalid',
+    firstName: 'Bob',
+    lastName: 'Transferee',
+  });
+
+  const { warranty } = await call(checker, 'create_warranty', {
+    customerId: alice.id,
+    warrantyType: 'extended',
+    durationMonths: 24,
+    serialNumber: 'SN-WAR-1001',
+  });
+
+  const { warranty: updatedWarranty } = await call(checker, 'update_warranty', {
+    warrantyId: warranty.id,
+    coverageDescription: 'Full parts and labor coverage',
+    notes: 'Gold protection tier',
+  });
+  assert.equal(updatedWarranty.coverage_description, 'Full parts and labor coverage');
+  assert.equal(updatedWarranty.notes, 'Gold protection tier');
+
+  const { claim } = await call(checker, 'create_warranty_claim', {
+    warrantyId: warranty.id,
+    issueDescription: 'Intermittent display flicker',
+  });
+  const { claim: updatedClaim } = await call(checker, 'update_warranty_claim', {
+    claimId: claim.id,
+    status: 'under_review',
+    repairCost: '45.50',
+    internalNotes: 'Bench triage started',
+  });
+  assert.equal(updatedClaim.status, 'under_review');
+  assert.match(updatedClaim.repair_cost, /^45\.50?$/);
+
+  const { claim: cancelledClaim } = await call(checker, 'cancel_warranty_claim', {
+    claimId: claim.id,
+  });
+  assert.equal(cancelledClaim.status, 'cancelled');
+
+  const { warranty: transferred } = await call(checker, 'transfer_warranty', {
+    warrantyId: warranty.id,
+    newCustomerId: bob.id,
+  });
+  assert.equal(transferred.status, 'transferred');
+  assert.equal(transferred.customer_id, bob.id);
+
+  const { warranty: expired } = await call(checker, 'expire_warranty', {
+    warrantyId: warranty.id,
+  });
+  assert.equal(expired.status, 'expired');
+
+  const { warranty: secondWarranty } = await call(checker, 'create_warranty', {
+    customerId: alice.id,
+    durationMonths: 12,
+    serialNumber: 'SN-WAR-1002',
+  });
+  const { warranty: voided } = await call(checker, 'void_warranty', {
+    warrantyId: secondWarranty.id,
+  });
+  assert.equal(voided.status, 'voided');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});

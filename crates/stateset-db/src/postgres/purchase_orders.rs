@@ -697,8 +697,11 @@ impl PgPurchaseOrderRepository {
         row.map(Self::row_to_supplier).transpose()
     }
 
-    pub async fn update_supplier_async(&self, id: Uuid, input: UpdateSupplier) -> Result<Supplier> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+    pub(super) async fn update_supplier_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateSupplier,
+    ) -> Result<Supplier> {
         let row =
             sqlx::query_as::<_, SupplierRow>("SELECT * FROM suppliers WHERE id = $1 FOR UPDATE")
                 .bind(id)
@@ -754,9 +757,15 @@ impl PgPurchaseOrderRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_supplier_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::supplier_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub async fn update_supplier_async(&self, id: Uuid, input: UpdateSupplier) -> Result<Supplier> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::update_supplier_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn list_suppliers_async(&self, filter: SupplierFilter) -> Result<Vec<Supplier>> {
@@ -857,12 +866,11 @@ impl PgPurchaseOrderRepository {
         }
     }
 
-    pub async fn update_async(
-        &self,
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
         input: UpdatePurchaseOrder,
     ) -> Result<PurchaseOrder> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let row = sqlx::query_as::<_, PurchaseOrderRow>(
             "SELECT * FROM purchase_orders WHERE id = $1 FOR UPDATE",
         )
@@ -921,8 +929,18 @@ impl PgPurchaseOrderRepository {
             },
         )
         .await?;
+        Self::order_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub async fn update_async(
+        &self,
+        id: Uuid,
+        input: UpdatePurchaseOrder,
+    ) -> Result<PurchaseOrder> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::update_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(updated)
     }
 
     pub async fn list_async(&self, filter: PurchaseOrderFilter) -> Result<Vec<PurchaseOrder>> {
@@ -1162,15 +1180,14 @@ impl PgPurchaseOrderRepository {
         Ok(result)
     }
 
-    pub async fn acknowledge_async(
-        &self,
+    pub(super) async fn acknowledge_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
         supplier_reference: Option<&str>,
     ) -> Result<PurchaseOrder> {
         let now = Utc::now();
         let target = PurchaseOrderStatus::Acknowledged;
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current = Self::locked_status(&mut tx, id).await?;
+        let current = Self::locked_status(tx, id).await?;
         if !current.can_transition_to(target) {
             return Err(Self::transition_conflict(id, current, target));
         }
@@ -1204,9 +1221,19 @@ impl PgPurchaseOrderRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+        Self::order_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub async fn acknowledge_async(
+        &self,
+        id: Uuid,
+        supplier_reference: Option<&str>,
+    ) -> Result<PurchaseOrder> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::acknowledge_tx(&mut tx, id, supplier_reference).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn hold_async(&self, id: Uuid) -> Result<PurchaseOrder> {
@@ -1344,13 +1371,12 @@ impl PgPurchaseOrderRepository {
         self.update_status_async(id, PurchaseOrderStatus::Completed).await
     }
 
-    pub async fn add_item_async(
-        &self,
+    pub(super) async fn add_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         po_id: Uuid,
         item: CreatePurchaseOrderItem,
     ) -> Result<PurchaseOrderItem> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::require_editable(&mut tx, po_id).await?;
+        Self::require_editable(tx, po_id).await?;
         let id = Uuid::new_v4();
         let now = Utc::now();
         let line_total = item.quantity * item.unit_cost - item.discount_amount.unwrap_or_default()
@@ -1410,12 +1436,22 @@ impl PgPurchaseOrderRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_item(row))
     }
 
-    pub async fn update_item_async(
+    pub async fn add_item_async(
         &self,
+        po_id: Uuid,
+        item: CreatePurchaseOrderItem,
+    ) -> Result<PurchaseOrderItem> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let created = Self::add_item_tx(&mut tx, po_id, item).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(created)
+    }
+
+    pub(super) async fn update_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         item_id: Uuid,
         item: CreatePurchaseOrderItem,
     ) -> Result<PurchaseOrderItem> {
@@ -1423,14 +1459,13 @@ impl PgPurchaseOrderRepository {
         let line_total = item.quantity * item.unit_cost - item.discount_amount.unwrap_or_default()
             + item.tax_amount.unwrap_or_default();
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let po_id: Uuid =
             sqlx::query_scalar("SELECT purchase_order_id FROM purchase_order_items WHERE id = $1")
                 .bind(item_id)
                 .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        Self::require_editable(&mut tx, po_id).await?;
+        Self::require_editable(tx, po_id).await?;
 
         sqlx::query(
             "UPDATE purchase_order_items SET sku = $1, name = $2, supplier_sku = $3,
@@ -1480,19 +1515,31 @@ impl PgPurchaseOrderRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
         Ok(Self::row_to_item(row))
     }
 
-    pub async fn remove_item_async(&self, item_id: Uuid) -> Result<()> {
+    pub async fn update_item_async(
+        &self,
+        item_id: Uuid,
+        item: CreatePurchaseOrderItem,
+    ) -> Result<PurchaseOrderItem> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::update_item_tx(&mut tx, item_id, item).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
+    }
+
+    pub(super) async fn remove_item_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item_id: Uuid,
+    ) -> Result<Uuid> {
         let po_id: Uuid =
             sqlx::query_scalar("SELECT purchase_order_id FROM purchase_order_items WHERE id = $1")
                 .bind(item_id)
                 .fetch_one(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
-        Self::require_editable(&mut tx, po_id).await?;
+        Self::require_editable(tx, po_id).await?;
 
         let deleted = sqlx::query("DELETE FROM purchase_order_items WHERE id = $1")
             .bind(item_id)
@@ -1516,6 +1563,12 @@ impl PgPurchaseOrderRepository {
             )
             .await?;
         }
+        Ok(po_id)
+    }
+
+    pub async fn remove_item_async(&self, item_id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let _ = Self::remove_item_tx(&mut tx, item_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }

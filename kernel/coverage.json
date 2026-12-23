@@ -4607,6 +4607,24 @@
       ]
     },
     {
+      "name": "procurement.acknowledge",
+      "risk": "high",
+      "capability": "procurement.acknowledge",
+      "sqliteExecutor": "execute_acknowledge_purchase_order",
+      "postgresExecutor": "execute_acknowledge_purchase_order_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "procurement.approve",
       "risk": "high",
       "capability": "procurement.approve",
@@ -4647,11 +4665,105 @@
       ]
     },
     {
+      "name": "procurement.complete",
+      "risk": "high",
+      "capability": "procurement.complete",
+      "sqliteExecutor": "execute_complete_purchase_order",
+      "postgresExecutor": "execute_complete_purchase_order_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "procurement.create",
       "risk": "high",
       "capability": "procurement.create",
       "sqliteExecutor": "execute_create_purchase_order",
       "postgresExecutor": "execute_create_purchase_order_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "procurement.hold",
+      "risk": "high",
+      "capability": "procurement.hold",
+      "sqliteExecutor": "execute_hold_purchase_order",
+      "postgresExecutor": "execute_hold_purchase_order_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "procurement.item.add",
+      "risk": "high",
+      "capability": "procurement.item.add",
+      "sqliteExecutor": "execute_add_purchase_order_item",
+      "postgresExecutor": "execute_add_purchase_order_item_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "procurement.item.remove",
+      "risk": "high",
+      "capability": "procurement.item.remove",
+      "sqliteExecutor": "execute_remove_purchase_order_item",
+      "postgresExecutor": "execute_remove_purchase_order_item_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "procurement.item.update",
+      "risk": "high",
+      "capability": "procurement.item.update",
+      "sqliteExecutor": "execute_update_purchase_order_item",
+      "postgresExecutor": "execute_update_purchase_order_item_async",
       "guarantees": [
         "preview",
         "policy",
@@ -4724,6 +4836,25 @@
         "external_checkpoint",
         "exact_money",
         "exact_quantity"
+      ]
+    },
+    {
+      "name": "procurement.update",
+      "risk": "high",
+      "capability": "procurement.update",
+      "sqliteExecutor": "execute_update_purchase_order",
+      "postgresExecutor": "execute_update_purchase_order_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
       ]
     },
     {
@@ -6705,6 +6836,25 @@
       ]
     },
     {
+      "name": "suppliers.update",
+      "risk": "high",
+      "capability": "suppliers.update",
+      "sqliteExecutor": "execute_update_supplier",
+      "postgresExecutor": "execute_update_supplier_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
       "name": "tax.exemption.create",
       "risk": "high",
       "capability": "tax.exemption.create",
@@ -7450,6 +7600,24 @@
       ]
     },
     {
+      "name": "warranties.claim.cancel",
+      "risk": "high",
+      "capability": "warranties.claim.cancel",
+      "sqliteExecutor": "execute_cancel_warranty_claim",
+      "postgresExecutor": "execute_cancel_warranty_claim_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "warranties.claim.complete",
       "risk": "high",
       "capability": "warranties.claim.complete",
@@ -7504,11 +7672,102 @@
       ]
     },
     {
+      "name": "warranties.claim.update",
+      "risk": "high",
+      "capability": "warranties.claim.update",
+      "sqliteExecutor": "execute_update_warranty_claim",
+      "postgresExecutor": "execute_update_warranty_claim_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
       "name": "warranties.create",
       "risk": "high",
       "capability": "warranties.create",
       "sqliteExecutor": "execute_create_warranty",
       "postgresExecutor": "execute_create_warranty_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warranties.expire",
+      "risk": "high",
+      "capability": "warranties.expire",
+      "sqliteExecutor": "execute_expire_warranty",
+      "postgresExecutor": "execute_expire_warranty_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warranties.transfer",
+      "risk": "high",
+      "capability": "warranties.transfer",
+      "sqliteExecutor": "execute_transfer_warranty",
+      "postgresExecutor": "execute_transfer_warranty_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warranties.update",
+      "risk": "high",
+      "capability": "warranties.update",
+      "sqliteExecutor": "execute_update_warranty",
+      "postgresExecutor": "execute_update_warranty_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "warranties.void",
+      "risk": "high",
+      "capability": "warranties.void",
+      "sqliteExecutor": "execute_void_warranty",
+      "postgresExecutor": "execute_void_warranty_async",
       "guarantees": [
         "preview",
         "policy",

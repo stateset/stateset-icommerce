@@ -11,6 +11,22 @@ const exactCost = z
   .string()
   .max(25)
   .regex(/^(0|[1-9]\d{0,17})(\.\d{1,6})?$/);
+const exactPositiveDecimal = exactCost.refine(
+  (value) => /[1-9]/.test(value),
+  'Value must be positive',
+);
+const paymentTermsSchema = z.enum([
+  'due_on_receipt',
+  'net15',
+  'net30',
+  'net45',
+  'net60',
+  'net90',
+  '2_10_net_30',
+  'prepaid',
+  'cash_on_delivery',
+  'letter_of_credit',
+]);
 const purchaseLines = z
   .array(
     z
@@ -309,6 +325,249 @@ export const supplierTools = [
           params.receivingLocationId,
         ),
       };
+    },
+  },
+  {
+    name: 'update_supplier',
+    description: 'Update supplier contact details, payment terms, currency, lead time, or status.',
+    inputSchema: {
+      supplierId: z.string().uuid().describe('Supplier ID'),
+      name: z.string().min(1).max(255).optional().describe('Updated supplier name'),
+      contactName: z.string().max(255).optional().describe('Primary contact name'),
+      email: z.string().email().optional().describe('Contact email'),
+      phone: z.string().max(30).optional().describe('Phone number'),
+      website: z.string().max(500).optional().describe('Website URL'),
+      address: z.string().max(500).optional().describe('Street address'),
+      city: z.string().max(100).optional().describe('City'),
+      state: z.string().max(100).optional().describe('State or province'),
+      postalCode: z.string().max(30).optional().describe('Postal code'),
+      country: z.string().max(100).optional().describe('Country'),
+      taxId: z.string().max(100).optional().describe('Tax identifier'),
+      paymentTerms: paymentTermsSchema.optional().describe('Default payment terms'),
+      currency: z.string().length(3).optional().describe('ISO 4217 currency code'),
+      leadTimeDays: z.number().int().min(0).max(3650).optional().describe('Lead time in days'),
+      minimumOrder: exactCost.optional().describe('Exact decimal minimum order amount'),
+      isActive: z.boolean().optional().describe('Whether supplier is active'),
+      notes: z.string().max(2000).optional().describe('Supplier notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update supplier', params);
+      }
+
+      const supplier = await commerce.purchaseOrders.updateSupplier(params.supplierId, {
+        name: params.name,
+        contactName: params.contactName,
+        email: params.email,
+        phone: params.phone,
+        website: params.website,
+        address: params.address,
+        city: params.city,
+        state: params.state,
+        postalCode: params.postalCode,
+        country: params.country,
+        taxId: params.taxId,
+        paymentTerms: params.paymentTerms,
+        currency: params.currency,
+        leadTimeDays: params.leadTimeDays,
+        minimumOrder: params.minimumOrder,
+        isActive: params.isActive,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Supplier updated', supplier };
+    },
+  },
+  {
+    name: 'update_purchase_order',
+    description:
+      'Update purchase order shipping address, expected delivery date, charges, payment terms, or notes.',
+    inputSchema: {
+      purchaseOrderId: z.string().uuid().describe('Purchase order ID'),
+      expectedDate: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Expected delivery date (RFC 3339)'),
+      shipToAddress: z.string().max(500).optional().describe('Ship-to street address'),
+      shipToCity: z.string().max(100).optional().describe('Ship-to city'),
+      shipToState: z.string().max(100).optional().describe('Ship-to state'),
+      shipToPostalCode: z.string().max(30).optional().describe('Ship-to postal code'),
+      shipToCountry: z.string().max(100).optional().describe('Ship-to country'),
+      paymentTerms: paymentTermsSchema.optional().describe('Payment terms'),
+      taxAmount: exactCost.optional().describe('Exact decimal tax amount'),
+      shippingCost: exactCost.optional().describe('Exact decimal shipping cost'),
+      discountAmount: exactCost.optional().describe('Exact decimal discount amount'),
+      notes: z.string().max(2000).optional().describe('Internal notes'),
+      supplierNotes: z.string().max(2000).optional().describe('Supplier-facing notes'),
+      supplierReference: z.string().max(255).optional().describe('Supplier reference number'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update purchase order', params);
+      }
+
+      const po = await commerce.purchaseOrders.update(params.purchaseOrderId, {
+        expectedDate: params.expectedDate,
+        shipToAddress: params.shipToAddress,
+        shipToCity: params.shipToCity,
+        shipToState: params.shipToState,
+        shipToPostalCode: params.shipToPostalCode,
+        shipToCountry: params.shipToCountry,
+        paymentTerms: params.paymentTerms,
+        taxAmount: params.taxAmount,
+        shippingCost: params.shippingCost,
+        discountAmount: params.discountAmount,
+        notes: params.notes,
+        supplierNotes: params.supplierNotes,
+        supplierReference: params.supplierReference,
+      });
+      return { success: true, message: 'Purchase order updated', purchaseOrder: po };
+    },
+  },
+  {
+    name: 'acknowledge_purchase_order',
+    description:
+      'Record supplier acknowledgement of a sent purchase order with an optional supplier reference.',
+    inputSchema: {
+      purchaseOrderId: z.string().uuid().describe('Purchase order ID'),
+      supplierReference: z
+        .string()
+        .min(1)
+        .max(255)
+        .optional()
+        .describe('Supplier confirmation or order reference'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Acknowledge purchase order', params);
+      }
+
+      const po = await commerce.purchaseOrders.acknowledge(
+        params.purchaseOrderId,
+        params.supplierReference,
+      );
+      return { success: true, message: 'Purchase order acknowledged', purchaseOrder: po };
+    },
+  },
+  {
+    name: 'hold_purchase_order',
+    description: 'Place an open purchase order on hold.',
+    inputSchema: {
+      purchaseOrderId: z.string().uuid().describe('Purchase order ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Hold purchase order', params);
+      }
+
+      const po = await commerce.purchaseOrders.hold(params.purchaseOrderId);
+      return { success: true, message: 'Purchase order placed on hold', purchaseOrder: po };
+    },
+  },
+  {
+    name: 'complete_purchase_order',
+    description: 'Mark a received purchase order as completed.',
+    inputSchema: {
+      purchaseOrderId: z.string().uuid().describe('Purchase order ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Complete purchase order', params);
+      }
+
+      const po = await commerce.purchaseOrders.complete(params.purchaseOrderId);
+      return { success: true, message: 'Purchase order completed', purchaseOrder: po };
+    },
+  },
+  {
+    name: 'add_purchase_order_item',
+    description: 'Add a line item to an editable draft or pending-approval purchase order.',
+    inputSchema: {
+      purchaseOrderId: z.string().uuid().describe('Purchase order ID'),
+      sku: z.string().min(1).max(64).describe('Item SKU'),
+      name: z.string().min(1).max(255).describe('Item name'),
+      quantity: exactPositiveDecimal.describe('Exact decimal quantity to order'),
+      unitCost: exactCost.describe('Exact decimal unit cost'),
+      supplierSku: z.string().max(64).optional().describe('Supplier SKU'),
+      unitOfMeasure: z.string().max(32).optional().describe('Unit of measure'),
+      taxAmount: exactCost.optional().describe('Exact decimal line tax amount'),
+      discountAmount: exactCost.optional().describe('Exact decimal line discount amount'),
+      expectedDate: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Line expected date (RFC 3339)'),
+      notes: z.string().max(1000).optional().describe('Line item notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Add purchase order item', params);
+      }
+
+      const item = await commerce.purchaseOrders.addItem(params.purchaseOrderId, {
+        sku: params.sku,
+        name: params.name,
+        quantityExact: params.quantity,
+        unitCostExact: params.unitCost,
+      });
+      return { success: true, message: 'Purchase order item added', item };
+    },
+  },
+  {
+    name: 'update_purchase_order_item',
+    description: 'Update an existing line item on an editable purchase order.',
+    inputSchema: {
+      itemId: z.string().uuid().describe('Purchase order item ID'),
+      sku: z.string().min(1).max(64).describe('Updated SKU'),
+      name: z.string().min(1).max(255).describe('Updated item name'),
+      quantity: exactPositiveDecimal.describe('Updated exact decimal quantity'),
+      unitCost: exactCost.describe('Updated exact decimal unit cost'),
+      supplierSku: z.string().max(64).optional().describe('Supplier SKU'),
+      unitOfMeasure: z.string().max(32).optional().describe('Unit of measure'),
+      taxAmount: exactCost.optional().describe('Exact decimal line tax amount'),
+      discountAmount: exactCost.optional().describe('Exact decimal line discount amount'),
+      expectedDate: z
+        .string()
+        .datetime({ offset: true })
+        .optional()
+        .describe('Line expected date (RFC 3339)'),
+      notes: z.string().max(1000).optional().describe('Line item notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update purchase order item', params);
+      }
+
+      const item = await commerce.purchaseOrders.updateItem(params.itemId, {
+        sku: params.sku,
+        name: params.name,
+        quantityExact: params.quantity,
+        unitCostExact: params.unitCost,
+      });
+      return { success: true, message: 'Purchase order item updated', item };
+    },
+  },
+  {
+    name: 'remove_purchase_order_item',
+    description: 'Remove a line item from an editable draft or pending-approval purchase order.',
+    inputSchema: {
+      itemId: z.string().uuid().describe('Purchase order item ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Remove purchase order item', params);
+      }
+
+      await commerce.purchaseOrders.removeItem(params.itemId);
+      return { success: true, message: 'Purchase order item removed', itemId: params.itemId };
     },
   },
 ];

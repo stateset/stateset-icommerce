@@ -180,10 +180,27 @@ macro_rules! dispatch {
             "warranties.create" => {
                 $run!(CreateWarranty, execute_create_warranty, execute_create_warranty_async)
             }
+            "warranties.update" => {
+                $run!(UpdateWarrantyRecord, execute_update_warranty, execute_update_warranty_async)
+            }
+            "warranties.void" => {
+                $run!(WarrantyTarget, execute_void_warranty, execute_void_warranty_async)
+            }
+            "warranties.expire" => {
+                $run!(WarrantyTarget, execute_expire_warranty, execute_expire_warranty_async)
+            }
+            "warranties.transfer" => {
+                $run!(TransferWarranty, execute_transfer_warranty, execute_transfer_warranty_async)
+            }
             "warranties.claim.create" => $run!(
                 CreateWarrantyClaim,
                 execute_create_warranty_claim,
                 execute_create_warranty_claim_async
+            ),
+            "warranties.claim.update" => $run!(
+                UpdateWarrantyClaimRecord,
+                execute_update_warranty_claim,
+                execute_update_warranty_claim_async
             ),
             "warranties.claim.approve" => $run!(
                 ApproveWarrantyClaim,
@@ -199,6 +216,11 @@ macro_rules! dispatch {
                 CompleteWarrantyClaim,
                 execute_complete_warranty_claim,
                 execute_complete_warranty_claim_async
+            ),
+            "warranties.claim.cancel" => $run!(
+                CancelWarrantyClaim,
+                execute_cancel_warranty_claim,
+                execute_cancel_warranty_claim_async
             ),
             "credit.account.create" => $run!(
                 CreateCreditAccount,
@@ -1136,6 +1158,11 @@ macro_rules! dispatch {
                 execute_update_price_schedule,
                 execute_update_price_schedule_async
             ),
+            "procurement.acknowledge" => $run!(
+                AcknowledgePurchaseOrder,
+                execute_acknowledge_purchase_order,
+                execute_acknowledge_purchase_order_async
+            ),
             "procurement.approve" => $run!(
                 PurchaseOrderTarget,
                 execute_approve_purchase_order,
@@ -1146,10 +1173,35 @@ macro_rules! dispatch {
                 execute_cancel_purchase_order,
                 execute_cancel_purchase_order_async
             ),
+            "procurement.complete" => $run!(
+                PurchaseOrderTarget,
+                execute_complete_purchase_order,
+                execute_complete_purchase_order_async
+            ),
             "procurement.create" => $run!(
                 CreatePurchaseOrder,
                 execute_create_purchase_order,
                 execute_create_purchase_order_async
+            ),
+            "procurement.hold" => $run!(
+                PurchaseOrderTarget,
+                execute_hold_purchase_order,
+                execute_hold_purchase_order_async
+            ),
+            "procurement.item.add" => $run!(
+                AddPurchaseOrderItemCommand,
+                execute_add_purchase_order_item,
+                execute_add_purchase_order_item_async
+            ),
+            "procurement.item.remove" => $run!(
+                PurchaseOrderItemTarget,
+                execute_remove_purchase_order_item,
+                execute_remove_purchase_order_item_async
+            ),
+            "procurement.item.update" => $run!(
+                UpdatePurchaseOrderItemCommand,
+                execute_update_purchase_order_item,
+                execute_update_purchase_order_item_async
             ),
             "procurement.receive" => $run!(
                 ReceiveProcurementOrder,
@@ -1165,6 +1217,11 @@ macro_rules! dispatch {
                 PurchaseOrderTarget,
                 execute_submit_purchase_order,
                 execute_submit_purchase_order_async
+            ),
+            "procurement.update" => $run!(
+                ChangePurchaseOrder,
+                execute_update_purchase_order,
+                execute_update_purchase_order_async
             ),
             "production_batches.add_work_orders" => $run!(
                 AddBatchWorkOrders,
@@ -1574,6 +1631,9 @@ macro_rules! dispatch {
             ),
             "suppliers.create" => {
                 $run!(CreateSupplier, execute_create_supplier, execute_create_supplier_async)
+            }
+            "suppliers.update" => {
+                $run!(ChangeSupplier, execute_update_supplier, execute_update_supplier_async)
             }
             "topology_snapshots.capture" => $run!(
                 CaptureTopologyMetrics,

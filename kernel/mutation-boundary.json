@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:2a6eef766c88bf52a9c45adda5dd0fc60282d05ae35acd2c9d7fcdd26eb37dcb",
+  "digest": "sha256:bbac62a45078af6ffd3732e1d543e0b92f4cfe497fe9caa3abbd914ce2f404c0",
   "counts": {
-    "total": 1147,
+    "total": 1161,
     "readOnly": 560,
-    "mutations": 587,
-    "governed": 585,
+    "mutations": 601,
+    "governed": 599,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -1094,6 +1094,13 @@
       "commandType": "carts.abandon"
     },
     {
+      "name": "acknowledge_purchase_order",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "procurement.acknowledge"
+    },
+    {
       "name": "activate_bom",
       "permission": "write",
       "mutation": true,
@@ -1185,6 +1192,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "promotions.condition.add"
+    },
+    {
+      "name": "add_purchase_order_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "procurement.item.add"
     },
     {
       "name": "add_return_tracking",
@@ -2266,6 +2280,13 @@
       "commandType": "vendor_returns.cancel"
     },
     {
+      "name": "cancel_warranty_claim",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warranties.claim.cancel"
+    },
+    {
       "name": "cancel_work_order",
       "permission": "delete",
       "mutation": true,
@@ -2573,6 +2594,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "print.job.complete"
+    },
+    {
+      "name": "complete_purchase_order",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "procurement.complete"
     },
     {
       "name": "complete_put_away",
@@ -3772,6 +3800,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "carts.expire"
+    },
+    {
+      "name": "expire_warranty",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warranties.expire"
     },
     {
       "name": "explain_cart_pricing",
@@ -5247,6 +5282,13 @@
       "commandType": "host.handle_fulfillment_exception",
       "execution": "host_effect",
       "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "hold_purchase_order",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "procurement.hold"
     },
     {
       "name": "hold_work_order",
@@ -7055,6 +7097,13 @@
       "commandType": "production_batches.remove_work_order"
     },
     {
+      "name": "remove_purchase_order_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "procurement.item.remove"
+    },
+    {
       "name": "remove_shipment_item",
       "permission": "write",
       "mutation": true,
@@ -7665,6 +7714,13 @@
       "commandType": null
     },
     {
+      "name": "transfer_warranty",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warranties.transfer"
+    },
+    {
       "name": "treasury_balance",
       "permission": "read",
       "mutation": false,
@@ -7954,6 +8010,20 @@
       "alternateCommandType": "promotions.update_status"
     },
     {
+      "name": "update_purchase_order",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "procurement.update"
+    },
+    {
+      "name": "update_purchase_order_item",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "procurement.item.update"
+    },
+    {
       "name": "update_receipt",
       "permission": "write",
       "mutation": true,
@@ -8017,6 +8087,13 @@
       "commandType": "subscriptions.plan.update"
     },
     {
+      "name": "update_supplier",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "suppliers.update"
+    },
+    {
       "name": "update_supplier_sku",
       "permission": "write",
       "mutation": true,
@@ -8029,6 +8106,20 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "tax.settings.update"
+    },
+    {
+      "name": "update_warranty",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warranties.update"
+    },
+    {
+      "name": "update_warranty_claim",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warranties.claim.update"
     },
     {
       "name": "update_work_order_task",
@@ -8267,6 +8358,13 @@
       "commandType": "host.void_tax_transaction",
       "execution": "host_effect",
       "adapterDelivery": "bundled-provider"
+    },
+    {
+      "name": "void_warranty",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "warranties.void"
     },
     {
       "name": "withdraw_credit_application",

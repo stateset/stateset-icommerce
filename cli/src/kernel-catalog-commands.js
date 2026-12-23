@@ -116,6 +116,56 @@ export function buildCatalogCommands({ fields, exactValue }) {
       entity: 'claim',
       payload: (p) => fields(p, ['claimId', 'resolution']),
     },
+    update_warranty: {
+      capability: 'warranties.update',
+      entity: 'warranty',
+      payload: (p) =>
+        fields(p, [
+          'warrantyId',
+          'status',
+          'serialNumber',
+          'endDate',
+          'coverageDescription',
+          'terms',
+          'notes',
+        ]),
+    },
+    void_warranty: {
+      capability: 'warranties.void',
+      entity: 'warranty',
+      payload: (p) => fields(p, ['warrantyId']),
+    },
+    expire_warranty: {
+      capability: 'warranties.expire',
+      entity: 'warranty',
+      payload: (p) => fields(p, ['warrantyId']),
+    },
+    transfer_warranty: {
+      capability: 'warranties.transfer',
+      entity: 'warranty',
+      payload: (p) => fields(p, ['warrantyId', 'newCustomerId']),
+    },
+    update_warranty_claim: {
+      capability: 'warranties.claim.update',
+      entity: 'claim',
+      payload: (p) =>
+        fields(p, [
+          'claimId',
+          'status',
+          'resolution',
+          'repairCost',
+          'replacementProductId',
+          'refundAmount',
+          'denialReason',
+          'internalNotes',
+          'customerNotes',
+        ]),
+    },
+    cancel_warranty_claim: {
+      capability: 'warranties.claim.cancel',
+      entity: 'claim',
+      payload: (p) => fields(p, ['claimId']),
+    },
     create_credit_account: {
       capability: 'credit.account.create',
       entity: 'creditAccount',

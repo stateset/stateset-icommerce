@@ -135,6 +135,148 @@ impl PgKernelExecutor {
         .await
     }
 
+    /// Apply `warranties.update` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_update_warranty_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateWarrantyRecord>,
+    ) -> Result<ExecutionReceipt<stateset_core::Warranty>> {
+        self.repository_step(
+            command,
+            "warranties.update",
+            "warranty",
+            "warranties.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgWarrantyRepository::update_in_tx(
+                    tx,
+                    p.warranty_id,
+                    stateset_core::UpdateWarranty {
+                        status: p.status,
+                        serial_number: p.serial_number.clone(),
+                        end_date: p.end_date,
+                        coverage_description: p.coverage_description.clone(),
+                        terms: p.terms.clone(),
+                        notes: p.notes.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `warranties.void` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_void_warranty_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::WarrantyTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Warranty>> {
+        self.repository_step(
+            command,
+            "warranties.void",
+            "warranty",
+            "warranties.void.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgWarrantyRepository::void_in_tx(tx, p.warranty_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `warranties.expire` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_expire_warranty_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::WarrantyTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::Warranty>> {
+        self.repository_step(
+            command,
+            "warranties.expire",
+            "warranty",
+            "warranties.expire.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgWarrantyRepository::expire_in_tx(tx, p.warranty_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `warranties.transfer` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_transfer_warranty_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::TransferWarranty>,
+    ) -> Result<ExecutionReceipt<stateset_core::Warranty>> {
+        self.repository_step(
+            command,
+            "warranties.transfer",
+            "warranty",
+            "warranties.transfer.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgWarrantyRepository::transfer_in_tx(tx, p.warranty_id, p.new_customer_id)
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `warranties.claim.update` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_update_warranty_claim_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateWarrantyClaimRecord>,
+    ) -> Result<ExecutionReceipt<stateset_core::WarrantyClaim>> {
+        self.repository_step(
+            command,
+            "warranties.claim.update",
+            "warranty_claim",
+            "warranties.claim.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgWarrantyRepository::update_claim_in_tx(
+                    tx,
+                    p.claim_id,
+                    stateset_core::UpdateWarrantyClaim {
+                        status: p.status,
+                        resolution: p.resolution,
+                        repair_cost: p.repair_cost,
+                        replacement_product_id: p.replacement_product_id,
+                        refund_amount: p.refund_amount,
+                        denial_reason: p.denial_reason.clone(),
+                        internal_notes: p.internal_notes.clone(),
+                        customer_notes: p.customer_notes.clone(),
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `warranties.claim.cancel` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_cancel_warranty_claim_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CancelWarrantyClaim>,
+    ) -> Result<ExecutionReceipt<stateset_core::WarrantyClaim>> {
+        self.repository_step(
+            command,
+            "warranties.claim.cancel",
+            "warranty_claim",
+            "warranties.claim.cancel.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgWarrantyRepository::cancel_claim_in_tx(tx, p.claim_id).await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
     /// Apply `credit.account.create` with the caller's kernel policy and receipt transaction.
     pub async fn execute_create_credit_account_async(
         &self,

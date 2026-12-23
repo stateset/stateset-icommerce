@@ -476,6 +476,127 @@ export const repositoryCommands = Object.freeze({
     entity: 'purchaseOrder',
     payload: (p) => fields(p, ['purchaseOrderId']),
   },
+  update_supplier: {
+    capability: 'suppliers.update',
+    entity: 'supplier',
+    payload: (p) => ({
+      supplier_id: p.supplierId,
+      changes: {
+        ...fields(p, [
+          'name',
+          'contactName',
+          'email',
+          'phone',
+          'website',
+          'address',
+          'city',
+          'state',
+          'postalCode',
+          'country',
+          'taxId',
+          'currency',
+          'leadTimeDays',
+          'minimumOrder',
+          'isActive',
+          'notes',
+        ]),
+        ...(p.paymentTerms !== undefined
+          ? {
+              payment_terms: p.paymentTerms === '2_10_net_30' ? 'two_ten_net30' : p.paymentTerms,
+            }
+          : {}),
+      },
+    }),
+  },
+  update_purchase_order: {
+    capability: 'procurement.update',
+    entity: 'purchaseOrder',
+    payload: (p) => ({
+      purchase_order_id: p.purchaseOrderId,
+      changes: {
+        ...fields(p, [
+          'expectedDate',
+          'shipToAddress',
+          'shipToCity',
+          'shipToState',
+          'shipToPostalCode',
+          'shipToCountry',
+          'taxAmount',
+          'shippingCost',
+          'discountAmount',
+          'notes',
+          'supplierNotes',
+          'supplierReference',
+        ]),
+        ...(p.paymentTerms !== undefined
+          ? {
+              payment_terms: p.paymentTerms === '2_10_net_30' ? 'two_ten_net30' : p.paymentTerms,
+            }
+          : {}),
+      },
+    }),
+  },
+  acknowledge_purchase_order: {
+    capability: 'procurement.acknowledge',
+    entity: 'purchaseOrder',
+    payload: (p) => fields(p, ['purchaseOrderId', 'supplierReference']),
+  },
+  hold_purchase_order: {
+    capability: 'procurement.hold',
+    entity: 'purchaseOrder',
+    payload: (p) => fields(p, ['purchaseOrderId']),
+  },
+  complete_purchase_order: {
+    capability: 'procurement.complete',
+    entity: 'purchaseOrder',
+    payload: (p) => fields(p, ['purchaseOrderId']),
+  },
+  add_purchase_order_item: {
+    capability: 'procurement.item.add',
+    entity: 'item',
+    payload: (p) => ({
+      purchase_order_id: p.purchaseOrderId,
+      item: {
+        sku: p.sku,
+        name: p.name,
+        quantity: exactQuantity(p.quantity),
+        unit_cost: p.unitCost,
+        ...fields(p, [
+          'supplierSku',
+          'unitOfMeasure',
+          'taxAmount',
+          'discountAmount',
+          'expectedDate',
+          'notes',
+        ]),
+      },
+    }),
+  },
+  update_purchase_order_item: {
+    capability: 'procurement.item.update',
+    entity: 'item',
+    payload: (p) => ({
+      item_id: p.itemId,
+      item: {
+        sku: p.sku,
+        name: p.name,
+        quantity: exactQuantity(p.quantity),
+        unit_cost: p.unitCost,
+        ...fields(p, [
+          'supplierSku',
+          'unitOfMeasure',
+          'taxAmount',
+          'discountAmount',
+          'expectedDate',
+          'notes',
+        ]),
+      },
+    }),
+  },
+  remove_purchase_order_item: {
+    capability: 'procurement.item.remove',
+    payload: (p) => fields(p, ['itemId']),
+  },
   create_channel: {
     capability: 'channels.create',
     entity: 'channel',
