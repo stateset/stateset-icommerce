@@ -21,6 +21,10 @@
         "className": "Analytics"
       },
       {
+        "getter": "approvals",
+        "className": "Approvals"
+      },
+      {
         "getter": "backorder",
         "className": "Backorders"
       },
@@ -143,6 +147,10 @@
       {
         "getter": "orders",
         "className": "Orders"
+      },
+      {
+        "getter": "outbox",
+        "className": "Outbox"
       },
       {
         "getter": "paymentObligations",

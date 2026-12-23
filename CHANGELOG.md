@@ -6,6 +6,18 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Full-Stack Kernel Approvals & Durable Outbox Control Plane (Node, Python, Go, MCP/CLI)**
+  (`bindings/node/src/domains/{approvals,outbox}.rs`,
+  `bindings/python/src/domains/{approvals,outbox}.rs`,
+  `bindings/go/src/kernel.rs`, `bindings/go/stateset/{kernel,stateset}.go`,
+  `cli/src/tools/audit.js`, `crates/stateset-core/src/models/host_effect_commands.json`,
+  `kernel/host-effects.json`):
+  - Exposed full `Approvals` (8/8 methods: `create`, `get`, `get_by_idempotency_key`, `list`, `approve`, `deny`, `expire_stale`, `evidence_for`) and `Outbox` (9/9 portable methods: `pending`, `claim_pending`, `mark_published_by`, `record_failure_by`, `dead_letters`, `redrive_dead_letter`, `delivery_health`, `mark_published`, `record_failure`) operator APIs across **Node.js**, **Python**, and **Go**, lifting gated binding parity to **98.7% (Node) / 98.9% (Python) / 98.9% (Go)** with zero gaps vs Node.
+  - Added `approvals` and `outbox` to `OPERATOR_ONLY_MODULES` in `bindings/node/scripts/generate-tool-descriptors.mjs` so auto-generated native agent toolkits never expose operator approval or outbox mutations directly to models.
+  - Added 7 preview-by-default MCP/CLI tools in the `audit` domain (`kernel_list_approvals`, `kernel_get_approval`, `kernel_create_approval`, `kernel_decide_approval`, `outbox_delivery_health`, `outbox_list_dead_letters`, `outbox_redrive_dead_letter`), with the 3 mutating tools governed through native Trust Kernel host effects (`host.kernel_create_approval`, `host.kernel_decide_approval`, `host.outbox_redrive_dead_letter`) enforcing fail-closed operator-principal identity binding (`528/528` governed MCP mutations).
+
 ## [2.8.0] - 2026-12-22
 
 [Release notes](docs/releases/2.8.0.md)

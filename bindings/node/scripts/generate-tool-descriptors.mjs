@@ -125,7 +125,7 @@ const READ_ONLY_OVERRIDES = {
  * list of method names did not do that: nine `kernelAudit` methods (state
  * proof export, checkpoint signing, finality anchoring) became model tools.
  */
-const OPERATOR_ONLY_MODULES = new Set(['kernelAudit']);
+const OPERATOR_ONLY_MODULES = new Set(['kernelAudit', 'approvals', 'outbox']);
 
 /** Tools excluded by name even though the parser could describe them. */
 const SKIPPED_TOOLS = new Set(['payments.routeCard']);

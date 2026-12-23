@@ -1345,10 +1345,10 @@
         "bindings/go/stateset/crypto.go",
         "bindings/go/stateset/models.go"
       ],
-      "exportedTypeCount": 727,
-      "apiTypeCount": 70,
-      "rootAccessorCount": 84,
-      "apiMethodCount": 1249,
+      "exportedTypeCount": 730,
+      "apiTypeCount": 72,
+      "rootAccessorCount": 86,
+      "apiMethodCount": 1266,
       "exportedTypes": [
         "A2AAgentMessage",
         "A2AAgentMessageFilter",
@@ -1406,6 +1406,7 @@
         "ApplyPrepaymentInput",
         "ApplyPromotionsRequest",
         "ApplyVendorCreditInput",
+        "ApprovalsAPI",
         "ArAgingSummary",
         "ArCreditMemo",
         "ArPaymentApplication",
@@ -1711,6 +1712,7 @@
         "JournalEntry",
         "JournalEntryLine",
         "KernelAuditAPI",
+        "KernelOutboxHealth",
         "LocationFilter",
         "LocationInventory",
         "LocationInventoryFilter",
@@ -1747,6 +1749,7 @@
         "OrdersAPI",
         "OrderStatus",
         "OrderStatusBreakdown",
+        "OutboxAPI",
         "PackTask",
         "PackTaskFilter",
         "PaidMembershipRenewalInput",
@@ -2083,6 +2086,7 @@
         "AccountsReceivableAPI",
         "ActivityLogsAPI",
         "AnalyticsAPI",
+        "ApprovalsAPI",
         "BackorderAPI",
         "BOMAPI",
         "CartsAPI",
@@ -2111,6 +2115,7 @@
         "LoyaltyAPI",
         "MaintenanceAPI",
         "OrdersAPI",
+        "OutboxAPI",
         "PaymentObligationsAPI",
         "PaymentsAPI",
         "PrepaymentsAPI",
@@ -2176,6 +2181,7 @@
         "Agent",
         "Analytics",
         "ApplyCartPromotions",
+        "Approvals",
         "Backend",
         "Backorder",
         "BeginKernelHostEffect",
@@ -2214,6 +2220,7 @@
         "Maintenance",
         "MetricsSnapshot",
         "Orders",
+        "Outbox",
         "PaymentObligations",
         "Payments",
         "Prepayments",
@@ -2607,6 +2614,38 @@
         {
           "receiver": "AnalyticsAPI",
           "name": "RevenueForecast"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "Approve"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "Create"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "Deny"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "EvidenceFor"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "ExpireStale"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "Get"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "GetByIdempotencyKey"
+        },
+        {
+          "receiver": "ApprovalsAPI",
+          "name": "List"
         },
         {
           "receiver": "BackorderAPI",
@@ -4655,6 +4694,42 @@
         {
           "receiver": "OrdersAPI",
           "name": "UpdateStatus"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "ClaimPending"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "DeadLetters"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "DeliveryHealth"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "MarkPublished"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "MarkPublishedBy"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "Pending"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "RecordFailure"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "RecordFailureBy"
+        },
+        {
+          "receiver": "OutboxAPI",
+          "name": "RedriveDeadLetter"
         },
         {
           "receiver": "PaymentObligationsAPI",
@@ -7389,7 +7464,7 @@
         "langchain"
       ],
       "moduleCount": 7,
-      "publicSymbolCount": 393,
+      "publicSymbolCount": 398,
       "helperModules": [
         "agent_toolkit",
         "autogen",
@@ -7412,6 +7487,8 @@
         "AgentValidationResponse",
         "AgentValidationStatus",
         "Analytics",
+        "ApprovalRequest",
+        "Approvals",
         "ArPaymentApplication",
         "AssetDisposal",
         "BackorderAllocation",
@@ -7572,6 +7649,8 @@
         "Invoices",
         "jcs_canonicalize",
         "KernelAudit",
+        "KernelOutboxEvent",
+        "KernelOutboxHealth",
         "LocationBatchError",
         "LocationBatchResult",
         "LocationInventory",
@@ -7598,6 +7677,7 @@
         "Orders",
         "OrderSearchResult",
         "OrderStatusBreakdown",
+        "Outbox",
         "PackTask",
         "PairStationResult",
         "payload_plain_hash",

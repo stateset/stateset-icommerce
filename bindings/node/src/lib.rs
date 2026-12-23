@@ -246,6 +246,12 @@ fn parse_id_list<T: From<uuid::Uuid>>(
         .transpose()
 }
 
+/// Parse a required UUID string, refusing malformed inputs with `VALIDATION`.
+fn parse_uuid(value: &str, what: &str) -> Result<uuid::Uuid> {
+    uuid::Uuid::parse_str(value)
+        .map_err(|_| coded(ErrCode::Validation, format!("Invalid {what} UUID '{value}'")))
+}
+
 /// Parse an optional ISO-4217 currency, refusing an unknown code with
 /// `VALIDATION` rather than silently pricing the record in the store default.
 fn parse_optional_currency(value: Option<String>) -> Result<Option<CurrencyCode>> {
@@ -645,6 +651,18 @@ impl Commerce {
     #[napi(getter)]
     pub fn kernel_audit(&self) -> KernelAudit {
         KernelAudit { commerce: self.inner.clone() }
+    }
+
+    /// Operator API for the persistent multi-agent approval queue.
+    #[napi(getter)]
+    pub fn approvals(&self) -> Approvals {
+        Approvals { commerce: self.inner.clone() }
+    }
+
+    /// Operator API for the durable transactional `kernel_outbox`.
+    #[napi(getter)]
+    pub fn outbox(&self) -> Outbox {
+        Outbox { commerce: self.inner.clone() }
     }
 
     /// Get the orders API
@@ -1162,6 +1180,7 @@ mod domains {
     mod activity_logs;
     mod agent;
     mod analytics;
+    mod approvals;
     mod backorders;
     mod bom;
     mod carts;
@@ -1191,6 +1210,7 @@ mod domains {
     mod lots;
     mod loyalty;
     mod orders;
+    mod outbox;
     mod payment_obligations;
     mod payments;
     mod pqc_strict;
@@ -1238,6 +1258,7 @@ mod domains {
     pub(crate) use activity_logs::*;
     pub(crate) use agent::*;
     pub(crate) use analytics::*;
+    pub(crate) use approvals::*;
     pub(crate) use backorders::*;
     pub(crate) use bom::*;
     pub(crate) use carts::*;
@@ -1267,6 +1288,7 @@ mod domains {
     pub(crate) use lots::*;
     pub(crate) use loyalty::*;
     pub(crate) use orders::*;
+    pub(crate) use outbox::*;
     pub(crate) use payment_obligations::*;
     pub(crate) use payments::*;
     pub(crate) use pqc_strict::*;

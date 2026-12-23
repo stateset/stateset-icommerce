@@ -5,26 +5,26 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1066 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1073 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 218 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 597 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 604 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1081 | every domain |
+| all | 1088 | every domain |
 | checkout | 170 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 218 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 253 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 190 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
-| agents | 262 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
+| agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
 expose every tool in their domains, whatever its tier, plus the agentic runtime tools.
@@ -80,7 +80,7 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [loyalty](#loyalty) | extended | 8 |
 | [fraud](#fraud) | extended | 6 |
 | [connectors](#connectors) | extended | 11 |
-| [audit](#audit) | extended | 9 |
+| [audit](#audit) | extended | 16 |
 | [proofs](#proofs) | extended | 7 |
 | [circuit-breaker](#circuit-breaker) | experimental | 8 |
 | [checkout](#checkout) | experimental | 8 |
@@ -1040,6 +1040,13 @@ Tier: **extended**
 | `audit_verify_pq_finality` | extended | read | Verify a dual-family post-quantum hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1: ML-DSA-87 lattice + LMS-SHA256/SLH-DSA-SHA2-128s hash-based witness quorum) completely offline. |
 | `audit_list_pq_finality_checkpoints` | extended | read | List durably anchored dual-family post-quantum hard-finality checkpoints (ML-DSA-87 + SLH-DSA-SHA2-128s) persisted in the store kernel audit chain, ordered from highest epoch descending. |
 | `audit_anchor_pq_finality` | extended | admin | Verify and durably anchor a dual-family post-quantum hard-finality checkpoint (VES_PQ_FINALITY_SHA384_V1) into the store kernel audit chain. Preview-only by default; pass --apply to persist. Enforces strict CNSA 2.0 dual-family quorum, SHA-384 chain continuity, and equivocation protection. |
+| `kernel_list_approvals` | extended | read | List persistent multi-agent approval queue requests with optional status, requester, tenant, store, or command filters. |
+| `kernel_get_approval` | extended | read | Fetch one persistent kernel approval request by UUID or idempotency key, optionally including minted ApprovalEvidence for approved requests. |
+| `kernel_create_approval` | extended | write | Enqueue a persistent multi-agent approval request for a policy-gated command. Preview-only by default; pass --apply to persist. |
+| `kernel_decide_approval` | extended | admin | Approve or deny a pending persistent kernel approval request. Enforces non-self-approval fail-closed and mints ApprovalEvidence on approval. Preview-only by default; pass --apply to persist. |
+| `outbox_delivery_health` | extended | read | Return live durable transactional kernel_outbox counts (ready, leased, delayed, dead_lettered, published, pending_total). |
+| `outbox_list_dead_letters` | extended | read | List dead-lettered durable kernel_outbox events awaiting operator inspection or redrive. |
+| `outbox_redrive_dead_letter` | extended | admin | Return a dead-lettered durable kernel_outbox event back to the ready delivery queue. Preview-only by default; pass --apply to mutate. |
 
 ## proofs
 

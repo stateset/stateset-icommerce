@@ -61,6 +61,26 @@ extern int stateset_agent_validate(StateSetHandle handle, const char* agent_json
 extern char* stateset_agent_identity(StateSetHandle handle, const char* agent_json, const char* authority_json);
 extern char* stateset_agent_preview_intent(StateSetHandle handle, const char* agent_json, const char* authority_json, const char* intent_json);
 extern char* stateset_agent_apply_intent(StateSetHandle handle, const char* agent_json, const char* authority_json, const char* intent_json);
+
+// Persistent kernel approvals & durable transactional outbox operator APIs
+extern char* stateset_approvals_create(StateSetHandle handle, const char* input_json);
+extern char* stateset_approvals_get(StateSetHandle handle, const char* id);
+extern char* stateset_approvals_get_by_idempotency_key(StateSetHandle handle, const char* idempotency_key);
+extern char* stateset_approvals_list(StateSetHandle handle, const char* filter_json);
+extern char* stateset_approvals_approve(StateSetHandle handle, const char* id, const char* decision_json);
+extern char* stateset_approvals_deny(StateSetHandle handle, const char* id, const char* decision_json);
+extern char* stateset_approvals_expire_stale(StateSetHandle handle, const char* now_rfc3339);
+extern char* stateset_approvals_evidence_for(StateSetHandle handle, const char* id);
+
+extern char* stateset_outbox_pending(StateSetHandle handle, uint32_t limit);
+extern char* stateset_outbox_claim_pending(StateSetHandle handle, const char* worker_id, uint32_t limit, uint32_t lease_seconds);
+extern char* stateset_outbox_mark_published_by(StateSetHandle handle, const char* id, const char* lease_token);
+extern char* stateset_outbox_record_failure_by(StateSetHandle handle, const char* id, const char* lease_token, const char* error_message, uint32_t retry_after_seconds, uint32_t max_attempts);
+extern char* stateset_outbox_dead_letters(StateSetHandle handle, uint32_t limit);
+extern char* stateset_outbox_redrive_dead_letter(StateSetHandle handle, const char* id, int reset_attempts);
+extern char* stateset_outbox_delivery_health(StateSetHandle handle);
+extern int stateset_outbox_mark_published(StateSetHandle handle, const char* id);
+extern int stateset_outbox_record_failure(StateSetHandle handle, const char* id, const char* error_message);
 */
 import "C"
 
@@ -874,4 +894,272 @@ func (r *EconomicAgentRuntime) ApplyIntent(intentJSON string) (string, error) {
 	defer C.free(unsafe.Pointer(cIntent))
 
 	return rawJSONResult(C.stateset_agent_apply_intent(r.commerce.handle, cAgent, cAuth, cIntent))
+}
+
+// =============================================================================
+// Persistent Multi-Agent Approvals Operator API
+// =============================================================================
+
+// ApprovalsAPI provides operator access to the persistent multi-agent approval queue.
+type ApprovalsAPI struct {
+	commerce *Commerce
+}
+
+// Create creates a new pending approval request from CreateApprovalRequest JSON.
+func (api *ApprovalsAPI) Create(inputJSON string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cInput := C.CString(inputJSON)
+	defer C.free(unsafe.Pointer(cInput))
+	return rawJSONResult(C.stateset_approvals_create(api.commerce.handle, cInput))
+}
+
+// Get fetches one approval request by UUID as JSON (or "null" when absent).
+func (api *ApprovalsAPI) Get(id string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cID := C.CString(id)
+	defer C.free(unsafe.Pointer(cID))
+	return rawJSONResult(C.stateset_approvals_get(api.commerce.handle, cID))
+}
+
+// GetByIdempotencyKey fetches one approval request by command idempotency key as JSON.
+func (api *ApprovalsAPI) GetByIdempotencyKey(idempotencyKey string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cKey := C.CString(idempotencyKey)
+	defer C.free(unsafe.Pointer(cKey))
+	return rawJSONResult(C.stateset_approvals_get_by_idempotency_key(api.commerce.handle, cKey))
+}
+
+// List lists approval requests matching optional ApprovalFilter JSON.
+func (api *ApprovalsAPI) List(filterJSON string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cFilter := C.CString(filterJSON)
+	defer C.free(unsafe.Pointer(cFilter))
+	return rawJSONResult(C.stateset_approvals_list(api.commerce.handle, cFilter))
+}
+
+// Approve approves a pending, unexpired request (rejects self-approval fail-closed).
+func (api *ApprovalsAPI) Approve(id, decisionJSON string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cID := C.CString(id)
+	cDec := C.CString(decisionJSON)
+	defer C.free(unsafe.Pointer(cID))
+	defer C.free(unsafe.Pointer(cDec))
+	return rawJSONResult(C.stateset_approvals_approve(api.commerce.handle, cID, cDec))
+}
+
+// Deny denies a pending, unexpired request (rejects self-denial fail-closed).
+func (api *ApprovalsAPI) Deny(id, decisionJSON string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cID := C.CString(id)
+	cDec := C.CString(decisionJSON)
+	defer C.free(unsafe.Pointer(cID))
+	defer C.free(unsafe.Pointer(cDec))
+	return rawJSONResult(C.stateset_approvals_deny(api.commerce.handle, cID, cDec))
+}
+
+// ExpireStale transitions pending requests whose expires_at <= nowRFC3339 to expired.
+func (api *ApprovalsAPI) ExpireStale(nowRFC3339 string) (uint64, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return 0, ErrNullHandle
+	}
+	cNow := C.CString(nowRFC3339)
+	defer C.free(unsafe.Pointer(cNow))
+	raw, err := rawJSONResult(C.stateset_approvals_expire_stale(api.commerce.handle, cNow))
+	if err != nil {
+		return 0, err
+	}
+	var count uint64
+	if err := json.Unmarshal([]byte(raw), &count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// EvidenceFor mints ApprovalEvidence JSON for an approved, unexpired request.
+func (api *ApprovalsAPI) EvidenceFor(id string) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cID := C.CString(id)
+	defer C.free(unsafe.Pointer(cID))
+	return rawJSONResult(C.stateset_approvals_evidence_for(api.commerce.handle, cID))
+}
+
+// =============================================================================
+// Durable Transactional Outbox Operator API
+// =============================================================================
+
+// OutboxAPI provides operator access to the durable transactional kernel_outbox.
+type OutboxAPI struct {
+	commerce *Commerce
+}
+
+// KernelOutboxHealth describes live delivery counts of the durable kernel_outbox.
+type KernelOutboxHealth struct {
+	Ready        uint64 `json:"ready"`
+	Leased       uint64 `json:"leased"`
+	Delayed      uint64 `json:"delayed"`
+	DeadLettered uint64 `json:"dead_lettered"`
+	Published    uint64 `json:"published"`
+}
+
+// Pending returns unpublished, deliverable outbox events as JSON.
+func (api *OutboxAPI) Pending(limit uint32) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	return rawJSONResult(C.stateset_outbox_pending(api.commerce.handle, C.uint32_t(limit)))
+}
+
+// ClaimPending atomically claims deliverable outbox events with a lease owned by an opaque token.
+func (api *OutboxAPI) ClaimPending(workerID string, limit, leaseSeconds uint32) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	cWorker := C.CString(workerID)
+	defer C.free(unsafe.Pointer(cWorker))
+	return rawJSONResult(C.stateset_outbox_claim_pending(
+		api.commerce.handle,
+		cWorker,
+		C.uint32_t(limit),
+		C.uint32_t(leaseSeconds),
+	))
+}
+
+// MarkPublishedBy acknowledges a leased outbox event using its opaque lease_owner token.
+func (api *OutboxAPI) MarkPublishedBy(id, leaseToken string) (bool, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return false, ErrNullHandle
+	}
+	cID := C.CString(id)
+	cTok := C.CString(leaseToken)
+	defer C.free(unsafe.Pointer(cID))
+	defer C.free(unsafe.Pointer(cTok))
+	raw, err := rawJSONResult(C.stateset_outbox_mark_published_by(api.commerce.handle, cID, cTok))
+	if err != nil {
+		return false, err
+	}
+	var ack bool
+	if err := json.Unmarshal([]byte(raw), &ack); err != nil {
+		return false, err
+	}
+	return ack, nil
+}
+
+// RecordFailureBy releases a failed lease, schedules backoff, or dead-letters after maxAttempts.
+func (api *OutboxAPI) RecordFailureBy(
+	id, leaseToken, errorMessage string,
+	retryAfterSeconds, maxAttempts uint32,
+) (bool, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return false, ErrNullHandle
+	}
+	cID := C.CString(id)
+	cTok := C.CString(leaseToken)
+	cErr := C.CString(errorMessage)
+	defer C.free(unsafe.Pointer(cID))
+	defer C.free(unsafe.Pointer(cTok))
+	defer C.free(unsafe.Pointer(cErr))
+	raw, err := rawJSONResult(C.stateset_outbox_record_failure_by(
+		api.commerce.handle,
+		cID,
+		cTok,
+		cErr,
+		C.uint32_t(retryAfterSeconds),
+		C.uint32_t(maxAttempts),
+	))
+	if err != nil {
+		return false, err
+	}
+	var updated bool
+	if err := json.Unmarshal([]byte(raw), &updated); err != nil {
+		return false, err
+	}
+	return updated, nil
+}
+
+// DeadLetters inspects dead-lettered outbox events as JSON.
+func (api *OutboxAPI) DeadLetters(limit uint32) (string, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return "", ErrNullHandle
+	}
+	return rawJSONResult(C.stateset_outbox_dead_letters(api.commerce.handle, C.uint32_t(limit)))
+}
+
+// RedriveDeadLetter returns a dead-lettered event to the ready queue.
+func (api *OutboxAPI) RedriveDeadLetter(id string, resetAttempts bool) (bool, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return false, ErrNullHandle
+	}
+	cID := C.CString(id)
+	defer C.free(unsafe.Pointer(cID))
+	resetInt := C.int(0)
+	if resetAttempts {
+		resetInt = 1
+	}
+	raw, err := rawJSONResult(C.stateset_outbox_redrive_dead_letter(api.commerce.handle, cID, resetInt))
+	if err != nil {
+		return false, err
+	}
+	var redriven bool
+	if err := json.Unmarshal([]byte(raw), &redriven); err != nil {
+		return false, err
+	}
+	return redriven, nil
+}
+
+// DeliveryHealth returns live delivery counts of the durable kernel_outbox.
+func (api *OutboxAPI) DeliveryHealth() (*KernelOutboxHealth, error) {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return nil, ErrNullHandle
+	}
+	raw, err := rawJSONResult(C.stateset_outbox_delivery_health(api.commerce.handle))
+	if err != nil {
+		return nil, err
+	}
+	var health KernelOutboxHealth
+	if err := json.Unmarshal([]byte(raw), &health); err != nil {
+		return nil, err
+	}
+	return &health, nil
+}
+
+// MarkPublished acknowledges an unleased, never-scheduled outbox event.
+func (api *OutboxAPI) MarkPublished(id string) error {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return ErrNullHandle
+	}
+	cID := C.CString(id)
+	defer C.free(unsafe.Pointer(cID))
+	if rc := C.stateset_outbox_mark_published(api.commerce.handle, cID); rc != 0 {
+		return lastKernelError()
+	}
+	return nil
+}
+
+// RecordFailure records a failure on an unleased, never-scheduled outbox event.
+func (api *OutboxAPI) RecordFailure(id, errorMessage string) error {
+	if api.commerce == nil || api.commerce.handle == nil {
+		return ErrNullHandle
+	}
+	cID := C.CString(id)
+	cErr := C.CString(errorMessage)
+	defer C.free(unsafe.Pointer(cID))
+	defer C.free(unsafe.Pointer(cErr))
+	if rc := C.stateset_outbox_record_failure(api.commerce.handle, cID, cErr); rc != 0 {
+		return lastKernelError()
+	}
+	return nil
 }

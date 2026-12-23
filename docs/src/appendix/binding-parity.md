@@ -41,16 +41,16 @@ described as supported for production. A binding moves up a tier by being added 
 
 | Binding | Tier | Evidence | Gated | Exposed | Coverage | Parity vs Node |
 | --- | --- | --- | --- | --- | --- | --- |
-| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1252/1287 | 97.3% | reference |
-| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1255/1287 | 97.5% | 100% |
-| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1255/1287 | 97.5% | 100% |
-| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1287 | 4.6% | 4.5% |
-| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1287 | 6.8% | 6.8% |
-| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1287 | 5.6% | 5.5% |
-| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1287 | 14.5% | 14.7% |
-| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1287 | 0% | 0% |
-| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1287 | 4.8% | 4.7% |
-| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1287 | 0% | 0% |
+| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1269/1286 | 98.7% | reference |
+| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1272/1286 | 98.9% | 100% |
+| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1272/1286 | 98.9% | 100% |
+| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1286 | 4.6% | 4.4% |
+| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1286 | 6.8% | 6.7% |
+| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1286 | 5.6% | 5.4% |
+| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1286 | 14.5% | 14.5% |
+| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1286 | 0% | 0% |
+| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1286 | 4.8% | 4.6% |
+| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1286 | 0% | 0% |
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
 methods the binding also exposes.
@@ -59,9 +59,9 @@ methods the binding also exposes.
 
 | Binding | Host methods | Name-matched | Coverage | Unmatched host methods |
 | --- | --- | --- | --- | --- |
-| .NET | 245 | 220/1287 | 17.1% | 7 |
-| Swift | 71 | 71/1287 | 5.5% | 0 |
-| WASM | 148 | 134/1287 | 10.4% | 14 |
+| .NET | 245 | 220/1286 | 17.1% | 7 |
+| Swift | 71 | 71/1286 | 5.5% | 0 |
+| WASM | 148 | 134/1286 | 10.4% | 14 |
 
 ## Per-domain matrix
 
@@ -75,7 +75,7 @@ Cells are exposed / applicable engine methods.
 | `activity_logs` | 5 | 0 | 5/5 | 5/5 | 5/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
 | `agent` | 6 | 4 | 2/2 | 2/2 | 2/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 |
 | `analytics` | 14 | 0 | 14/14 | 14/14 | 14/14 | 3/14 | 1/14 | 3/14 | 1/14 | 0/14 | 3/14 | 0/14 |
-| `approvals` | 8 | 0 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
+| `approvals` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `backorder` | 21 | 0 | 21/21 | 21/21 | 21/21 | 2/21 | 4/21 | 2/21 | 5/21 | 0/21 | 2/21 | 0/21 |
 | `bom` | 13 | 0 | 13/13 | 13/13 | 13/13 | 0/13 | 0/13 | 0/13 | 9/13 | 0/13 | 0/13 | 0/13 |
 | `carts` | 33 | 0 | 33/33 | 33/33 | 33/33 | 3/33 | 4/33 | 3/33 | 5/33 | 0/33 | 3/33 | 0/33 |
@@ -103,7 +103,7 @@ Cells are exposed / applicable engine methods.
 | `loyalty` | 14 | 0 | 14/14 | 14/14 | 14/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 | 0/14 |
 | `maintenance` | 10 | 0 | 10/10 | 10/10 | 10/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
 | `orders` | 19 | 0 | 19/19 | 19/19 | 19/19 | 4/19 | 8/19 | 6/19 | 8/19 | 0/19 | 4/19 | 0/19 |
-| `outbox` | 10 | 0 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
+| `outbox` | 10 | 1 | 9/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 |
 | `payment_obligations` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `payments` | 33 | 0 | 29/33 | 29/33 | 29/33 | 1/33 | 1/33 | 3/33 | 1/33 | 0/33 | 1/33 | 0/33 |
 | `prepayments` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
@@ -175,6 +175,7 @@ unless `--allow-loss` is also passed. Gated bindings: `node`, `python`, `go`
 | all | `agent.executor` | returns a borrowed &SqliteKernelExecutor |
 | all | `agent.identity` | returns a borrowed &EconomicAgent |
 | all | `agent.transactions` | returns a borrowed &CanonicalTransactionApi |
+| all | `outbox.deliver_batch_with_backoff` | generic over a Rust closure (F: FnMut(&KernelOutboxEvent) -> Result<(), String>); bindings use claim_pending + mark_published_by / record_failure_by |
 
 ## Name mapping
 
@@ -533,14 +534,14 @@ None found.
 
 | Engine method | Node.js | Python | Go |
 | --- | --- | --- | --- |
-| `approve` | — | — | — |
-| `create` | — | — | — |
-| `deny` | — | — | — |
-| `evidence_for` | — | — | — |
-| `expire_stale` | — | — | — |
-| `get` | — | — | — |
-| `get_by_idempotency_key` | — | — | — |
-| `list` | — | — | — |
+| `approve` | yes | yes | yes |
+| `create` | yes | yes | yes |
+| `deny` | yes | yes | yes |
+| `evidence_for` | yes | yes | yes |
+| `expire_stale` | yes | yes | yes |
+| `get` | yes | yes | yes |
+| `get_by_idempotency_key` | yes | yes | yes |
+| `list` | yes | yes | yes |
 
 ### `commerce.backorder()`
 
@@ -1179,16 +1180,16 @@ None found.
 
 | Engine method | Node.js | Python | Go |
 | --- | --- | --- | --- |
-| `claim_pending` | — | — | — |
-| `dead_letters` | — | — | — |
-| `deliver_batch_with_backoff` | — | — | — |
-| `delivery_health` | — | — | — |
-| `mark_published` | — | — | — |
-| `mark_published_by` | — | — | — |
-| `pending` | — | — | — |
-| `record_failure` | — | — | — |
-| `record_failure_by` | — | — | — |
-| `redrive_dead_letter` | — | — | — |
+| `claim_pending` | yes | yes | yes |
+| `dead_letters` | yes | yes | yes |
+| `deliver_batch_with_backoff` | exempt | exempt | exempt |
+| `delivery_health` | yes | yes | yes |
+| `mark_published` | yes | yes | yes |
+| `mark_published_by` | yes | yes | yes |
+| `pending` | yes | yes | yes |
+| `record_failure` | yes | yes | yes |
+| `record_failure_by` | yes | yes | yes |
+| `redrive_dead_letter` | yes | yes | yes |
 
 ### `commerce.payment_obligations()`
 

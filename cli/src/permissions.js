@@ -533,6 +533,13 @@ export const TOOL_PERMISSIONS = {
   audit_verify_pq_finality: 'read',
   audit_list_pq_finality_checkpoints: 'read',
   audit_anchor_pq_finality: 'admin',
+  kernel_list_approvals: 'read',
+  kernel_get_approval: 'read',
+  kernel_create_approval: 'write',
+  kernel_decide_approval: 'admin',
+  outbox_delivery_health: 'read',
+  outbox_list_dead_letters: 'read',
+  outbox_redrive_dead_letter: 'admin',
 
   // Policy Engine
   evaluate_policy: 'read',

@@ -19,6 +19,11 @@ Example:
 from stateset_embedded.stateset_embedded import (
     Commerce,
     KernelAudit,
+    Approvals,
+    ApprovalRequest,
+    Outbox,
+    KernelOutboxEvent,
+    KernelOutboxHealth,
     EconomicAgentRuntime,
     RedSnapshot,
     MetricsSnapshot,
@@ -423,6 +428,11 @@ __version__ = "2.8.0"
 __all__ = [
     "KernelAudit",
     "EconomicAgentRuntime",
+    "Approvals",
+    "ApprovalRequest",
+    "Outbox",
+    "KernelOutboxEvent",
+    "KernelOutboxHealth",
     "RedSnapshot",
     "MetricsSnapshot",
     "CommerceHealth",

@@ -35,12 +35,12 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | Language | Ecosystem | Package | Version | Coverage | Summary |
 | --- | --- | --- | --- | --- | --- |
 | .NET | NuGet | `StateSet.Embedded` | `2.8.0` | `detailed` | 245 API methods |
-| Go | Go modules | `github.com/stateset/stateset-icommerce/bindings/go/stateset` | — | `detailed` | 1249 API methods |
+| Go | Go modules | `github.com/stateset/stateset-icommerce/bindings/go/stateset` | — | `detailed` | 1266 API methods |
 | Java | Maven | `com.stateset:embedded` | `2.8.0` | `package-manifest` | manifest coverage |
 | Kotlin | Maven | `com.stateset:embedded-kotlin` | `2.8.0` | `package-manifest` | manifest coverage |
 | Node.js | npm | `@stateset/embedded` | `2.8.0` | `detailed` | 12 export entrypoints |
 | PHP | Composer | `stateset/embedded` | `2.8.0` | `package-manifest` | manifest coverage |
-| Python | PyPI | `stateset-embedded` | `2.8.0` | `detailed` | 393 public symbols |
+| Python | PyPI | `stateset-embedded` | `2.8.0` | `detailed` | 398 public symbols |
 | Ruby | RubyGems | `stateset_embedded` | `2.8.0` | `package-manifest` | manifest coverage |
 | Swift | SwiftPM | `StateSet` | — | `detailed` | 71 API methods |
 | WASM | npm | `@stateset/embedded-wasm` | `2.8.0` | `package-manifest` | manifest coverage |
@@ -66,10 +66,10 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 
 | Metric | Value |
 | --- | --- |
-| Exported types | 727 |
-| API types | 70 |
-| Root accessors | 84 |
-| API methods | 1249 |
+| Exported types | 730 |
+| API types | 72 |
+| Root accessors | 86 |
+| API methods | 1266 |
 
 ## Go Exported Types
 
@@ -131,6 +131,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `ApplyPrepaymentInput` |
 | `ApplyPromotionsRequest` |
 | `ApplyVendorCreditInput` |
+| `ApprovalsAPI` |
 | `ArAgingSummary` |
 | `ArCreditMemo` |
 | `ArPaymentApplication` |
@@ -436,6 +437,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `JournalEntry` |
 | `JournalEntryLine` |
 | `KernelAuditAPI` |
+| `KernelOutboxHealth` |
 | `LocationFilter` |
 | `LocationInventory` |
 | `LocationInventoryFilter` |
@@ -472,6 +474,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `OrdersAPI` |
 | `OrderStatus` |
 | `OrderStatusBreakdown` |
+| `OutboxAPI` |
 | `PackTask` |
 | `PackTaskFilter` |
 | `PaidMembershipRenewalInput` |
@@ -813,6 +816,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `Agent` |
 | `Analytics` |
 | `ApplyCartPromotions` |
+| `Approvals` |
 | `Backend` |
 | `Backorder` |
 | `BeginKernelHostEffect` |
@@ -851,6 +855,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `Maintenance` |
 | `MetricsSnapshot` |
 | `Orders` |
+| `Outbox` |
 | `PaymentObligations` |
 | `Payments` |
 | `Prepayments` |
@@ -984,6 +989,14 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `AnalyticsAPI` | `ReturnMetrics` |
 | `AnalyticsAPI` | `RevenueByPeriod` |
 | `AnalyticsAPI` | `RevenueForecast` |
+| `ApprovalsAPI` | `Approve` |
+| `ApprovalsAPI` | `Create` |
+| `ApprovalsAPI` | `Deny` |
+| `ApprovalsAPI` | `EvidenceFor` |
+| `ApprovalsAPI` | `ExpireStale` |
+| `ApprovalsAPI` | `Get` |
+| `ApprovalsAPI` | `GetByIdempotencyKey` |
+| `ApprovalsAPI` | `List` |
 | `BackorderAPI` | `AllocateBackorder` |
 | `BackorderAPI` | `AutoAllocateInventory` |
 | `BackorderAPI` | `CancelBackorder` |
@@ -1496,6 +1509,15 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `OrdersAPI` | `ShipWithTracking` |
 | `OrdersAPI` | `Update` |
 | `OrdersAPI` | `UpdateStatus` |
+| `OutboxAPI` | `ClaimPending` |
+| `OutboxAPI` | `DeadLetters` |
+| `OutboxAPI` | `DeliveryHealth` |
+| `OutboxAPI` | `MarkPublished` |
+| `OutboxAPI` | `MarkPublishedBy` |
+| `OutboxAPI` | `Pending` |
+| `OutboxAPI` | `RecordFailure` |
+| `OutboxAPI` | `RecordFailureBy` |
+| `OutboxAPI` | `RedriveDeadLetter` |
 | `PaymentObligationsAPI` | `Create` |
 | `PaymentObligationsAPI` | `Dashboard` |
 | `PaymentObligationsAPI` | `Get` |
@@ -2586,6 +2608,8 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `AgentValidationResponse` |
 | `AgentValidationStatus` |
 | `Analytics` |
+| `ApprovalRequest` |
+| `Approvals` |
 | `ArPaymentApplication` |
 | `AssetDisposal` |
 | `BackorderAllocation` |
@@ -2746,6 +2770,8 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `Invoices` |
 | `jcs_canonicalize` |
 | `KernelAudit` |
+| `KernelOutboxEvent` |
+| `KernelOutboxHealth` |
 | `LocationBatchError` |
 | `LocationBatchResult` |
 | `LocationInventory` |
@@ -2772,6 +2798,7 @@ Machine-readable output lives at `artifacts/compatibility/binding-api-inventory.
 | `Orders` |
 | `OrderSearchResult` |
 | `OrderStatusBreakdown` |
+| `Outbox` |
 | `PackTask` |
 | `PairStationResult` |
 | `payload_plain_hash` |

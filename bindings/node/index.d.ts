@@ -801,6 +801,51 @@ export interface ReturnMetricsOutput {
   /** Exact base-10 total refunded, straight from the engine's `Decimal`. Prefer this field for money. */
   totalRefundedExact: string
 }
+export interface CreateApprovalRequestInput {
+  commandType: string
+  idempotencyKey: string
+  requestedBy: string
+  tenantId?: string
+  storeId?: string
+  scope?: string
+  reason?: string
+  /** Exact base-10 monetary amount string (e.g. "149.99"). */
+  amountExact?: string
+  /** ISO-4217 currency code (defaults to "USD" when `amountExact` is set). */
+  currency?: string
+  /** Optional JSON object summarizing the gated command payload. */
+  payloadSummaryJson?: string
+  /** Optional RFC 3339 expiry timestamp. */
+  expiresAt?: string
+}
+export interface ApprovalFilterInput {
+  status?: string
+  requestedBy?: string
+  tenantId?: string
+  storeId?: string
+  commandType?: string
+  limit?: number
+}
+export interface ApprovalRequestOutput {
+  id: string
+  commandType: string
+  idempotencyKey: string
+  requestedBy: string
+  tenantId?: string
+  storeId?: string
+  scope: string
+  reason?: string
+  amountExact?: string
+  currency?: string
+  payloadSummaryJson: string
+  status: string
+  decidedBy?: string
+  decisionNote?: string
+  decidedAt?: string
+  expiresAt?: string
+  createdAt: string
+  updatedAt: string
+}
 export interface CreateBackorderInput {
   orderId: string
   customerId: string
@@ -4025,6 +4070,36 @@ export interface RemoveOrderItemInput {
 export interface ShipmentLineInput {
   orderItemId: string
   quantity: number
+}
+export interface KernelOutboxEventOutput {
+  id: string
+  eventType: string
+  aggregateType: string
+  aggregateId: string
+  payloadJson: string
+  commandId?: string
+  idempotencyKey?: string
+  principalType?: string
+  principalId?: string
+  correlationId?: string
+  causationId?: string
+  createdAt: string
+  publishedAt?: string
+  attempts: number
+  lastError?: string
+  leaseOwner?: string
+  leaseExpiresAt?: string
+  nextAttemptAt?: string
+  deadLetteredAt?: string
+  tier: string
+}
+export interface KernelOutboxHealthOutput {
+  ready: number
+  leased: number
+  delayed: number
+  deadLettered: number
+  published: number
+  pendingTotal: number
 }
 export interface CreatePaymentObligationInput {
   supplierId: string
@@ -8333,6 +8408,10 @@ export declare class Commerce {
   get customers(): Customers
   /** Read-only native receipt audit access and portable bundle export. */
   get kernelAudit(): KernelAudit
+  /** Operator API for the persistent multi-agent approval queue. */
+  get approvals(): Approvals
+  /** Operator API for the durable transactional `kernel_outbox`. */
+  get outbox(): Outbox
   /** Get the orders API */
   get orders(): Orders
   /** Get the products API */
@@ -8660,6 +8739,24 @@ export declare class Analytics {
   fulfillmentMetrics(query?: AnalyticsQueryInput | undefined | null): Promise<FulfillmentMetricsOutput>
   /** Get return metrics */
   returnMetrics(query?: AnalyticsQueryInput | undefined | null): Promise<ReturnMetricsOutput>
+}
+export declare class Approvals {
+  /** Enqueue a new persistent approval request. */
+  create(input: CreateApprovalRequestInput): Promise<ApprovalRequestOutput>
+  /** Fetch one approval request by UUID. */
+  get(id: string): Promise<ApprovalRequestOutput | null>
+  /** Fetch one approval request by its command idempotency key. */
+  getByIdempotencyKey(idempotencyKey: string): Promise<ApprovalRequestOutput | null>
+  /** List persisted approval requests matching optional filters. */
+  list(filter?: ApprovalFilterInput | undefined | null): Promise<Array<ApprovalRequestOutput>>
+  /** Approve a pending, unexpired request (rejects self-approval fail-closed). */
+  approve(id: string, decidedBy: string, note?: string | undefined | null): Promise<ApprovalRequestOutput>
+  /** Deny a pending, unexpired request (rejects self-denial fail-closed). */
+  deny(id: string, decidedBy: string, note?: string | undefined | null): Promise<ApprovalRequestOutput>
+  /** Expire all pending approval requests whose `expires_at <= now`. */
+  expireStale(nowRfc3339?: string | undefined | null): Promise<number>
+  /** Mint `ApprovalEvidence` JSON for an approved, unexpired request. */
+  evidenceFor(id: string): Promise<string>
 }
 export declare class Backorders {
   /** Create a backorder */
@@ -9722,6 +9819,26 @@ export declare class Orders {
   cancelWith(id: string, input?: CancelOrderInput | undefined | null): Promise<OrderOutput>
   shipLines(id: string, trackingNumber?: string | undefined | null, lines?: Array<ShipmentLineInput> | undefined | null): Promise<OrderOutput>
   deliver(id: string): Promise<OrderOutput>
+}
+export declare class Outbox {
+  /** Return unpublished, deliverable outbox events in deterministic order. */
+  pending(limit?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>
+  /** Atomically claim deliverable events with a lease owned by an opaque `leaseOwner` token. */
+  claimPending(workerId: string, limit?: number | undefined | null, leaseSeconds?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>
+  /** Acknowledge a leased outbox event using its opaque `leaseOwner` token. */
+  markPublishedBy(id: string, leaseToken: string): Promise<boolean>
+  /** Release a failed lease, schedule a backoff retry, or dead-letter after `maxAttempts`. */
+  recordFailureBy(id: string, leaseToken: string, error: string, retryAfterSeconds: number, maxAttempts: number): Promise<boolean>
+  /** Inspect dead-lettered outbox events in deterministic order. */
+  deadLetters(limit?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>
+  /** Return a dead-lettered event to the ready queue. */
+  redriveDeadLetter(id: string, resetAttempts?: boolean | undefined | null): Promise<boolean>
+  /** Return live counts of ready, leased, delayed, dead-lettered, and published events. */
+  deliveryHealth(): Promise<KernelOutboxHealthOutput>
+  /** Acknowledge an unleased, never-scheduled event. Prefer `claimPending` + `markPublishedBy` in workers. */
+  markPublished(id: string): Promise<void>
+  /** Record a failure on an unleased, never-scheduled event. */
+  recordFailure(id: string, error: string): Promise<void>
 }
 export declare class PaymentObligations {
   /** Whether the payment-obligations backend is available on this engine build. */
@@ -13125,7 +13242,10 @@ export type KernelHostCommandType =
   | 'host.ingest_shipping_provider_webhook'
   | 'host.ingest_tax_provider_webhook'
   | 'host.install_wasm_connector'
+  | 'host.kernel_create_approval'
+  | 'host.kernel_decide_approval'
   | 'host.load_policy_file'
+  | 'host.outbox_redrive_dead_letter'
   | 'host.publish_product_catalog'
   | 'host.publish_wasm_connector'
   | 'host.refund_payment_intent'

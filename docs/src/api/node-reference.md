@@ -15,6 +15,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
 - [Sub-APIs](#sub-apis)
   - [`commerce.customers`](#commercecustomers) — `Customers`
   - [`commerce.kernelAudit`](#commercekernelaudit) — `KernelAudit`
+  - [`commerce.approvals`](#commerceapprovals) — `Approvals`
+  - [`commerce.outbox`](#commerceoutbox) — `Outbox`
   - [`commerce.orders`](#commerceorders) — `Orders`
   - [`commerce.products`](#commerceproducts) — `Products`
   - [`commerce.customObjects`](#commercecustomobjects) — `CustomObjects`
@@ -179,6 +181,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`ApplyPromotionsInput`](#applypromotionsinput)
   - [`ApplyPromotionsOutput`](#applypromotionsoutput)
   - [`ApplyVendorCreditInput`](#applyvendorcreditinput)
+  - [`ApprovalFilterInput`](#approvalfilterinput)
+  - [`ApprovalRequestOutput`](#approvalrequestoutput)
   - [`ArAgingFilterInput`](#aragingfilterinput)
   - [`ArAgingSummaryOutput`](#aragingsummaryoutput)
   - [`ArPaymentApplicationOutput`](#arpaymentapplicationoutput)
@@ -303,6 +307,7 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`CreateAgentValidationRequestInput`](#createagentvalidationrequestinput)
   - [`CreateAgentValidationResponseInput`](#createagentvalidationresponseinput)
   - [`CreateApPaymentRunInput`](#createappaymentruninput)
+  - [`CreateApprovalRequestInput`](#createapprovalrequestinput)
   - [`CreateBackorderInput`](#createbackorderinput)
   - [`CreateBillInput`](#createbillinput)
   - [`CreateBillItemInput`](#createbilliteminput)
@@ -619,6 +624,8 @@ float twins, where they still exist, are deprecated. Methods return Promises unl
   - [`KernelNativeCommandType`](#kernelnativecommandtype)
   - [`KernelOrderPaymentStatus`](#kernelorderpaymentstatus)
   - [`KernelOrderStatus`](#kernelorderstatus)
+  - [`KernelOutboxEventOutput`](#kerneloutboxeventoutput)
+  - [`KernelOutboxHealthOutput`](#kerneloutboxhealthoutput)
   - [`KernelPaymentMethodType`](#kernelpaymentmethodtype)
   - [`KernelPolicy`](#kernelpolicy)
   - [`KernelPolicyDecision`](#kernelpolicydecision)
@@ -1287,6 +1294,8 @@ JavaScript-friendly Commerce instance
 |---|---|---|
 | [`commerce.customers`](#commercecustomers) | `Customers` | Get the customers API |
 | [`commerce.kernelAudit`](#commercekernelaudit) | `KernelAudit` | Read-only native receipt audit access and portable bundle export. |
+| [`commerce.approvals`](#commerceapprovals) | `Approvals` | Operator API for the persistent multi-agent approval queue. |
+| [`commerce.outbox`](#commerceoutbox) | `Outbox` | Operator API for the durable transactional `kernel_outbox`. |
 | [`commerce.orders`](#commerceorders) | `Orders` | Get the orders API |
 | [`commerce.products`](#commerceproducts) | `Products` | Get the products API |
 | [`commerce.customObjects`](#commercecustomobjects) | `CustomObjects` | Get the custom objects API (custom states / metaobjects) |
@@ -1532,6 +1541,102 @@ Class `KernelAudit`.
 - **`listPqFinalityCheckpoints(limit?: number | undefined | null): Promise<string>`**
 
   List durably anchored dual-family PQ hard-finality checkpoints ordered by ascending epoch.
+
+### commerce.approvals
+
+Class `Approvals`.
+
+- **`create(input: CreateApprovalRequestInput): Promise<ApprovalRequestOutput>`**
+
+  Enqueue a new persistent approval request.
+
+  Types: [`CreateApprovalRequestInput`](#createapprovalrequestinput), [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`get(id: string): Promise<ApprovalRequestOutput | null>`**
+
+  Fetch one approval request by UUID.
+
+  Types: [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`getByIdempotencyKey(idempotencyKey: string): Promise<ApprovalRequestOutput | null>`**
+
+  Fetch one approval request by its command idempotency key.
+
+  Types: [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`list(filter?: ApprovalFilterInput | undefined | null): Promise<Array<ApprovalRequestOutput>>`**
+
+  List persisted approval requests matching optional filters.
+
+  Types: [`ApprovalFilterInput`](#approvalfilterinput), [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`approve(id: string, decidedBy: string, note?: string | undefined | null): Promise<ApprovalRequestOutput>`**
+
+  Approve a pending, unexpired request (rejects self-approval fail-closed).
+
+  Types: [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`deny(id: string, decidedBy: string, note?: string | undefined | null): Promise<ApprovalRequestOutput>`**
+
+  Deny a pending, unexpired request (rejects self-denial fail-closed).
+
+  Types: [`ApprovalRequestOutput`](#approvalrequestoutput)
+
+- **`expireStale(nowRfc3339?: string | undefined | null): Promise<number>`**
+
+  Expire all pending approval requests whose `expires_at <= now`.
+
+- **`evidenceFor(id: string): Promise<string>`**
+
+  Mint `ApprovalEvidence` JSON for an approved, unexpired request.
+
+### commerce.outbox
+
+Class `Outbox`.
+
+- **`pending(limit?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>`**
+
+  Return unpublished, deliverable outbox events in deterministic order.
+
+  Types: [`KernelOutboxEventOutput`](#kerneloutboxeventoutput)
+
+- **`claimPending(workerId: string, limit?: number | undefined | null, leaseSeconds?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>`**
+
+  Atomically claim deliverable events with a lease owned by an opaque `leaseOwner` token.
+
+  Types: [`KernelOutboxEventOutput`](#kerneloutboxeventoutput)
+
+- **`markPublishedBy(id: string, leaseToken: string): Promise<boolean>`**
+
+  Acknowledge a leased outbox event using its opaque `leaseOwner` token.
+
+- **`recordFailureBy(id: string, leaseToken: string, error: string, retryAfterSeconds: number, maxAttempts: number): Promise<boolean>`**
+
+  Release a failed lease, schedule a backoff retry, or dead-letter after `maxAttempts`.
+
+- **`deadLetters(limit?: number | undefined | null): Promise<Array<KernelOutboxEventOutput>>`**
+
+  Inspect dead-lettered outbox events in deterministic order.
+
+  Types: [`KernelOutboxEventOutput`](#kerneloutboxeventoutput)
+
+- **`redriveDeadLetter(id: string, resetAttempts?: boolean | undefined | null): Promise<boolean>`**
+
+  Return a dead-lettered event to the ready queue.
+
+- **`deliveryHealth(): Promise<KernelOutboxHealthOutput>`**
+
+  Return live counts of ready, leased, delayed, dead-lettered, and published events.
+
+  Types: [`KernelOutboxHealthOutput`](#kerneloutboxhealthoutput)
+
+- **`markPublished(id: string): Promise<void>`**
+
+  Acknowledge an unleased, never-scheduled event. Prefer `claimPending` + `markPublishedBy` in workers.
+
+- **`recordFailure(id: string, error: string): Promise<void>`**
+
+  Record a failure on an unleased, never-scheduled event.
 
 ### commerce.orders
 
@@ -9006,6 +9111,40 @@ Result of applying promotions
 | `targetId` | `string` |  |
 | `amount` | `string` | Exact decimal string |
 
+### ApprovalFilterInput
+
+| Field | Type | Description |
+|---|---|---|
+| `status?` | `string` |  |
+| `requestedBy?` | `string` |  |
+| `tenantId?` | `string` |  |
+| `storeId?` | `string` |  |
+| `commandType?` | `string` |  |
+| `limit?` | `number` |  |
+
+### ApprovalRequestOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `commandType` | `string` |  |
+| `idempotencyKey` | `string` |  |
+| `requestedBy` | `string` |  |
+| `tenantId?` | `string` |  |
+| `storeId?` | `string` |  |
+| `scope` | `string` |  |
+| `reason?` | `string` |  |
+| `amountExact?` | `string` | _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `currency?` | `string` |  |
+| `payloadSummaryJson` | `string` |  |
+| `status` | `string` |  |
+| `decidedBy?` | `string` |  |
+| `decisionNote?` | `string` |  |
+| `decidedAt?` | `string` |  |
+| `expiresAt?` | `string` |  |
+| `createdAt` | `string` |  |
+| `updatedAt` | `string` |  |
+
 ### ArAgingFilterInput
 
 | Field | Type | Description |
@@ -10636,6 +10775,22 @@ One of: `'active'`, `'disabled'`, `'exhausted'`, `'expired'`.
 | `paymentMethod` | `string` |  |
 | `billIds` | `Array<string>` |  |
 | `notes?` | `string` |  |
+
+### CreateApprovalRequestInput
+
+| Field | Type | Description |
+|---|---|---|
+| `commandType` | `string` |  |
+| `idempotencyKey` | `string` |  |
+| `requestedBy` | `string` |  |
+| `tenantId?` | `string` |  |
+| `storeId?` | `string` |  |
+| `scope?` | `string` |  |
+| `reason?` | `string` |  |
+| `amountExact?` | `string` | Exact base-10 monetary amount string (e.g. "149.99"). _Exact money: a base-10 decimal string; prefer it over any float twin._ |
+| `currency?` | `string` | ISO-4217 currency code (defaults to "USD" when `amountExact` is set). |
+| `payloadSummaryJson?` | `string` | Optional JSON object summarizing the gated command payload. |
+| `expiresAt?` | `string` | Optional RFC 3339 expiry timestamp. |
 
 ### CreateBackorderInput
 
@@ -14342,10 +14497,10 @@ Types: [`KernelCommandEnvelope`](#kernelcommandenvelope), [`KernelHostCommandTyp
 ### KernelHostCommandType
 
 ```ts
-type KernelHostCommandType = 'host.a2a_accept_quote' | 'host.a2a_add_rule' | 'host.a2a_batch_pay' | 'host.a2a_batch_request_quotes' | 'host.a2a_billing_start' | 'host.a2a_billing_stop' | 'host.a2a_billing_tick' | 'host.a2a_cancel_agent_subscription' | 'host.a2a_cancel_scheduled' | 'host.a2a_configure_webhooks' | 'host.a2a_counter_quote' | 'host.a2a_create_agent_subscription' | 'host.a2a_create_conditional_payment' | 'host.a2a_create_split_payment' | 'host.a2a_decline_quote' | 'host.a2a_delegate_task' | 'host.a2a_dispute_resolver_start' | 'host.a2a_dispute_resolver_tick' | 'host.a2a_escrow_process_all' | 'host.a2a_execute_split_payment' | 'host.a2a_fulfill_quote' | 'host.a2a_list_webhook_dlq' | 'host.a2a_marketplace_auto_award' | 'host.a2a_marketplace_maintenance' | 'host.a2a_notification_retry_all' | 'host.a2a_pause_agent_subscription' | 'host.a2a_pay' | 'host.a2a_pay_request' | 'host.a2a_process_subscription_billing' | 'host.a2a_provide_quote' | 'host.a2a_purge_dlq' | 'host.a2a_quarantine_failed_webhooks' | 'host.a2a_rate_agent' | 'host.a2a_register_service' | 'host.a2a_remember_interaction' | 'host.a2a_replay_dlq_entry' | 'host.a2a_replay_notification' | 'host.a2a_request_payment' | 'host.a2a_request_quote' | 'host.a2a_respond_to_feedback' | 'host.a2a_respond_to_task' | 'host.a2a_resume_agent_subscription' | 'host.a2a_revise_quote' | 'host.a2a_saga_cancel' | 'host.a2a_saga_execute' | 'host.a2a_save_checkpoint' | 'host.a2a_scatter' | 'host.a2a_schedule_action' | 'host.a2a_send_message' | 'host.a2a_send_notification' | 'host.a2a_settle_conditional_payment' | 'host.a2a_sla_enforce' | 'host.a2a_sla_enforce_all' | 'host.a2a_submit_response' | 'host.a2a_subscribe_events' | 'host.agent_attach_sla' | 'host.agent_award_rfq' | 'host.agent_broadcast_rfq' | 'host.agent_create_escrow_deal' | 'host.agent_create_runtime' | 'host.agent_create_split_deal' | 'host.agent_create_workflow' | 'host.agent_destroy_runtime' | 'host.agent_enable_settlement' | 'host.agent_execute_workflow' | 'host.agent_instant_checkout' | 'host.agent_key_generate' | 'host.agent_key_rotate' | 'host.agent_rate_counterparty' | 'host.agent_receipt_dispute' | 'host.agent_receipt_purchase' | 'host.agent_receipt_refund' | 'host.agent_receipt_release' | 'host.agent_receipt_request_payout' | 'host.agent_receipt_resolve' | 'host.agent_receipt_sweep_yield' | 'host.agent_register_service' | 'host.agent_reset_all_breakers' | 'host.agent_reset_breaker' | 'host.agent_set_dynamic_pricing' | 'host.agent_set_spending_limits' | 'host.agent_set_strategy' | 'host.agent_start_loop' | 'host.agent_stop_loop' | 'host.agent_subscribe_to_service' | 'host.agent_tick' | 'host.agent_trip_all_breakers' | 'host.agent_trip_breaker' | 'host.audit_anchor_pq_finality' | 'host.audit_export' | 'host.audit_retention' | 'host.backup_database' | 'host.cancel_payment_intent' | 'host.capture_payment_intent' | 'host.certify_wasm_connector' | 'host.checkout_with_crypto' | 'host.commit_tax_transaction' | 'host.configure_adyen_webhooks' | 'host.configure_checkout_com_webhooks' | 'host.configure_stripe_webhooks' | 'host.configure_woocommerce_webhooks' | 'host.create_payment_intent' | 'host.create_payment_link' | 'host.create_payment_settlement_batch' | 'host.create_shipping_label' | 'host.create_stablecoin_payment' | 'host.delegate_to_agent' | 'host.delete_gdpr_data' | 'host.erc8004_link_wallet' | 'host.erc8004_register_identity' | 'host.execute_wasm_connector' | 'host.export_audit_trail' | 'host.export_full_data' | 'host.export_gdpr_data' | 'host.express_checkout' | 'host.generate_1099k' | 'host.handle_fulfillment_exception' | 'host.import_csv' | 'host.import_full_data' | 'host.import_json' | 'host.import_shopify_data' | 'host.import_shopify_shadow_data' | 'host.import_woocommerce_data' | 'host.ingest_payment_provider_webhook' | 'host.ingest_shipping_provider_webhook' | 'host.ingest_tax_provider_webhook' | 'host.install_wasm_connector' | 'host.load_policy_file' | 'host.publish_product_catalog' | 'host.publish_wasm_connector' | 'host.refund_payment_intent' | 'host.register_agent_card' | 'host.register_policy_template' | 'host.restore_database' | 'host.revoke_payment_link' | 'host.sign_wasm_connector_attestation' | 'host.soc2_evidence' | 'host.sync_full' | 'host.sync_pull' | 'host.sync_push' | 'host.sync_rebase' | 'host.sync_resolve' | 'host.sync_retry_failed' | 'host.treasury_buy' | 'host.treasury_deposit' | 'host.treasury_register_token' | 'host.uninstall_wasm_connector' | 'host.vector_clear' | 'host.vector_clear_all' | 'host.vector_index_all_customers' | 'host.vector_index_all_inventory' | 'host.vector_index_all_orders' | 'host.vector_index_all_products' | 'host.vector_index_customer' | 'host.vector_index_inventory' | 'host.vector_index_order' | 'host.vector_index_product' | 'host.vector_reindex_all' | 'host.verify_agent' | 'host.void_shipping_label' | 'host.void_tax_transaction' | 'host.x402_create_payment_intent' | 'host.x402_credit_debit' | 'host.x402_credit_deposit' | 'host.x402_execute_agent_payment' | 'host.x402_record_incoming_settlement' | 'host.x402_settle_intent_onchain' | 'host.x402_sign_intent'
+type KernelHostCommandType = 'host.a2a_accept_quote' | 'host.a2a_add_rule' | 'host.a2a_batch_pay' | 'host.a2a_batch_request_quotes' | 'host.a2a_billing_start' | 'host.a2a_billing_stop' | 'host.a2a_billing_tick' | 'host.a2a_cancel_agent_subscription' | 'host.a2a_cancel_scheduled' | 'host.a2a_configure_webhooks' | 'host.a2a_counter_quote' | 'host.a2a_create_agent_subscription' | 'host.a2a_create_conditional_payment' | 'host.a2a_create_split_payment' | 'host.a2a_decline_quote' | 'host.a2a_delegate_task' | 'host.a2a_dispute_resolver_start' | 'host.a2a_dispute_resolver_tick' | 'host.a2a_escrow_process_all' | 'host.a2a_execute_split_payment' | 'host.a2a_fulfill_quote' | 'host.a2a_list_webhook_dlq' | 'host.a2a_marketplace_auto_award' | 'host.a2a_marketplace_maintenance' | 'host.a2a_notification_retry_all' | 'host.a2a_pause_agent_subscription' | 'host.a2a_pay' | 'host.a2a_pay_request' | 'host.a2a_process_subscription_billing' | 'host.a2a_provide_quote' | 'host.a2a_purge_dlq' | 'host.a2a_quarantine_failed_webhooks' | 'host.a2a_rate_agent' | 'host.a2a_register_service' | 'host.a2a_remember_interaction' | 'host.a2a_replay_dlq_entry' | 'host.a2a_replay_notification' | 'host.a2a_request_payment' | 'host.a2a_request_quote' | 'host.a2a_respond_to_feedback' | 'host.a2a_respond_to_task' | 'host.a2a_resume_agent_subscription' | 'host.a2a_revise_quote' | 'host.a2a_saga_cancel' | 'host.a2a_saga_execute' | 'host.a2a_save_checkpoint' | 'host.a2a_scatter' | 'host.a2a_schedule_action' | 'host.a2a_send_message' | 'host.a2a_send_notification' | 'host.a2a_settle_conditional_payment' | 'host.a2a_sla_enforce' | 'host.a2a_sla_enforce_all' | 'host.a2a_submit_response' | 'host.a2a_subscribe_events' | 'host.agent_attach_sla' | 'host.agent_award_rfq' | 'host.agent_broadcast_rfq' | 'host.agent_create_escrow_deal' | 'host.agent_create_runtime' | 'host.agent_create_split_deal' | 'host.agent_create_workflow' | 'host.agent_destroy_runtime' | 'host.agent_enable_settlement' | 'host.agent_execute_workflow' | 'host.agent_instant_checkout' | 'host.agent_key_generate' | 'host.agent_key_rotate' | 'host.agent_rate_counterparty' | 'host.agent_receipt_dispute' | 'host.agent_receipt_purchase' | 'host.agent_receipt_refund' | 'host.agent_receipt_release' | 'host.agent_receipt_request_payout' | 'host.agent_receipt_resolve' | 'host.agent_receipt_sweep_yield' | 'host.agent_register_service' | 'host.agent_reset_all_breakers' | 'host.agent_reset_breaker' | 'host.agent_set_dynamic_pricing' | 'host.agent_set_spending_limits' | 'host.agent_set_strategy' | 'host.agent_start_loop' | 'host.agent_stop_loop' | 'host.agent_subscribe_to_service' | 'host.agent_tick' | 'host.agent_trip_all_breakers' | 'host.agent_trip_breaker' | 'host.audit_anchor_pq_finality' | 'host.audit_export' | 'host.audit_retention' | 'host.backup_database' | 'host.cancel_payment_intent' | 'host.capture_payment_intent' | 'host.certify_wasm_connector' | 'host.checkout_with_crypto' | 'host.commit_tax_transaction' | 'host.configure_adyen_webhooks' | 'host.configure_checkout_com_webhooks' | 'host.configure_stripe_webhooks' | 'host.configure_woocommerce_webhooks' | 'host.create_payment_intent' | 'host.create_payment_link' | 'host.create_payment_settlement_batch' | 'host.create_shipping_label' | 'host.create_stablecoin_payment' | 'host.delegate_to_agent' | 'host.delete_gdpr_data' | 'host.erc8004_link_wallet' | 'host.erc8004_register_identity' | 'host.execute_wasm_connector' | 'host.export_audit_trail' | 'host.export_full_data' | 'host.export_gdpr_data' | 'host.express_checkout' | 'host.generate_1099k' | 'host.handle_fulfillment_exception' | 'host.import_csv' | 'host.import_full_data' | 'host.import_json' | 'host.import_shopify_data' | 'host.import_shopify_shadow_data' | 'host.import_woocommerce_data' | 'host.ingest_payment_provider_webhook' | 'host.ingest_shipping_provider_webhook' | 'host.ingest_tax_provider_webhook' | 'host.install_wasm_connector' | 'host.kernel_create_approval' | 'host.kernel_decide_approval' | 'host.load_policy_file' | 'host.outbox_redrive_dead_letter' | 'host.publish_product_catalog' | 'host.publish_wasm_connector' | 'host.refund_payment_intent' | 'host.register_agent_card' | 'host.register_policy_template' | 'host.restore_database' | 'host.revoke_payment_link' | 'host.sign_wasm_connector_attestation' | 'host.soc2_evidence' | 'host.sync_full' | 'host.sync_pull' | 'host.sync_push' | 'host.sync_rebase' | 'host.sync_resolve' | 'host.sync_retry_failed' | 'host.treasury_buy' | 'host.treasury_deposit' | 'host.treasury_register_token' | 'host.uninstall_wasm_connector' | 'host.vector_clear' | 'host.vector_clear_all' | 'host.vector_index_all_customers' | 'host.vector_index_all_inventory' | 'host.vector_index_all_orders' | 'host.vector_index_all_products' | 'host.vector_index_customer' | 'host.vector_index_inventory' | 'host.vector_index_order' | 'host.vector_index_product' | 'host.vector_reindex_all' | 'host.verify_agent' | 'host.void_shipping_label' | 'host.void_tax_transaction' | 'host.x402_create_payment_intent' | 'host.x402_credit_debit' | 'host.x402_credit_deposit' | 'host.x402_execute_agent_payment' | 'host.x402_record_incoming_settlement' | 'host.x402_settle_intent_onchain' | 'host.x402_sign_intent'
 ```
 
-One of: `'host.a2a_accept_quote'`, `'host.a2a_add_rule'`, `'host.a2a_batch_pay'`, `'host.a2a_batch_request_quotes'`, `'host.a2a_billing_start'`, `'host.a2a_billing_stop'`, `'host.a2a_billing_tick'`, `'host.a2a_cancel_agent_subscription'`, `'host.a2a_cancel_scheduled'`, `'host.a2a_configure_webhooks'`, `'host.a2a_counter_quote'`, `'host.a2a_create_agent_subscription'`, `'host.a2a_create_conditional_payment'`, `'host.a2a_create_split_payment'`, `'host.a2a_decline_quote'`, `'host.a2a_delegate_task'`, `'host.a2a_dispute_resolver_start'`, `'host.a2a_dispute_resolver_tick'`, `'host.a2a_escrow_process_all'`, `'host.a2a_execute_split_payment'`, `'host.a2a_fulfill_quote'`, `'host.a2a_list_webhook_dlq'`, `'host.a2a_marketplace_auto_award'`, `'host.a2a_marketplace_maintenance'`, `'host.a2a_notification_retry_all'`, `'host.a2a_pause_agent_subscription'`, `'host.a2a_pay'`, `'host.a2a_pay_request'`, `'host.a2a_process_subscription_billing'`, `'host.a2a_provide_quote'`, `'host.a2a_purge_dlq'`, `'host.a2a_quarantine_failed_webhooks'`, `'host.a2a_rate_agent'`, `'host.a2a_register_service'`, `'host.a2a_remember_interaction'`, `'host.a2a_replay_dlq_entry'`, `'host.a2a_replay_notification'`, `'host.a2a_request_payment'`, `'host.a2a_request_quote'`, `'host.a2a_respond_to_feedback'`, `'host.a2a_respond_to_task'`, `'host.a2a_resume_agent_subscription'`, `'host.a2a_revise_quote'`, `'host.a2a_saga_cancel'`, `'host.a2a_saga_execute'`, `'host.a2a_save_checkpoint'`, `'host.a2a_scatter'`, `'host.a2a_schedule_action'`, `'host.a2a_send_message'`, `'host.a2a_send_notification'`, `'host.a2a_settle_conditional_payment'`, `'host.a2a_sla_enforce'`, `'host.a2a_sla_enforce_all'`, `'host.a2a_submit_response'`, `'host.a2a_subscribe_events'`, `'host.agent_attach_sla'`, `'host.agent_award_rfq'`, `'host.agent_broadcast_rfq'`, `'host.agent_create_escrow_deal'`, `'host.agent_create_runtime'`, `'host.agent_create_split_deal'`, `'host.agent_create_workflow'`, `'host.agent_destroy_runtime'`, `'host.agent_enable_settlement'`, `'host.agent_execute_workflow'`, `'host.agent_instant_checkout'`, `'host.agent_key_generate'`, `'host.agent_key_rotate'`, `'host.agent_rate_counterparty'`, `'host.agent_receipt_dispute'`, `'host.agent_receipt_purchase'`, `'host.agent_receipt_refund'`, `'host.agent_receipt_release'`, `'host.agent_receipt_request_payout'`, `'host.agent_receipt_resolve'`, `'host.agent_receipt_sweep_yield'`, `'host.agent_register_service'`, `'host.agent_reset_all_breakers'`, `'host.agent_reset_breaker'`, `'host.agent_set_dynamic_pricing'`, `'host.agent_set_spending_limits'`, `'host.agent_set_strategy'`, `'host.agent_start_loop'`, `'host.agent_stop_loop'`, `'host.agent_subscribe_to_service'`, `'host.agent_tick'`, `'host.agent_trip_all_breakers'`, `'host.agent_trip_breaker'`, `'host.audit_anchor_pq_finality'`, `'host.audit_export'`, `'host.audit_retention'`, `'host.backup_database'`, `'host.cancel_payment_intent'`, `'host.capture_payment_intent'`, `'host.certify_wasm_connector'`, `'host.checkout_with_crypto'`, `'host.commit_tax_transaction'`, `'host.configure_adyen_webhooks'`, `'host.configure_checkout_com_webhooks'`, `'host.configure_stripe_webhooks'`, `'host.configure_woocommerce_webhooks'`, `'host.create_payment_intent'`, `'host.create_payment_link'`, `'host.create_payment_settlement_batch'`, `'host.create_shipping_label'`, `'host.create_stablecoin_payment'`, `'host.delegate_to_agent'`, `'host.delete_gdpr_data'`, `'host.erc8004_link_wallet'`, `'host.erc8004_register_identity'`, `'host.execute_wasm_connector'`, `'host.export_audit_trail'`, `'host.export_full_data'`, `'host.export_gdpr_data'`, `'host.express_checkout'`, `'host.generate_1099k'`, `'host.handle_fulfillment_exception'`, `'host.import_csv'`, `'host.import_full_data'`, `'host.import_json'`, `'host.import_shopify_data'`, `'host.import_shopify_shadow_data'`, `'host.import_woocommerce_data'`, `'host.ingest_payment_provider_webhook'`, `'host.ingest_shipping_provider_webhook'`, `'host.ingest_tax_provider_webhook'`, `'host.install_wasm_connector'`, `'host.load_policy_file'`, `'host.publish_product_catalog'`, `'host.publish_wasm_connector'`, `'host.refund_payment_intent'`, `'host.register_agent_card'`, `'host.register_policy_template'`, `'host.restore_database'`, `'host.revoke_payment_link'`, `'host.sign_wasm_connector_attestation'`, `'host.soc2_evidence'`, `'host.sync_full'`, `'host.sync_pull'`, `'host.sync_push'`, `'host.sync_rebase'`, `'host.sync_resolve'`, `'host.sync_retry_failed'`, `'host.treasury_buy'`, `'host.treasury_deposit'`, `'host.treasury_register_token'`, `'host.uninstall_wasm_connector'`, `'host.vector_clear'`, `'host.vector_clear_all'`, `'host.vector_index_all_customers'`, `'host.vector_index_all_inventory'`, `'host.vector_index_all_orders'`, `'host.vector_index_all_products'`, `'host.vector_index_customer'`, `'host.vector_index_inventory'`, `'host.vector_index_order'`, `'host.vector_index_product'`, `'host.vector_reindex_all'`, `'host.verify_agent'`, `'host.void_shipping_label'`, `'host.void_tax_transaction'`, `'host.x402_create_payment_intent'`, `'host.x402_credit_debit'`, `'host.x402_credit_deposit'`, `'host.x402_execute_agent_payment'`, `'host.x402_record_incoming_settlement'`, `'host.x402_settle_intent_onchain'`, `'host.x402_sign_intent'`.
+One of: `'host.a2a_accept_quote'`, `'host.a2a_add_rule'`, `'host.a2a_batch_pay'`, `'host.a2a_batch_request_quotes'`, `'host.a2a_billing_start'`, `'host.a2a_billing_stop'`, `'host.a2a_billing_tick'`, `'host.a2a_cancel_agent_subscription'`, `'host.a2a_cancel_scheduled'`, `'host.a2a_configure_webhooks'`, `'host.a2a_counter_quote'`, `'host.a2a_create_agent_subscription'`, `'host.a2a_create_conditional_payment'`, `'host.a2a_create_split_payment'`, `'host.a2a_decline_quote'`, `'host.a2a_delegate_task'`, `'host.a2a_dispute_resolver_start'`, `'host.a2a_dispute_resolver_tick'`, `'host.a2a_escrow_process_all'`, `'host.a2a_execute_split_payment'`, `'host.a2a_fulfill_quote'`, `'host.a2a_list_webhook_dlq'`, `'host.a2a_marketplace_auto_award'`, `'host.a2a_marketplace_maintenance'`, `'host.a2a_notification_retry_all'`, `'host.a2a_pause_agent_subscription'`, `'host.a2a_pay'`, `'host.a2a_pay_request'`, `'host.a2a_process_subscription_billing'`, `'host.a2a_provide_quote'`, `'host.a2a_purge_dlq'`, `'host.a2a_quarantine_failed_webhooks'`, `'host.a2a_rate_agent'`, `'host.a2a_register_service'`, `'host.a2a_remember_interaction'`, `'host.a2a_replay_dlq_entry'`, `'host.a2a_replay_notification'`, `'host.a2a_request_payment'`, `'host.a2a_request_quote'`, `'host.a2a_respond_to_feedback'`, `'host.a2a_respond_to_task'`, `'host.a2a_resume_agent_subscription'`, `'host.a2a_revise_quote'`, `'host.a2a_saga_cancel'`, `'host.a2a_saga_execute'`, `'host.a2a_save_checkpoint'`, `'host.a2a_scatter'`, `'host.a2a_schedule_action'`, `'host.a2a_send_message'`, `'host.a2a_send_notification'`, `'host.a2a_settle_conditional_payment'`, `'host.a2a_sla_enforce'`, `'host.a2a_sla_enforce_all'`, `'host.a2a_submit_response'`, `'host.a2a_subscribe_events'`, `'host.agent_attach_sla'`, `'host.agent_award_rfq'`, `'host.agent_broadcast_rfq'`, `'host.agent_create_escrow_deal'`, `'host.agent_create_runtime'`, `'host.agent_create_split_deal'`, `'host.agent_create_workflow'`, `'host.agent_destroy_runtime'`, `'host.agent_enable_settlement'`, `'host.agent_execute_workflow'`, `'host.agent_instant_checkout'`, `'host.agent_key_generate'`, `'host.agent_key_rotate'`, `'host.agent_rate_counterparty'`, `'host.agent_receipt_dispute'`, `'host.agent_receipt_purchase'`, `'host.agent_receipt_refund'`, `'host.agent_receipt_release'`, `'host.agent_receipt_request_payout'`, `'host.agent_receipt_resolve'`, `'host.agent_receipt_sweep_yield'`, `'host.agent_register_service'`, `'host.agent_reset_all_breakers'`, `'host.agent_reset_breaker'`, `'host.agent_set_dynamic_pricing'`, `'host.agent_set_spending_limits'`, `'host.agent_set_strategy'`, `'host.agent_start_loop'`, `'host.agent_stop_loop'`, `'host.agent_subscribe_to_service'`, `'host.agent_tick'`, `'host.agent_trip_all_breakers'`, `'host.agent_trip_breaker'`, `'host.audit_anchor_pq_finality'`, `'host.audit_export'`, `'host.audit_retention'`, `'host.backup_database'`, `'host.cancel_payment_intent'`, `'host.capture_payment_intent'`, `'host.certify_wasm_connector'`, `'host.checkout_with_crypto'`, `'host.commit_tax_transaction'`, `'host.configure_adyen_webhooks'`, `'host.configure_checkout_com_webhooks'`, `'host.configure_stripe_webhooks'`, `'host.configure_woocommerce_webhooks'`, `'host.create_payment_intent'`, `'host.create_payment_link'`, `'host.create_payment_settlement_batch'`, `'host.create_shipping_label'`, `'host.create_stablecoin_payment'`, `'host.delegate_to_agent'`, `'host.delete_gdpr_data'`, `'host.erc8004_link_wallet'`, `'host.erc8004_register_identity'`, `'host.execute_wasm_connector'`, `'host.export_audit_trail'`, `'host.export_full_data'`, `'host.export_gdpr_data'`, `'host.express_checkout'`, `'host.generate_1099k'`, `'host.handle_fulfillment_exception'`, `'host.import_csv'`, `'host.import_full_data'`, `'host.import_json'`, `'host.import_shopify_data'`, `'host.import_shopify_shadow_data'`, `'host.import_woocommerce_data'`, `'host.ingest_payment_provider_webhook'`, `'host.ingest_shipping_provider_webhook'`, `'host.ingest_tax_provider_webhook'`, `'host.install_wasm_connector'`, `'host.kernel_create_approval'`, `'host.kernel_decide_approval'`, `'host.load_policy_file'`, `'host.outbox_redrive_dead_letter'`, `'host.publish_product_catalog'`, `'host.publish_wasm_connector'`, `'host.refund_payment_intent'`, `'host.register_agent_card'`, `'host.register_policy_template'`, `'host.restore_database'`, `'host.revoke_payment_link'`, `'host.sign_wasm_connector_attestation'`, `'host.soc2_evidence'`, `'host.sync_full'`, `'host.sync_pull'`, `'host.sync_push'`, `'host.sync_rebase'`, `'host.sync_resolve'`, `'host.sync_retry_failed'`, `'host.treasury_buy'`, `'host.treasury_deposit'`, `'host.treasury_register_token'`, `'host.uninstall_wasm_connector'`, `'host.vector_clear'`, `'host.vector_clear_all'`, `'host.vector_index_all_customers'`, `'host.vector_index_all_inventory'`, `'host.vector_index_all_orders'`, `'host.vector_index_all_products'`, `'host.vector_index_customer'`, `'host.vector_index_inventory'`, `'host.vector_index_order'`, `'host.vector_index_product'`, `'host.vector_reindex_all'`, `'host.verify_agent'`, `'host.void_shipping_label'`, `'host.void_tax_transaction'`, `'host.x402_create_payment_intent'`, `'host.x402_credit_debit'`, `'host.x402_credit_deposit'`, `'host.x402_execute_agent_payment'`, `'host.x402_record_incoming_settlement'`, `'host.x402_settle_intent_onchain'`, `'host.x402_sign_intent'`.
 
 ### KernelHostEvidence
 
@@ -14423,6 +14578,42 @@ type KernelOrderStatus = 'pending' | 'confirmed' | 'processing' | 'partially_shi
 ```
 
 One of: `'pending'`, `'confirmed'`, `'processing'`, `'partially_shipped'`, `'shipped'`, `'delivered'`, `'cancelled'`, `'refunded'`.
+
+### KernelOutboxEventOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` |  |
+| `eventType` | `string` |  |
+| `aggregateType` | `string` |  |
+| `aggregateId` | `string` |  |
+| `payloadJson` | `string` |  |
+| `commandId?` | `string` |  |
+| `idempotencyKey?` | `string` |  |
+| `principalType?` | `string` |  |
+| `principalId?` | `string` |  |
+| `correlationId?` | `string` |  |
+| `causationId?` | `string` |  |
+| `createdAt` | `string` |  |
+| `publishedAt?` | `string` |  |
+| `attempts` | `number` |  |
+| `lastError?` | `string` |  |
+| `leaseOwner?` | `string` |  |
+| `leaseExpiresAt?` | `string` |  |
+| `nextAttemptAt?` | `string` |  |
+| `deadLetteredAt?` | `string` |  |
+| `tier` | `string` |  |
+
+### KernelOutboxHealthOutput
+
+| Field | Type | Description |
+|---|---|---|
+| `ready` | `number` |  |
+| `leased` | `number` |  |
+| `delayed` | `number` |  |
+| `deadLettered` | `number` |  |
+| `published` | `number` |  |
+| `pendingTotal` | `number` |  |
 
 ### KernelPaymentMethodType
 

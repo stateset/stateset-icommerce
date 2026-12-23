@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1099,
+  "totalTools": 1106,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1081
+      "count": 1088
     },
     {
       "name": "stateset-scaffold",
@@ -75,7 +75,7 @@
     },
     {
       "name": "audit",
-      "count": 9
+      "count": 16
     },
     {
       "name": "backorders",
@@ -389,7 +389,7 @@
   "permissions": [
     {
       "name": "admin",
-      "count": 103
+      "count": 105
     },
     {
       "name": "delete",
@@ -397,18 +397,18 @@
     },
     {
       "name": "read",
-      "count": 565
+      "count": 569
     },
     {
       "name": "write",
-      "count": 411
+      "count": 412
     }
   ],
   "permissionCounts": {
-    "admin": 103,
+    "admin": 105,
     "delete": 20,
-    "read": 565,
-    "write": 411
+    "read": 569,
+    "write": 412
   },
   "tools": [
     {
@@ -6784,6 +6784,42 @@
       "permission": "write"
     },
     {
+      "name": "kernel_create_approval",
+      "description": "Enqueue a persistent multi-agent approval request for a policy-gated command. Preview-only by default; pass --apply to persist.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__kernel_create_approval",
+      "policyDomain": "audit",
+      "permission": "write"
+    },
+    {
+      "name": "kernel_decide_approval",
+      "description": "Approve or deny a pending persistent kernel approval request. Enforces non-self-approval fail-closed and mints ApprovalEvidence on approval. Preview-only by default; pass --apply to persist.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__kernel_decide_approval",
+      "policyDomain": "audit",
+      "permission": "admin"
+    },
+    {
+      "name": "kernel_get_approval",
+      "description": "Fetch one persistent kernel approval request by UUID or idempotency key, optionally including minted ApprovalEvidence for approved requests.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__kernel_get_approval",
+      "policyDomain": "audit",
+      "permission": "read"
+    },
+    {
+      "name": "kernel_list_approvals",
+      "description": "List persistent multi-agent approval queue requests with optional status, requester, tenant, store, or command filters.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__kernel_list_approvals",
+      "policyDomain": "audit",
+      "permission": "read"
+    },
+    {
       "name": "link_payment_obligation_bill",
       "description": "Link an accounts-payable bill to a payment obligation.",
       "serverName": "stateset-commerce",
@@ -8266,6 +8302,33 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__open_gl_period",
       "policyDomain": "general_ledger",
+      "permission": "admin"
+    },
+    {
+      "name": "outbox_delivery_health",
+      "description": "Return live durable transactional kernel_outbox counts (ready, leased, delayed, dead_lettered, published, pending_total).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__outbox_delivery_health",
+      "policyDomain": "audit",
+      "permission": "read"
+    },
+    {
+      "name": "outbox_list_dead_letters",
+      "description": "List dead-lettered durable kernel_outbox events awaiting operator inspection or redrive.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__outbox_list_dead_letters",
+      "policyDomain": "audit",
+      "permission": "read"
+    },
+    {
+      "name": "outbox_redrive_dead_letter",
+      "description": "Return a dead-lettered durable kernel_outbox event back to the ready delivery queue. Preview-only by default; pass --apply to mutate.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__outbox_redrive_dead_letter",
+      "policyDomain": "audit",
       "permission": "admin"
     },
     {

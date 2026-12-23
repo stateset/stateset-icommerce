@@ -1205,6 +1205,323 @@ pub extern "C" fn stateset_agent_apply_intent(
     json_result(result)
 }
 
+// =============================================================================
+// Kernel Approvals & Durable Transactional Outbox Operator APIs
+// =============================================================================
+
+/// Create a pending approval request from `CreateApprovalRequest` JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_approvals_create(
+    handle: *mut CommerceHandle,
+    input_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::ApprovalRequest, String> {
+        let raw = cstr_to_string(input_json).ok_or("Missing approval request JSON")?;
+        let input: stateset_core::CreateApprovalRequest = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid CreateApprovalRequest JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce.approvals().create(&input).map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Fetch one approval request by UUID (returns JSON `null` when absent).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_approvals_get(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Option<stateset_core::ApprovalRequest>, String> {
+        let id_str = cstr_to_string(id).ok_or("Missing approval id")?;
+        let uuid: uuid::Uuid = id_str.parse().map_err(|_| "Invalid approval UUID".to_string())?;
+        use_handle(handle, |commerce| commerce.approvals().get(uuid).map_err(|e| e.to_string()))
+    })();
+    json_result(result)
+}
+
+/// Fetch one approval request by command idempotency key (returns JSON `null` when absent).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_approvals_get_by_idempotency_key(
+    handle: *mut CommerceHandle,
+    idempotency_key: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Option<stateset_core::ApprovalRequest>, String> {
+        let key = cstr_to_string(idempotency_key).ok_or("Missing idempotency key")?;
+        use_handle(handle, |commerce| {
+            commerce.approvals().get_by_idempotency_key(&key).map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// List approval requests matching optional `ApprovalFilter` JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_approvals_list(
+    handle: *mut CommerceHandle,
+    filter_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<Vec<stateset_core::ApprovalRequest>, String> {
+        let filter: stateset_core::ApprovalFilter = match cstr_to_string(filter_json) {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)
+                .map_err(|e| format!("Invalid ApprovalFilter JSON: {e}"))?,
+            _ => stateset_core::ApprovalFilter::default(),
+        };
+        use_handle(handle, |commerce| commerce.approvals().list(&filter).map_err(|e| e.to_string()))
+    })();
+    json_result(result)
+}
+
+/// Approve a pending, unexpired request (rejects self-approval fail-closed).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_approvals_approve(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+    decision_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::ApprovalRequest, String> {
+        let id_str = cstr_to_string(id).ok_or("Missing approval id")?;
+        let uuid: uuid::Uuid = id_str.parse().map_err(|_| "Invalid approval UUID".to_string())?;
+        let raw = cstr_to_string(decision_json).ok_or("Missing decision JSON")?;
+        let decision: stateset_core::ApprovalDecisionInput = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid ApprovalDecisionInput JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce.approvals().approve(uuid, &decision).map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Deny a pending, unexpired request (rejects self-denial fail-closed).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_approvals_deny(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+    decision_json: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::ApprovalRequest, String> {
+        let id_str = cstr_to_string(id).ok_or("Missing approval id")?;
+        let uuid: uuid::Uuid = id_str.parse().map_err(|_| "Invalid approval UUID".to_string())?;
+        let raw = cstr_to_string(decision_json).ok_or("Missing decision JSON")?;
+        let decision: stateset_core::ApprovalDecisionInput = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid ApprovalDecisionInput JSON: {e}"))?;
+        use_handle(handle, |commerce| {
+            commerce.approvals().deny(uuid, &decision).map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Expire pending approval requests whose `expires_at <= now` (RFC 3339 or empty for UTC now).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_approvals_expire_stale(
+    handle: *mut CommerceHandle,
+    now_rfc3339: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<u64, String> {
+        let now = match cstr_to_string(now_rfc3339) {
+            Some(raw) if !raw.trim().is_empty() => chrono::DateTime::parse_from_rfc3339(&raw)
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .map_err(|e| format!("Invalid RFC3339 timestamp: {e}"))?,
+            _ => chrono::Utc::now(),
+        };
+        use_handle(handle, |commerce| {
+            commerce.approvals().expire_stale(now).map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Mint `ApprovalEvidence` JSON for an approved, unexpired request.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_approvals_evidence_for(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<stateset_core::ApprovalEvidence, String> {
+        let id_str = cstr_to_string(id).ok_or("Missing approval id")?;
+        let uuid: uuid::Uuid = id_str.parse().map_err(|_| "Invalid approval UUID".to_string())?;
+        use_handle(handle, |commerce| {
+            commerce.approvals().evidence_for(uuid).map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Return unpublished, deliverable outbox events as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_pending(handle: *mut CommerceHandle, limit: u32) -> *mut c_char {
+    let effective_limit = if limit == 0 { 50 } else { limit };
+    let result = use_handle(handle, |commerce| {
+        commerce.outbox().pending(effective_limit).map_err(|e| e.to_string())
+    });
+    json_result(result)
+}
+
+/// Atomically claim deliverable outbox events with a lease owned by an opaque token.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_claim_pending(
+    handle: *mut CommerceHandle,
+    worker_id: *const c_char,
+    limit: u32,
+    lease_seconds: u32,
+) -> *mut c_char {
+    let result = (|| -> Result<_, String> {
+        let worker = cstr_to_string(worker_id).ok_or("Missing worker_id")?;
+        let effective_limit = if limit == 0 { 50 } else { limit };
+        let effective_lease = if lease_seconds == 0 { 60 } else { lease_seconds };
+        use_handle(handle, |commerce| {
+            commerce
+                .outbox()
+                .claim_pending(&worker, effective_limit, effective_lease)
+                .map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Acknowledge a leased outbox event using its opaque `lease_owner` token.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_mark_published_by(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+    lease_token: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<bool, String> {
+        let id_str = cstr_to_string(id).ok_or("Missing outbox event id")?;
+        let uuid: uuid::Uuid =
+            id_str.parse().map_err(|_| "Invalid outbox event UUID".to_string())?;
+        let token = cstr_to_string(lease_token).ok_or("Missing lease_token")?;
+        use_handle(handle, |commerce| {
+            commerce.outbox().mark_published_by(uuid, &token).map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Release a failed lease, schedule a retry, or dead-letter after `max_attempts`.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_record_failure_by(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+    lease_token: *const c_char,
+    error_message: *const c_char,
+    retry_after_seconds: u32,
+    max_attempts: u32,
+) -> *mut c_char {
+    let result = (|| -> Result<bool, String> {
+        let id_str = cstr_to_string(id).ok_or("Missing outbox event id")?;
+        let uuid: uuid::Uuid =
+            id_str.parse().map_err(|_| "Invalid outbox event UUID".to_string())?;
+        let token = cstr_to_string(lease_token).ok_or("Missing lease_token")?;
+        let err_msg = cstr_to_string(error_message).unwrap_or_default();
+        use_handle(handle, |commerce| {
+            commerce
+                .outbox()
+                .record_failure_by(uuid, &token, &err_msg, retry_after_seconds, max_attempts)
+                .map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Inspect dead-lettered outbox events as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_dead_letters(
+    handle: *mut CommerceHandle,
+    limit: u32,
+) -> *mut c_char {
+    let effective_limit = if limit == 0 { 50 } else { limit };
+    let result = use_handle(handle, |commerce| {
+        commerce.outbox().dead_letters(effective_limit).map_err(|e| e.to_string())
+    });
+    json_result(result)
+}
+
+/// Return a dead-lettered outbox event to the ready queue.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_redrive_dead_letter(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+    reset_attempts: c_int,
+) -> *mut c_char {
+    let result = (|| -> Result<bool, String> {
+        let id_str = cstr_to_string(id).ok_or("Missing outbox event id")?;
+        let uuid: uuid::Uuid =
+            id_str.parse().map_err(|_| "Invalid outbox event UUID".to_string())?;
+        use_handle(handle, |commerce| {
+            commerce
+                .outbox()
+                .redrive_dead_letter(uuid, reset_attempts != 0)
+                .map_err(|e| e.to_string())
+        })
+    })();
+    json_result(result)
+}
+
+/// Return live delivery health counts (`ready`, `leased`, `delayed`, `dead_lettered`, `published`).
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_delivery_health(handle: *mut CommerceHandle) -> *mut c_char {
+    let result = use_handle(handle, |commerce| {
+        commerce.outbox().delivery_health().map_err(|e| e.to_string())
+    });
+    json_result(result)
+}
+
+/// Acknowledge an unleased, never-scheduled outbox event. Returns 0 on success, -1 on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_mark_published(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+) -> c_int {
+    let result = (|| -> Result<(), String> {
+        let id_str = cstr_to_string(id).ok_or("Missing outbox event id")?;
+        let uuid: uuid::Uuid =
+            id_str.parse().map_err(|_| "Invalid outbox event UUID".to_string())?;
+        use_handle(handle, |commerce| {
+            commerce.outbox().mark_published(uuid).map_err(|e| e.to_string())
+        })
+    })();
+    match result {
+        Ok(()) => {
+            clear_last_error();
+            0
+        }
+        Err(error) => {
+            set_last_error(error);
+            -1
+        }
+    }
+}
+
+/// Record a failure on an unleased, never-scheduled outbox event. Returns 0 on success, -1 on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn stateset_outbox_record_failure(
+    handle: *mut CommerceHandle,
+    id: *const c_char,
+    error_message: *const c_char,
+) -> c_int {
+    let result = (|| -> Result<(), String> {
+        let id_str = cstr_to_string(id).ok_or("Missing outbox event id")?;
+        let uuid: uuid::Uuid =
+            id_str.parse().map_err(|_| "Invalid outbox event UUID".to_string())?;
+        let err_msg = cstr_to_string(error_message).unwrap_or_default();
+        use_handle(handle, |commerce| {
+            commerce.outbox().record_failure(uuid, &err_msg).map_err(|e| e.to_string())
+        })
+    })();
+    match result {
+        Ok(()) => {
+            clear_last_error();
+            0
+        }
+        Err(error) => {
+            set_last_error(error);
+            -1
+        }
+    }
+}
+
 #[cfg(test)]
 mod cnsa2_ffi_tests {
     use super::*;

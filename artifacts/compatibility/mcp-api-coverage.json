@@ -4,10 +4,13 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1066,
-  "totalCommerceGetters": 68,
+  "totalDomainTools": 1073,
+  "totalCommerceGetters": 70,
   "mappedCommerceGetters": 68,
-  "uncoveredCommerceGetters": [],
+  "uncoveredCommerceGetters": [
+    "approvals",
+    "outbox"
+  ],
   "staleGetterMappings": [],
   "getters": [
     {
@@ -29,6 +32,11 @@
       "getter": "analytics",
       "module": "analytics",
       "toolCount": 14
+    },
+    {
+      "getter": "approvals",
+      "module": null,
+      "toolCount": 0
     },
     {
       "getter": "backorder",
@@ -169,6 +177,11 @@
       "getter": "orders",
       "module": "orders",
       "toolCount": 6
+    },
+    {
+      "getter": "outbox",
+      "module": null,
+      "toolCount": 0
     },
     {
       "getter": "paymentObligations",

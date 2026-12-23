@@ -649,6 +649,18 @@ impl Commerce {
         KernelAudit { commerce: self.inner.clone() }
     }
 
+    /// Operator API for the persistent multi-agent approval queue.
+    #[getter]
+    fn approvals(&self) -> Approvals {
+        Approvals { commerce: self.inner.clone() }
+    }
+
+    /// Operator API for the durable transactional `kernel_outbox`.
+    #[getter]
+    fn outbox(&self) -> Outbox {
+        Outbox { commerce: self.inner.clone() }
+    }
+
     /// Get the orders API.
     #[getter]
     fn orders(&self) -> Orders {
@@ -1336,6 +1348,11 @@ fn stateset_embedded(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Core
     m.add_class::<Commerce>()?;
     m.add_class::<KernelAudit>()?;
+    m.add_class::<Approvals>()?;
+    m.add_class::<ApprovalRequest>()?;
+    m.add_class::<Outbox>()?;
+    m.add_class::<KernelOutboxEvent>()?;
+    m.add_class::<KernelOutboxHealth>()?;
     m.add_class::<EconomicAgentRuntime>()?;
     m.add_class::<RedSnapshot>()?;
     m.add_class::<MetricsSnapshot>()?;
@@ -1891,6 +1908,7 @@ mod domains {
     mod activity_logs;
     mod agent;
     mod analytics;
+    mod approvals;
     mod backorders;
     mod bom;
     mod carts;
@@ -1920,6 +1938,7 @@ mod domains {
     mod loyalty;
     mod maintenance;
     mod orders;
+    mod outbox;
     mod payment_obligations;
     mod payments;
     mod prepayments;
@@ -1964,6 +1983,7 @@ mod domains {
     pub(crate) use activity_logs::*;
     pub(crate) use agent::*;
     pub(crate) use analytics::*;
+    pub(crate) use approvals::*;
     pub(crate) use backorders::*;
     pub(crate) use bom::*;
     pub(crate) use carts::*;
@@ -1993,6 +2013,7 @@ mod domains {
     pub(crate) use loyalty::*;
     pub(crate) use maintenance::*;
     pub(crate) use orders::*;
+    pub(crate) use outbox::*;
     pub(crate) use payment_obligations::*;
     pub(crate) use payments::*;
     pub(crate) use prepayments::*;

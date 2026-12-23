@@ -15,7 +15,8 @@
       "agent.command": "generic over a Rust payload type (T: Serialize); bindings use execute_kernel_command",
       "agent.executor": "returns a borrowed &SqliteKernelExecutor",
       "agent.identity": "returns a borrowed &EconomicAgent",
-      "agent.transactions": "returns a borrowed &CanonicalTransactionApi"
+      "agent.transactions": "returns a borrowed &CanonicalTransactionApi",
+      "outbox.deliver_batch_with_backoff": "generic over a Rust closure (F: FnMut(&KernelOutboxEvent) -> Result<(), String>); bindings use claim_pending + mark_published_by / record_failure_by"
     }
   },
   "aliases": {
@@ -156,6 +157,16 @@
         "sales_summary",
         "top_customers",
         "top_products"
+      ],
+      "approvals": [
+        "approve",
+        "create",
+        "deny",
+        "evidence_for",
+        "expire_stale",
+        "get",
+        "get_by_idempotency_key",
+        "list"
       ],
       "backorder": [
         "allocate_backorder",
@@ -728,6 +739,17 @@
         "ship_lines",
         "update",
         "update_status"
+      ],
+      "outbox": [
+        "claim_pending",
+        "dead_letters",
+        "delivery_health",
+        "mark_published",
+        "mark_published_by",
+        "pending",
+        "record_failure",
+        "record_failure_by",
+        "redrive_dead_letter"
       ],
       "payment_obligations": [
         "create",
@@ -1551,6 +1573,16 @@
         "top_customers",
         "top_products"
       ],
+      "approvals": [
+        "approve",
+        "create",
+        "deny",
+        "evidence_for",
+        "expire_stale",
+        "get",
+        "get_by_idempotency_key",
+        "list"
+      ],
       "backorder": [
         "allocate_backorder",
         "auto_allocate_inventory",
@@ -2125,6 +2157,17 @@
         "ship_lines",
         "update",
         "update_status"
+      ],
+      "outbox": [
+        "claim_pending",
+        "dead_letters",
+        "delivery_health",
+        "mark_published",
+        "mark_published_by",
+        "pending",
+        "record_failure",
+        "record_failure_by",
+        "redrive_dead_letter"
       ],
       "payment_obligations": [
         "create",
@@ -2948,6 +2991,16 @@
         "top_customers",
         "top_products"
       ],
+      "approvals": [
+        "approve",
+        "create",
+        "deny",
+        "evidence_for",
+        "expire_stale",
+        "get",
+        "get_by_idempotency_key",
+        "list"
+      ],
       "backorder": [
         "allocate_backorder",
         "auto_allocate_inventory",
@@ -3522,6 +3575,17 @@
         "ship_lines",
         "update",
         "update_status"
+      ],
+      "outbox": [
+        "claim_pending",
+        "dead_letters",
+        "delivery_health",
+        "mark_published",
+        "mark_published_by",
+        "pending",
+        "record_failure",
+        "record_failure_by",
+        "redrive_dead_letter"
       ],
       "payment_obligations": [
         "create",

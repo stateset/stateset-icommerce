@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:54224189b957c90c0afedff9b71dc6eb420369e83aee55d0269b37d3e21f3502",
+  "digest": "sha256:644694224bd87d52e1369e61346541ba126f61446506de4acc7429744ebac03b",
   "counts": {
-    "total": 1081,
-    "readOnly": 556,
-    "mutations": 525,
-    "governed": 523,
+    "total": 1088,
+    "readOnly": 560,
+    "mutations": 528,
+    "governed": 526,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -5223,6 +5223,38 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "kernel_create_approval",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.kernel_create_approval",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "kernel_decide_approval",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.kernel_decide_approval",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "kernel_get_approval",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "kernel_list_approvals",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "link_payment_obligation_bill",
       "permission": "admin",
       "mutation": true,
@@ -6378,6 +6410,29 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "ledger.period.open"
+    },
+    {
+      "name": "outbox_delivery_health",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "outbox_list_dead_letters",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "outbox_redrive_dead_letter",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "host.outbox_redrive_dead_letter",
+      "execution": "host_effect",
+      "adapterDelivery": "endpoint"
     },
     {
       "name": "pair_print_station",

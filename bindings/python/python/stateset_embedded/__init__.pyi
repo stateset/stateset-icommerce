@@ -46,6 +46,122 @@ class KernelAudit:
         expected_plain_hash_hex: str,
     ) -> str: ...
 
+class ApprovalRequest:
+    id: str
+    command_type: str
+    idempotency_key: str
+    requested_by: str
+    tenant_id: Optional[str]
+    store_id: Optional[str]
+    scope: str
+    reason: Optional[str]
+    amount_exact: Optional[str]
+    currency: Optional[str]
+    payload_summary_json: str
+    status: str
+    decided_by: Optional[str]
+    decision_note: Optional[str]
+    decided_at: Optional[str]
+    expires_at: Optional[str]
+    created_at: str
+    updated_at: str
+
+class Approvals:
+    """Operator API for the persistent multi-agent approval queue."""
+    def create(
+        self,
+        command_type: str,
+        idempotency_key: str,
+        requested_by: str,
+        scope: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        store_id: Optional[str] = None,
+        reason: Optional[str] = None,
+        amount: Optional[DecimalLike] = None,
+        currency: Optional[str] = None,
+        payload_summary_json: Optional[str] = None,
+        expires_at: Optional[str] = None,
+    ) -> ApprovalRequest: ...
+    def get(self, id: str) -> Optional[ApprovalRequest]: ...
+    def get_by_idempotency_key(self, idempotency_key: str) -> Optional[ApprovalRequest]: ...
+    def list(
+        self,
+        status: Optional[str] = None,
+        requested_by: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        store_id: Optional[str] = None,
+        command_type: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> List[ApprovalRequest]: ...
+    def approve(
+        self,
+        id: str,
+        decided_by: str,
+        note: Optional[str] = None,
+    ) -> ApprovalRequest: ...
+    def deny(
+        self,
+        id: str,
+        decided_by: str,
+        note: Optional[str] = None,
+    ) -> ApprovalRequest: ...
+    def expire_stale(self, now_rfc3339: Optional[str] = None) -> int: ...
+    def evidence_for(self, id: str) -> str: ...
+
+class KernelOutboxEvent:
+    id: str
+    event_type: str
+    aggregate_type: str
+    aggregate_id: str
+    payload_json: str
+    command_id: Optional[str]
+    idempotency_key: Optional[str]
+    principal_type: Optional[str]
+    principal_id: Optional[str]
+    correlation_id: Optional[str]
+    causation_id: Optional[str]
+    created_at: str
+    published_at: Optional[str]
+    attempts: int
+    last_error: Optional[str]
+    lease_owner: Optional[str]
+    lease_expires_at: Optional[str]
+    next_attempt_at: Optional[str]
+    dead_lettered_at: Optional[str]
+    tier: str
+
+class KernelOutboxHealth:
+    ready: int
+    leased: int
+    delayed: int
+    dead_lettered: int
+    published: int
+    pending_total: int
+
+class Outbox:
+    """Operator API for the durable transactional kernel_outbox."""
+    def pending(self, limit: int = 50) -> List[KernelOutboxEvent]: ...
+    def claim_pending(
+        self,
+        worker_id: str,
+        limit: int = 50,
+        lease_seconds: int = 60,
+    ) -> List[KernelOutboxEvent]: ...
+    def mark_published_by(self, id: str, lease_token: str) -> bool: ...
+    def record_failure_by(
+        self,
+        id: str,
+        lease_token: str,
+        error: str,
+        retry_after_seconds: int,
+        max_attempts: int,
+    ) -> bool: ...
+    def dead_letters(self, limit: int = 50) -> List[KernelOutboxEvent]: ...
+    def redrive_dead_letter(self, id: str, reset_attempts: bool = True) -> bool: ...
+    def delivery_health(self) -> KernelOutboxHealth: ...
+    def mark_published(self, id: str) -> None: ...
+    def record_failure(self, id: str, error: str) -> None: ...
+
 class RedSnapshot:
     requests: int
     errors: int
@@ -175,6 +291,16 @@ class Commerce:
     @property
     def kernel_audit(self) -> KernelAudit:
         """Read-only native receipt chain audit and portable export."""
+        ...
+
+    @property
+    def approvals(self) -> Approvals:
+        """Operator API for the persistent multi-agent approval queue."""
+        ...
+
+    @property
+    def outbox(self) -> Outbox:
+        """Operator API for the durable transactional kernel_outbox."""
         ...
 
     @property

@@ -1902,9 +1902,9 @@
       "evidence": "traced: #[napi] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1252,
-      "applicableCount": 1287,
-      "coverage": 97.3,
+      "exposedCount": 1269,
+      "applicableCount": 1286,
+      "coverage": 98.7,
       "notes": null,
       "domains": {
         "commerce": {
@@ -2063,9 +2063,8 @@
           "missing": []
         },
         "approvals": {
-          "coverage": 0,
-          "exposed": [],
-          "missing": [
+          "coverage": 100,
+          "exposed": [
             "approve",
             "create",
             "deny",
@@ -2074,7 +2073,8 @@
             "get",
             "get_by_idempotency_key",
             "list"
-          ]
+          ],
+          "missing": []
         },
         "backorder": {
           "coverage": 100,
@@ -2738,12 +2738,10 @@
           "missing": []
         },
         "outbox": {
-          "coverage": 0,
-          "exposed": [],
-          "missing": [
+          "coverage": 100,
+          "exposed": [
             "claim_pending",
             "dead_letters",
-            "deliver_batch_with_backoff",
             "delivery_health",
             "mark_published",
             "mark_published_by",
@@ -2751,7 +2749,8 @@
             "record_failure",
             "record_failure_by",
             "redrive_dead_letter"
-          ]
+          ],
+          "missing": []
         },
         "payment_obligations": {
           "coverage": 100,
@@ -3639,9 +3638,9 @@
       "evidence": "traced: #[pymethods] methods -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1255,
-      "applicableCount": 1287,
-      "coverage": 97.5,
+      "exposedCount": 1272,
+      "applicableCount": 1286,
+      "coverage": 98.9,
       "notes": null,
       "domains": {
         "commerce": {
@@ -3800,9 +3799,8 @@
           "missing": []
         },
         "approvals": {
-          "coverage": 0,
-          "exposed": [],
-          "missing": [
+          "coverage": 100,
+          "exposed": [
             "approve",
             "create",
             "deny",
@@ -3811,7 +3809,8 @@
             "get",
             "get_by_idempotency_key",
             "list"
-          ]
+          ],
+          "missing": []
         },
         "backorder": {
           "coverage": 100,
@@ -4475,12 +4474,10 @@
           "missing": []
         },
         "outbox": {
-          "coverage": 0,
-          "exposed": [],
-          "missing": [
+          "coverage": 100,
+          "exposed": [
             "claim_pending",
             "dead_letters",
-            "deliver_batch_with_backoff",
             "delivery_health",
             "mark_published",
             "mark_published_by",
@@ -4488,7 +4485,8 @@
             "record_failure",
             "record_failure_by",
             "redrive_dead_letter"
-          ]
+          ],
+          "missing": []
         },
         "payment_obligations": {
           "coverage": 100,
@@ -5376,9 +5374,9 @@
       "evidence": "traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls",
       "engineBacked": true,
       "gated": true,
-      "exposedCount": 1255,
-      "applicableCount": 1287,
-      "coverage": 97.5,
+      "exposedCount": 1272,
+      "applicableCount": 1286,
+      "coverage": 98.9,
       "notes": null,
       "domains": {
         "commerce": {
@@ -5537,9 +5535,8 @@
           "missing": []
         },
         "approvals": {
-          "coverage": 0,
-          "exposed": [],
-          "missing": [
+          "coverage": 100,
+          "exposed": [
             "approve",
             "create",
             "deny",
@@ -5548,7 +5545,8 @@
             "get",
             "get_by_idempotency_key",
             "list"
-          ]
+          ],
+          "missing": []
         },
         "backorder": {
           "coverage": 100,
@@ -6212,12 +6210,10 @@
           "missing": []
         },
         "outbox": {
-          "coverage": 0,
-          "exposed": [],
-          "missing": [
+          "coverage": 100,
+          "exposed": [
             "claim_pending",
             "dead_letters",
-            "deliver_batch_with_backoff",
             "delivery_health",
             "mark_published",
             "mark_published_by",
@@ -6225,7 +6221,8 @@
             "record_failure",
             "record_failure_by",
             "redrive_dead_letter"
-          ]
+          ],
+          "missing": []
         },
         "payment_obligations": {
           "coverage": 100,
@@ -7114,7 +7111,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 59,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 4.6,
       "notes": "host (C#) layer is not traced; known in-memory fake at the host level",
       "domains": {
@@ -7291,7 +7288,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 88,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 6.8,
       "notes": "host (Java/JNI) layer is not traced",
       "domains": {
@@ -7502,7 +7499,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 72,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 5.6,
       "notes": "host (Kotlin/JNI) layer is not traced",
       "domains": {
@@ -7692,7 +7689,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 187,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 14.5,
       "notes": "engine linkage is behind an optional cargo feature",
       "domains": {
@@ -8047,7 +8044,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 0,
       "notes": "does not depend on stateset-embedded",
       "domains": {}
@@ -8059,7 +8056,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 62,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 4.8,
       "notes": "host (Swift) layer is not traced; known in-memory fake at the host level",
       "domains": {
@@ -8239,7 +8236,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 0,
       "notes": "in-memory reimplementation; does not link stateset-embedded",
       "domains": {}
@@ -8247,8 +8244,8 @@
   ],
   "parityVsReference": {
     "python": {
-      "shared": 1252,
-      "referenceExposed": 1252,
+      "shared": 1269,
+      "referenceExposed": 1269,
       "parity": 100,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8257,8 +8254,8 @@
       ]
     },
     "go": {
-      "shared": 1252,
-      "referenceExposed": 1252,
+      "shared": 1269,
+      "referenceExposed": 1269,
       "parity": 100,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
@@ -8268,8 +8265,8 @@
     },
     "dotnet": {
       "shared": 56,
-      "referenceExposed": 1252,
-      "parity": 4.5,
+      "referenceExposed": 1269,
+      "parity": 4.4,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8278,8 +8275,8 @@
     },
     "java": {
       "shared": 85,
-      "referenceExposed": 1252,
-      "parity": 6.8,
+      "referenceExposed": 1269,
+      "parity": 6.7,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8288,8 +8285,8 @@
     },
     "kotlin": {
       "shared": 69,
-      "referenceExposed": 1252,
-      "parity": 5.5,
+      "referenceExposed": 1269,
+      "parity": 5.4,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8298,8 +8295,8 @@
     },
     "php": {
       "shared": 184,
-      "referenceExposed": 1252,
-      "parity": 14.7,
+      "referenceExposed": 1269,
+      "parity": 14.5,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8308,14 +8305,14 @@
     },
     "ruby": {
       "shared": 0,
-      "referenceExposed": 1252,
+      "referenceExposed": 1269,
       "parity": 0,
       "beyondReference": []
     },
     "swift": {
       "shared": 59,
-      "referenceExposed": 1252,
-      "parity": 4.7,
+      "referenceExposed": 1269,
+      "parity": 4.6,
       "beyondReference": [
         "commerce.begin_kernel_host_effect",
         "commerce.finish_kernel_host_effect",
@@ -8324,7 +8321,7 @@
     },
     "wasm": {
       "shared": 0,
-      "referenceExposed": 1252,
+      "referenceExposed": 1269,
       "parity": 0,
       "beyondReference": []
     }
@@ -8337,7 +8334,7 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 220,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 17.1,
       "notes": null,
       "hostMethodCount": 245,
@@ -8756,7 +8753,7 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 71,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 5.5,
       "notes": null,
       "hostMethodCount": 71,
@@ -8948,7 +8945,7 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 134,
-      "applicableCount": 1287,
+      "applicableCount": 1286,
       "coverage": 10.4,
       "notes": null,
       "hostMethodCount": 148,
@@ -9227,6 +9224,11 @@
         "methodCount": 14
       },
       {
+        "className": "Approvals",
+        "domain": "approvals",
+        "methodCount": 8
+      },
+      {
         "className": "Backorders",
         "domain": "backorder",
         "methodCount": 21
@@ -9249,7 +9251,7 @@
       {
         "className": "Commerce",
         "domain": "commerce",
-        "methodCount": 91
+        "methodCount": 93
       },
       {
         "className": "CommerceEventSubscription",
@@ -9385,6 +9387,11 @@
         "className": "Orders",
         "domain": "orders",
         "methodCount": 19
+      },
+      {
+        "className": "Outbox",
+        "domain": "outbox",
+        "methodCount": 9
       },
       {
         "className": "PaymentObligations",
@@ -9599,6 +9606,16 @@
         "methodCount": 14
       },
       {
+        "className": "ApprovalRequest",
+        "domain": null,
+        "methodCount": 1
+      },
+      {
+        "className": "Approvals",
+        "domain": "approvals",
+        "methodCount": 8
+      },
+      {
         "className": "BackorderApi",
         "domain": "backorder",
         "methodCount": 21
@@ -9666,7 +9683,7 @@
       {
         "className": "Commerce",
         "domain": "commerce",
-        "methodCount": 92
+        "methodCount": 94
       },
       {
         "className": "CommerceHealth",
@@ -9934,6 +9951,16 @@
         "methodCount": 27
       },
       {
+        "className": "KernelOutboxEvent",
+        "domain": null,
+        "methodCount": 1
+      },
+      {
+        "className": "KernelOutboxHealth",
+        "domain": null,
+        "methodCount": 1
+      },
+      {
         "className": "LotsApi",
         "domain": "lots",
         "methodCount": 35
@@ -9977,6 +10004,11 @@
         "className": "Orders",
         "domain": "orders",
         "methodCount": 19
+      },
+      {
+        "className": "Outbox",
+        "domain": "outbox",
+        "methodCount": 9
       },
       {
         "className": "Payment",
@@ -10396,6 +10428,11 @@
         "methodCount": 14
       },
       {
+        "className": "ApprovalsAPI",
+        "domain": "approvals",
+        "methodCount": 8
+      },
+      {
         "className": "BackorderAPI",
         "domain": "backorder",
         "methodCount": 21
@@ -10418,7 +10455,7 @@
       {
         "className": "Commerce",
         "domain": "commerce",
-        "methodCount": 85
+        "methodCount": 87
       },
       {
         "className": "CompaniesAPI",
@@ -10549,6 +10586,11 @@
         "className": "OrdersAPI",
         "domain": "orders",
         "methodCount": 20
+      },
+      {
+        "className": "OutboxAPI",
+        "domain": "outbox",
+        "methodCount": 9
       },
       {
         "className": "PaymentObligationsAPI",
@@ -11790,7 +11832,8 @@
       "agent.command": "generic over a Rust payload type (T: Serialize); bindings use execute_kernel_command",
       "agent.executor": "returns a borrowed &SqliteKernelExecutor",
       "agent.identity": "returns a borrowed &EconomicAgent",
-      "agent.transactions": "returns a borrowed &CanonicalTransactionApi"
+      "agent.transactions": "returns a borrowed &CanonicalTransactionApi",
+      "outbox.deliver_batch_with_backoff": "generic over a Rust closure (F: FnMut(&KernelOutboxEvent) -> Result<(), String>); bindings use claim_pending + mark_published_by / record_failure_by"
     }
   }
 }
