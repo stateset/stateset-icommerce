@@ -881,11 +881,7 @@
       "name": "customer-response-workflows",
       "description": "Build or update Temporal customer response workflows for ecommerce support (Gorgias/Zendesk/Shopify). Use when adding a brand response workflow, tuning AI response logic, tagging, context building, or response dispatch.",
       "category": "integration",
-      "tags": [
-        "customer",
-        "response",
-        "workflows"
-      ],
+      "tags": ["customer", "response", "workflows"],
       "version": "0.1.0",
       "downloadUrl": "https://skills.stateset.com/packages/internal/customer-response-workflows.zip",
       "isPublic": false,
@@ -897,11 +893,7 @@
       "name": "erp-fulfillment-sync",
       "description": "Build or update NetSuite and DCL synchronization workflows (orders, fulfillment, inventory). Use when modifying ERP or fulfillment sync logic.",
       "category": "integration",
-      "tags": [
-        "erp",
-        "fulfillment",
-        "sync"
-      ],
+      "tags": ["erp", "fulfillment", "sync"],
       "version": "0.1.0",
       "downloadUrl": "https://skills.stateset.com/packages/internal/erp-fulfillment-sync.zip",
       "isPublic": false,
@@ -913,11 +905,7 @@
       "name": "order-reason-workflows",
       "description": "Build or update Temporal reason workflows that automate order actions (returns, cancellations, subscriptions) across Shopify/Gorgias/Recharge/Loop/Skio/Ordergroove. Use when adding or fixing reason workflows or order automation.",
       "category": "integration",
-      "tags": [
-        "order",
-        "reason",
-        "workflows"
-      ],
+      "tags": ["order", "reason", "workflows"],
       "version": "0.1.0",
       "downloadUrl": "https://skills.stateset.com/packages/internal/order-reason-workflows.zip",
       "isPublic": false,
@@ -929,10 +917,7 @@
       "name": "sandbox-migration",
       "description": "Migrate Temporal workflows to Claude Code sandbox architecture. Use when building new /api/v2 endpoints or porting automation to sandboxed agents with MCP integrations.",
       "category": "integration",
-      "tags": [
-        "sandbox",
-        "migration"
-      ],
+      "tags": ["sandbox", "migration"],
       "version": "0.1.0",
       "downloadUrl": "https://skills.stateset.com/packages/internal/sandbox-migration.zip",
       "isPublic": false,
@@ -944,11 +929,7 @@
       "name": "shopify-order-sync",
       "description": "Sync Shopify orders into internal feeds or vector indexes. Use when updating the Shopify order sync workflow or troubleshooting order ingestion.",
       "category": "integration",
-      "tags": [
-        "shopify",
-        "order",
-        "sync"
-      ],
+      "tags": ["shopify", "order", "sync"],
       "version": "0.1.0",
       "downloadUrl": "https://skills.stateset.com/packages/internal/shopify-order-sync.zip",
       "isPublic": false,
@@ -960,11 +941,7 @@
       "name": "ticket-attachment-vision",
       "description": "Include ticket image attachments in LLM prompts using vision-capable models. Use when adding image support to response workflows or troubleshooting attachment handling.",
       "category": "integration",
-      "tags": [
-        "ticket",
-        "attachment",
-        "vision"
-      ],
+      "tags": ["ticket", "attachment", "vision"],
       "version": "0.1.0",
       "downloadUrl": "https://skills.stateset.com/packages/internal/ticket-attachment-vision.zip",
       "isPublic": false,
@@ -976,11 +953,7 @@
       "name": "ticket-lifecycle-workflows",
       "description": "Implement timed ticket lifecycle automation (snooze follow-ups, auto-close) in Temporal/Gorgias. Use when adding follow-up sequences, snooze_datetime handling, or auto-close logic.",
       "category": "integration",
-      "tags": [
-        "ticket",
-        "lifecycle",
-        "workflows"
-      ],
+      "tags": ["ticket", "lifecycle", "workflows"],
       "version": "0.1.0",
       "downloadUrl": "https://skills.stateset.com/packages/internal/ticket-lifecycle-workflows.zip",
       "isPublic": false,
@@ -992,17 +965,36 @@
       "name": "warranty-replacement-workflows",
       "description": "Build or update warranty and replacement workflows. Use when implementing warranty claims, creating replacement orders, or handling duplicate orders safely.",
       "category": "integration",
-      "tags": [
-        "warranty",
-        "replacement",
-        "workflows"
-      ],
+      "tags": ["warranty", "replacement", "workflows"],
       "version": "0.1.0",
       "downloadUrl": "https://skills.stateset.com/packages/internal/warranty-replacement-workflows.zip",
       "isPublic": false,
       "hasReferences": true,
       "hasScripts": false,
       "updatedAt": "2026-01-28T00:00:00Z"
+    },
+    {
+      "name": "commerce-rex-blocks",
+      "description": "Operate StateSet iCommerce inside Superlogical Rex Blocks with non-terminal data views, cross-block selection context, OSC 7501 status, OSC 7577 resume, and Command Palette governance.",
+      "category": "platform",
+      "tags": [
+        "rex",
+        "blocks",
+        "non-terminal",
+        "selection",
+        "context",
+        "osc7501",
+        "osc7577",
+        "approvals",
+        "outbox",
+        "workspace"
+      ],
+      "version": "0.1.0",
+      "downloadUrl": "https://skills.stateset.com/packages/commerce-rex-blocks.zip",
+      "isPublic": true,
+      "hasReferences": true,
+      "hasScripts": false,
+      "updatedAt": "2026-12-23T00:00:00Z"
     }
   ]
 }

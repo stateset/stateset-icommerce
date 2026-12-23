@@ -23,6 +23,16 @@ import {
   verifyStateProofOffline,
 } from '../../../bin/stateset-verify.js';
 import { buildLiveStateProof } from '../../tools/state-proof-builder.js';
+import {
+  checkRexCli,
+  detectRexEnvironment,
+  exportRexDataViews,
+  formatRexContextPrompt,
+  getRexAttention,
+  getRexOutboxHealth,
+  inspectRexNeighborBlocks,
+  openInRexBlock,
+} from '../../rex/index.js';
 
 function safeDecodeParam(raw) {
   try {
@@ -36,6 +46,9 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
   const {
     store,
     commerce,
+    dbPath,
+    rexViewsDir,
+    rexApiCall,
     eventBus,
     vesSync,
     federation,
@@ -1173,6 +1186,100 @@ export async function handleOpsRoutes(req, res, pathname, method, url, ctx) {
         default_mode: 'preview',
       },
     });
+    return true;
+  }
+
+  // ------------------------------------------------------------------------
+  // Superlogical Rex Blocks Control Plane (`/api/rex/*`)
+  // ------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/rex/status') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const [attention, outbox] = commerce
+      ? await Promise.all([getRexAttention(commerce), getRexOutboxHealth(commerce)])
+      : [null, null];
+    sendJson(res, 200, {
+      environment: detectRexEnvironment(),
+      cli: checkRexCli(),
+      attention,
+      outbox: outbox?.health ?? null,
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/rex/context') {
+    const auth = requireAuth(req, res, 'viewer');
+    if (!auth) return true;
+    const sessionId = url.searchParams.get('session') || null;
+    const blockId = url.searchParams.get('block') || null;
+    const snapshot = await inspectRexNeighborBlocks({
+      sessionId,
+      currentBlockId: blockId,
+      commerce,
+      ...(typeof rexApiCall === 'function' ? { apiCall: rexApiCall } : {}),
+      timeoutMs: 2000,
+    });
+    sendJson(res, 200, {
+      ...snapshot,
+      prompt: formatRexContextPrompt(snapshot),
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/rex/export-views') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    if (!commerce) {
+      sendJson(res, 503, { error: 'Commerce store is not attached.' });
+      return true;
+    }
+    const body = (await readJsonBody(req)) || {};
+    const limit = parseIntParam(body.limit, 200, { min: 1, max: 1000 });
+    const exported = await exportRexDataViews(commerce, {
+      dbPath: dbPath || ':memory:',
+      outDir: rexViewsDir || null,
+      only: typeof body.only === 'string' ? body.only : null,
+      limit,
+    });
+    eventBus.publish('server.rex.views_exported', {
+      views_dir: exported.viewsDir,
+      counts: exported.counts,
+      actor: auth.principal.name || auth.principal.id,
+    });
+    sendJson(res, 200, exported);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/rex/open') {
+    const auth = requireAuth(req, res, 'operator');
+    if (!auth) return true;
+    const body = (await readJsonBody(req)) || {};
+    const requestedApply = Boolean(body.apply);
+    if (requestedApply && !allowApply) {
+      sendJson(res, 403, {
+        error:
+          'Server is running in preview/read-only mode. Start with --apply to open Rex blocks.',
+      });
+      return true;
+    }
+    try {
+      const opened = await openInRexBlock({
+        commerce,
+        dbPath: dbPath || ':memory:',
+        outDir: rexViewsDir || null,
+        target: typeof body.target === 'string' ? body.target : 'dir',
+        format: body.format === 'json' ? 'json' : 'csv',
+        sessionId: typeof body.session_id === 'string' ? body.session_id : null,
+        openerBlockId: typeof body.opener === 'string' ? body.opener : null,
+        withFlavor: typeof body.with === 'string' ? body.with : null,
+        direction: body.direction === 'vertical' ? 'vertical' : 'horizontal',
+        apply: requestedApply,
+        ...(typeof rexApiCall === 'function' ? { apiCall: rexApiCall } : {}),
+      });
+      sendJson(res, 200, opened);
+    } catch (err) {
+      sendJson(res, 400, { error: err?.message || String(err) });
+    }
     return true;
   }
 

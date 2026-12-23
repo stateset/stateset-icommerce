@@ -65,6 +65,7 @@ import { handleWebhookRoutes } from './routes/webhooks.js';
 import { handleOpsRoutes } from './routes/ops.js';
 import { createServerVesSync } from './ves-sync.js';
 import { createB2bFederationNode } from './b2b-federation.js';
+import { exportRexDataViews } from '../rex/context.js';
 
 export const DEFAULT_SERVER_PORT = 3847;
 export const DEFAULT_SERVER_HOST = '127.0.0.1';
@@ -274,6 +275,9 @@ export async function createIcommerceServer(options = {}) {
     emailConfig = {},
     emailFetch = fetch,
     bootstrapPrincipals = [],
+    exportRexViews = false,
+    rexViewsDir = null,
+    rexApiCall = null,
   } = options;
 
   const startedAt = Date.now();
@@ -1624,6 +1628,9 @@ export async function createIcommerceServer(options = {}) {
       const routeCtx = {
         store,
         commerce,
+        dbPath: resolvedDbPath,
+        rexViewsDir,
+        rexApiCall,
         eventBus,
         vesSync,
         federation,
@@ -1983,6 +1990,8 @@ export async function createIcommerceServer(options = {}) {
   let unixServer = null;
   let listenAddress = null;
   let backupTimer = null;
+  let rexSyncTimer = null;
+  let rexSyncListener = null;
 
   return {
     store,
@@ -2047,6 +2056,31 @@ export async function createIcommerceServer(options = {}) {
         backupTimer.unref?.();
       }
 
+      if (exportRexViews && commerce) {
+        const triggerViewsRefresh = () => {
+          if (rexSyncTimer) return;
+          rexSyncTimer = setTimeout(() => {
+            rexSyncTimer = null;
+            void exportRexDataViews(commerce, {
+              dbPath: resolvedDbPath,
+              outDir: rexViewsDir,
+            }).catch(() => undefined);
+          }, 250);
+          rexSyncTimer.unref?.();
+        };
+        await exportRexDataViews(commerce, {
+          dbPath: resolvedDbPath,
+          outDir: rexViewsDir,
+        }).catch(() => undefined);
+        rexSyncListener = (ev) => {
+          const type = String(ev?.type || '');
+          if (type.startsWith('commerce.') || type.startsWith('escalation.')) {
+            triggerViewsRefresh();
+          }
+        };
+        eventBus.on('event', rexSyncListener);
+      }
+
       eventBus.publish('server.ready', {
         server_id: store.getServerMeta().serverId,
         url: this.getUrl(),
@@ -2105,6 +2139,14 @@ export async function createIcommerceServer(options = {}) {
     },
 
     async close() {
+      if (rexSyncTimer) {
+        clearTimeout(rexSyncTimer);
+        rexSyncTimer = null;
+      }
+      if (rexSyncListener) {
+        eventBus.off('event', rexSyncListener);
+        rexSyncListener = null;
+      }
       if (backupTimer) {
         clearInterval(backupTimer);
         backupTimer = null;

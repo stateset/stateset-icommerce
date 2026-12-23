@@ -173,6 +173,25 @@ stateset-rex attention [--json]
 stateset-rex audit verify [--json]
 ```
 
+## iCommerce Server Control API (`/api/rex/*`) & Agent Skill
+
+When running `stateset-server run --export-views`, the server keeps
+`.stateset-rex/views/` synced automatically whenever `commerce.*` or
+`escalation.*` events occur, and exposes four role-gated control endpoints:
+
+- `GET /api/rex/status` (`viewer+`) — live Rex environment, installed `rex` CLI
+  version/API revision, store attention counts, and outbox health.
+- `GET /api/rex/context` (`viewer+`) — sibling Rex block selections, hydrated
+  live commerce entities, and a compact agent-ready `prompt` string.
+- `POST /api/rex/export-views` (`operator+`) — atomically refreshes live CSV &
+  JSON views on disk and emits `server.rex.views_exported`.
+- `POST /api/rex/open` (`operator+`) — preview-first (`apply: true` requires a
+  server booted with `--apply`) wrapper over `session.open_items`.
+
+The bundled **`commerce-rex-blocks`** skill (`cli/skills/commerce-rex-blocks/SKILL.md`
+and `cli/.claude/skills/commerce-rex-blocks/SKILL.md`) is also registered in the
+StateSet skills registry so agents automatically discover these workflows.
+
 ## Security & Protocol Guarantees
 
 - **Preview-first writes (`--apply`)**: `init`, `workspace`, `open`,

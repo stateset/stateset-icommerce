@@ -715,4 +715,153 @@ describe('StateSet × Superlogical Rex Blocks integration', () => {
     assert.equal(directExport.counts.orders, 1);
     assert.equal(directExport.counts.inventory, 1);
   });
+
+  it('exposes /api/rex/* server endpoints with RBAC, preview-first open, and live view auto-sync', async () => {
+    const viewsDir = path.join(tmpDir, 'live-views');
+    const mockOpenCalls = [];
+    const mockApiCall = async (method, params) => {
+      if (method === 'session.list') {
+        return { ok: true, data: { sessions: [{ session_id: 'sess-srv' }] }, error: null };
+      }
+      if (method === 'session.view') {
+        return {
+          ok: true,
+          data: {
+            active_window_id: 'win-srv',
+            windows: [
+              {
+                window_id: 'win-srv',
+                layout: {
+                  block: {
+                    block_id: 'blk-csv',
+                    label: 'orders.csv',
+                    creator: 'com.example.table',
+                    flavor: 'com.example.table.grid',
+                  },
+                },
+              },
+            ],
+          },
+          error: null,
+        };
+      }
+      if (method === 'session.describe_block') {
+        return {
+          ok: true,
+          data: {
+            block_id: 'blk-csv',
+            label: 'orders.csv',
+            creator: 'com.example.table',
+            flavor: 'com.example.table.grid',
+            api: { methods: [{ name: 'active_file' }] },
+          },
+          error: null,
+        };
+      }
+      if (method === 'block.method' && params.method === 'active_file') {
+        return { ok: true, data: { path: path.join(viewsDir, 'orders.csv') }, error: null };
+      }
+      if (method === 'session.open_items') {
+        mockOpenCalls.push(params);
+        return { ok: true, data: { block_id: 'blk-opened' }, error: null };
+      }
+      return { ok: false, data: null, error: 'unexpected' };
+    };
+
+    const server = await createIcommerceServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath,
+      stateDbPath: path.join(tmpDir, 'server-rex.db'),
+      serverName: 'Rex HTTP Store',
+      allowApply: true,
+      enableMcp: false,
+      enableSchedulerTicker: false,
+      exportRexViews: true,
+      rexViewsDir: viewsDir,
+      rexApiCall: mockApiCall,
+      bootstrapPrincipals: [
+        { name: 'Viewer', role: 'viewer', token: 'ss_srv_rex_viewer_token_123456' },
+        { name: 'Operator', role: 'operator', token: 'ss_srv_rex_operator_token_123456' },
+      ],
+    });
+
+    try {
+      const info = await server.start();
+      // Boot-time live view export creates manifest.json immediately
+      assert.equal(fs.existsSync(path.join(viewsDir, 'manifest.json')), true);
+
+      // 1. GET /api/rex/status (viewer allowed)
+      const statusRes = await fetch(`${info.url}/api/rex/status`, {
+        headers: { Authorization: 'Bearer ss_srv_rex_viewer_token_123456' },
+      });
+      assert.equal(statusRes.status, 200);
+      const statusBody = await statusRes.json();
+      assert.equal(typeof statusBody.environment.inRex, 'boolean');
+      assert.equal(typeof statusBody.attention.totalAttention, 'number');
+
+      // 2. GET /api/rex/context (viewer allowed, uses mock non-terminal block)
+      const ctxRes = await fetch(`${info.url}/api/rex/context?session=sess-srv`, {
+        headers: { Authorization: 'Bearer ss_srv_rex_viewer_token_123456' },
+      });
+      assert.equal(ctxRes.status, 200);
+      const ctxBody = await ctxRes.json();
+      assert.equal(ctxBody.available, true);
+      assert.equal(ctxBody.neighbors.length, 1);
+      assert.ok(ctxBody.prompt.includes('orders.csv'));
+
+      // 3. POST /api/rex/export-views rejects viewer (403) and succeeds for operator (200)
+      const viewerExportRes = await fetch(`${info.url}/api/rex/export-views`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ss_srv_rex_viewer_token_123456',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ only: 'orders' }),
+      });
+      assert.equal(viewerExportRes.status, 403);
+
+      const opExportRes = await fetch(`${info.url}/api/rex/export-views`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ss_srv_rex_operator_token_123456',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ only: 'orders' }),
+      });
+      assert.equal(opExportRes.status, 200);
+      const opExportBody = await opExportRes.json();
+      assert.equal(opExportBody.schema, 'stateset.rex.views.v1');
+
+      // 4. POST /api/rex/open preview vs apply
+      const previewOpenRes = await fetch(`${info.url}/api/rex/open`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ss_srv_rex_operator_token_123456',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ target: 'orders', session_id: 'sess-srv' }),
+      });
+      assert.equal(previewOpenRes.status, 200);
+      const previewOpenBody = await previewOpenRes.json();
+      assert.equal(previewOpenBody.dryRun, true);
+      assert.equal(mockOpenCalls.length, 0);
+
+      const applyOpenRes = await fetch(`${info.url}/api/rex/open`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ss_srv_rex_operator_token_123456',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ target: 'orders', session_id: 'sess-srv', apply: true }),
+      });
+      assert.equal(applyOpenRes.status, 200);
+      const applyOpenBody = await applyOpenRes.json();
+      assert.equal(applyOpenBody.applied, true);
+      assert.equal(mockOpenCalls.length, 1);
+      assert.equal(mockOpenCalls[0].session_id, 'sess-srv');
+    } finally {
+      await server.close();
+    }
+  });
 });

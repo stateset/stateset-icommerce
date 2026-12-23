@@ -144,6 +144,7 @@ ${chalk.dim('COMMON OPTIONS:')}
   --auto-approve-refunds     Disable refund approval gate in generated strict kernel policy
   --force                    Overwrite existing files during \`init --strict\`
   --no-mcp                   Disable the /mcp Streamable HTTP endpoint
+  --export-views             Keep live CSV/JSON views synced for Superlogical Rex non-terminal blocks
   --tailscale                Enable Tailscale Serve HTTPS on boot
   --tailscale-auth           Trust Tailscale-User-Login headers over loopback
   --public-url <url>         Explicit HTTPS URL advertised in pairing QR links
@@ -836,6 +837,7 @@ async function cmdRun(values) {
       : [],
     trustTailscaleHeaders: Boolean(values['tailscale-auth'] || values.tailscale),
     allowAnonymousLoopback: Boolean(values['allow-anonymous']),
+    exportRexViews: Boolean(values['export-views']),
     publicUrl: advertisedUrl,
     pushRelayUrl: values['push-relay-url'] || process.env.STATESET_PUSH_RELAY_URL || null,
     backupIntervalMs:
@@ -876,6 +878,7 @@ async function cmdRun(values) {
   if (values.tailscale) resumeArgv.push('--tailscale');
   if (values['tailscale-auth']) resumeArgv.push('--tailscale-auth');
   if (values['no-mcp']) resumeArgv.push('--no-mcp');
+  if (values['export-views']) resumeArgv.push('--export-views');
   rexResume.report({ argv: resumeArgv, cwd: process.cwd() });
 
   writeRuntimeMetadata(stateDir, {
@@ -1009,6 +1012,7 @@ async function cmdStart(values) {
   if (values.tailscale) runArgs.push('--tailscale');
   if (values['tailscale-auth']) runArgs.push('--tailscale-auth');
   if (values['no-mcp']) runArgs.push('--no-mcp');
+  if (values['export-views']) runArgs.push('--export-views');
   if (values['allow-anonymous']) runArgs.push('--allow-anonymous');
 
   const logStartOffset = fs.existsSync(paths.logFile) ? fs.statSync(paths.logFile).size : 0;
@@ -4478,6 +4482,7 @@ async function main() {
       'reorder-point': { type: 'string' },
       recent: { type: 'boolean', default: false },
       'no-mcp': { type: 'boolean', default: false },
+      'export-views': { type: 'boolean', default: false },
       tailscale: { type: 'boolean', default: false },
       'tailscale-auth': { type: 'boolean', default: false },
       'public-url': { type: 'string' },

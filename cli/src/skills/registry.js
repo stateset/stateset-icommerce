@@ -55,6 +55,7 @@ const CATEGORY_MAP = {
   'commerce-autonomous-engine': 'platform',
   'commerce-autonomous-runbook': 'platform',
   'commerce-mcp-tools': 'platform',
+  'commerce-rex-blocks': 'platform',
 };
 
 // ============================================================================
