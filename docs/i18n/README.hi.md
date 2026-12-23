@@ -18,6 +18,8 @@
 
 # StateSet iCommerce v2.0 — कॉमर्स का SQLite
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-stateset-stateset-icommerce-9fbcdda9/badge.svg)](https://www.tensorblock.co/mcp/servers/github-stateset-stateset-icommerce-9fbcdda9)
+
 **एक ही SQLite फ़ाइल में चलने वाला सेल्फ-होस्टेड ओमनीचैनल और AI-एजेंट कॉमर्स इंजन — ज़ीरो SaaS शुल्क, ज़ीरो बाहरी CDN, और पूर्ण डेटा संप्रभुता (DPDP-अनुकूल)।**
 ऑर्डर, इन्वेंट्री, प्रोडक्ट कैटलॉग, कार्ट/चेकआउट, पेमेंट, रिफंड, रिटर्न, सब्सक्रिप्शन, वेयरहाउस और डबल-एंट्री अकाउंटिंग सब **आपके अपने सर्वर पर** 128-बिट सटीक दशमलव गणित (`Decimal` / `BigInt`) के साथ चलता है।
 
