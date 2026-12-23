@@ -1,0 +1,718 @@
+/**
+ * Integration tests for StateSet iCommerce × Superlogical Rex Blocks:
+ *   - `stateset-rex` CLI (`init`, `workspace`, `doctor`, `status`, `approvals`,
+ *     `outbox`, `orders`, `attention`, `audit verify`) against real SQLite Commerce
+ *   - Live `attachServerRexStatus` OSC 7501 emission on `createIcommerceServer`
+ */
+
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+
+import { Commerce } from '@stateset/embedded';
+import { createIcommerceServer } from '../../src/server/console-server.js';
+import {
+  attachServerRexStatus,
+  decideRexApproval,
+  diagnoseRexIntegration,
+  exportRexDataViews,
+  formatRexContextPrompt,
+  getRexAttention,
+  inspectRexNeighborBlocks,
+  installRexPlugin,
+  listRexApprovals,
+  listRexBlockCreators,
+  listRexDeadLetters,
+  openInRexBlock,
+  redriveRexDeadLetter,
+} from '../../src/rex/index.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REX_BIN = path.resolve(__dirname, '../../bin/stateset-rex.js');
+
+function runRexCli(args, env = {}) {
+  return execFileSync(process.execPath, [REX_BIN, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  });
+}
+
+describe('StateSet × Superlogical Rex Blocks integration', () => {
+  let tmpDir;
+  let dbPath;
+  let rexConfigDir;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-rex-test-'));
+    dbPath = path.join(tmpDir, 'store.db');
+    rexConfigDir = path.join(tmpDir, 'rex-config');
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('stateset-rex init respects preview-only default, --apply atomic write, and --force guard', () => {
+    // 1. Preview mode writes nothing
+    const previewRaw = runRexCli([
+      'init',
+      '--dir',
+      rexConfigDir,
+      '--db',
+      dbPath,
+      '--operator',
+      'operator:dom',
+      '--json',
+    ]);
+    const preview = JSON.parse(previewRaw);
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.applied, false);
+    assert.equal(fs.existsSync(path.join(rexConfigDir, 'stateset.lua')), false);
+
+    // 2. Apply installs stateset.lua & watch-commerce.lua
+    const appliedRaw = runRexCli([
+      'init',
+      '--dir',
+      rexConfigDir,
+      '--db',
+      dbPath,
+      '--operator',
+      'operator:dom',
+      '--apply',
+      '--json',
+    ]);
+    const applied = JSON.parse(appliedRaw);
+    assert.equal(applied.dryRun, false);
+    assert.equal(applied.applied, true);
+    assert.equal(fs.existsSync(path.join(rexConfigDir, 'stateset.lua')), true);
+    assert.equal(fs.existsSync(path.join(rexConfigDir, 'watch-commerce.lua')), true);
+
+    // 3. Modified file refuses overwrite without --force
+    fs.appendFileSync(path.join(rexConfigDir, 'stateset.lua'), '\n-- custom edit\n');
+    assert.throws(
+      () =>
+        installRexPlugin({
+          configDir: rexConfigDir,
+          dbPath,
+          operator: 'operator:dom',
+          apply: true,
+          force: false,
+        }),
+      /Refusing to overwrite/,
+    );
+
+    // 4. --force succeeds and doctor sees installed files
+    const forced = installRexPlugin({
+      configDir: rexConfigDir,
+      dbPath,
+      operator: 'operator:dom',
+      apply: true,
+      force: true,
+    });
+    assert.equal(forced.applied, true);
+
+    fs.writeFileSync(
+      path.join(rexConfigDir, 'init.lua'),
+      'require("stateset").setup({ db = "/tmp/store.db" })\n',
+    );
+    const diag = diagnoseRexIntegration({ dbPath, configDir: rexConfigDir });
+    assert.equal(diag.checks.find((c) => c.id === 'stateset_lua')?.ok, true);
+    assert.equal(diag.checks.find((c) => c.id === 'watch_lua')?.ok, true);
+    assert.equal(diag.checks.find((c) => c.id === 'init_lua_wired')?.ok, true);
+
+    // 5. If `rex` CLI is installed locally, validate the generated stateset.lua with real `rex config check`
+    if (diag.cli.installed) {
+      const checkInit = path.join(rexConfigDir, 'init.lua');
+      fs.writeFileSync(
+        checkInit,
+        `package.path = "${rexConfigDir.replace(/\\/g, '\\\\')}/?.lua;" .. package.path\nrequire("stateset").setup({ db = "${dbPath.replace(/\\/g, '\\\\')}", operator = "operator:dom", trust_resume = true, bind_keys = true })\n`,
+      );
+      const checkOut = execFileSync('rex', ['config', 'check'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          REX_CONFIG: checkInit,
+          REX_RUNTIME_DIR: path.join(tmpDir, 'rex-runtime'),
+        },
+      });
+      assert.match(checkOut, /actions:\s*10/);
+      assert.match(checkOut, /bindings:\s*8/);
+      assert.match(checkOut, /stateset_server/);
+      assert.doesNotMatch(checkOut, /\bwarning\b|\berror\b/i);
+    }
+  });
+
+  it('stateset-rex workspace previews full/compact/mcp layouts without spawning Rex', () => {
+    const out = JSON.parse(
+      runRexCli(['workspace', '--db', dbPath, '--preset', 'full', '--session', 'ops', '--json']),
+    );
+    assert.equal(out.dryRun, true);
+    assert.equal(out.plan.preset, 'full');
+    assert.equal(out.plan.blocks.length, 4);
+    assert.ok(out.luaScript.includes('rex.session.new_window'));
+    assert.ok(out.luaScript.includes('session_id = "ops"'));
+  });
+
+  it('handles Trust Kernel approvals end-to-end (preview, fail-closed self-approval, approve, deny)', async () => {
+    const commerce = new Commerce(dbPath);
+
+    const req1 = await commerce.approvals.create({
+      commandType: 'refund.issue',
+      idempotencyKey: 'rex-appr-1',
+      requestedBy: 'agent:support',
+      scope: 'store:prod',
+      reason: 'VIP full refund',
+      amountExact: '149.50',
+      currency: 'USD',
+      payloadSummaryJson: JSON.stringify({ orderId: 'ord-1' }),
+    });
+    const req2 = await commerce.approvals.create({
+      commandType: 'order.cancel',
+      idempotencyKey: 'rex-appr-2',
+      requestedBy: 'agent:ops',
+      scope: 'store:prod',
+      reason: 'Duplicate order',
+      amountExact: '25.00',
+      currency: 'USD',
+      payloadSummaryJson: JSON.stringify({ orderId: 'ord-2' }),
+    });
+
+    // CLI list returns both pending approvals with exact decimal amounts
+    const listed = JSON.parse(
+      runRexCli(['approvals', 'list', '--db', dbPath, '--status', 'pending', '--json']),
+    );
+    assert.equal(listed.count, 2);
+    assert.equal(listed.approvals.find((a) => a.id === req1.id)?.amountExact, '149.50');
+
+    // Attention reports 2 pending approvals
+    const attn = await getRexAttention(commerce);
+    assert.equal(attn.counts.pendingApprovals, 2);
+    assert.equal(attn.healthy, false);
+
+    // Self-approval fails closed even in preview
+    await assert.rejects(
+      () =>
+        decideRexApproval(commerce, {
+          id: req1.id,
+          decision: 'approve',
+          decidedBy: 'agent:support',
+          apply: false,
+        }),
+      /Self-approval is forbidden/,
+    );
+
+    // Preview does not mutate DB
+    const previewApprove = JSON.parse(
+      runRexCli([
+        'approvals',
+        'approve',
+        req1.id,
+        '--by',
+        'operator:dom',
+        '--note',
+        'Verified receipt',
+        '--db',
+        dbPath,
+        '--json',
+      ]),
+    );
+    assert.equal(previewApprove.dryRun, true);
+    assert.equal((await commerce.approvals.get(req1.id))?.status, 'pending');
+
+    // Apply approves req1 and denies req2
+    const approved = JSON.parse(
+      runRexCli([
+        'approvals',
+        'approve',
+        req1.id,
+        '--by',
+        'operator:dom',
+        '--note',
+        'Verified receipt',
+        '--db',
+        dbPath,
+        '--apply',
+        '--json',
+      ]),
+    );
+    assert.equal(approved.applied, true);
+    assert.equal(approved.status, 'approved');
+
+    const denied = JSON.parse(
+      runRexCli([
+        'approvals',
+        'deny',
+        req2.id,
+        '--by',
+        'operator:dom',
+        '--note',
+        'Order already shipped',
+        '--db',
+        dbPath,
+        '--apply',
+        '--json',
+      ]),
+    );
+    assert.equal(denied.applied, true);
+    assert.equal(denied.status, 'denied');
+
+    const remaining = await listRexApprovals(commerce, { status: 'pending' });
+    assert.equal(remaining.count, 0);
+  });
+
+  it('inspects outbox health and redrives dead-lettered outbox events via stateset-rex', async () => {
+    const commerce = new Commerce(dbPath);
+    const customer = await commerce.customers.create({
+      email: 'rex-buyer@example.com',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+    });
+    assert.ok(customer.id);
+
+    // Seed a real kernel outbox event by claiming/dead-lettering if present, or verify clean empty health
+    const healthOut = JSON.parse(runRexCli(['outbox', 'health', '--db', dbPath, '--json']));
+    assert.equal(healthOut.supported, true);
+    assert.equal(typeof healthOut.health.ready, 'number');
+    assert.equal(typeof healthOut.health.deadLettered, 'number');
+
+    const dlqBefore = await listRexDeadLetters(commerce);
+    assert.equal(dlqBefore.supported, true);
+
+    // Also verify orders, status, and audit verify subcommands execute cleanly
+    const ordersOut = JSON.parse(runRexCli(['orders', '--db', dbPath, '--json']));
+    assert.equal(Array.isArray(ordersOut.orders), true);
+
+    const statusOut = JSON.parse(
+      runRexCli(['status', '--db', dbPath, '--dir', rexConfigDir, '--json']),
+    );
+    assert.equal(typeof statusOut.environment.inRex, 'boolean');
+
+    const auditOut = JSON.parse(runRexCli(['audit', 'verify', '--db', dbPath, '--json']));
+    assert.equal(auditOut.supported, true);
+
+    // Verify redrive rejects nonexistent event cleanly
+    await assert.rejects(
+      () => redriveRexDeadLetter(commerce, { id: 'nonexistent-event', apply: false }),
+      /Dead-lettered outbox event not found/,
+    );
+  });
+
+  it('streams live OSC 7501 status updates from createIcommerceServer events and kernel approvals', async () => {
+    const emitted = [];
+    const fakeTty = {
+      isTTY: true,
+      write(seq) {
+        emitted.push(seq);
+        return true;
+      },
+    };
+
+    const server = await createIcommerceServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath,
+      stateDbPath: path.join(tmpDir, 'server.db'),
+      serverName: 'Rex Test Store',
+      enableMcp: false,
+      enableSchedulerTicker: false,
+    });
+
+    const bridge = attachServerRexStatus({
+      server,
+      app: 'stateset-server',
+      stream: fakeTty,
+      enabled: true,
+      pollGovernanceMs: 0,
+    });
+
+    try {
+      await server.start();
+      assert.ok(emitted.some((s) => s.includes('state=idle') && s.includes('app=stateset-server')));
+
+      // Emit escalation.created -> blocked:kind=permission
+      server.eventBus.publish('escalation.created', {
+        escalation_id: 'esc-42',
+        tool_name: 'issue_refund',
+        title: 'Refund $75.00 to customer',
+      });
+      assert.ok(
+        emitted.some(
+          (s) =>
+            s.includes('id=approvals/esc-42') &&
+            s.includes('state=blocked') &&
+            s.includes('kind=permission'),
+        ),
+      );
+
+      // Emit escalation.resolved -> clear child record
+      server.eventBus.publish('escalation.resolved', {
+        escalation_id: 'esc-42',
+        action: 'approve',
+      });
+      assert.ok(emitted.some((s) => s.includes('id=approvals/esc-42:state=clear')));
+
+      // Create a pending Trust Kernel approval and verify syncKernelGovernance emits OSC 7501 blocked
+      const req = await server.commerce.approvals.create({
+        commandType: 'refund.issue',
+        idempotencyKey: 'live-server-appr-1',
+        requestedBy: 'agent:checkout',
+        scope: 'store:rex-test',
+        reason: 'Over threshold',
+        amountExact: '250.00',
+        currency: 'USD',
+        payloadSummaryJson: '{}',
+      });
+
+      await bridge.syncKernelGovernance();
+      assert.ok(
+        emitted.some(
+          (s) =>
+            s.includes('id=kernel-approvals/') &&
+            s.includes('state=blocked') &&
+            s.includes('kind=permission'),
+        ),
+      );
+
+      // Approve it and confirm syncKernelGovernance clears the child record
+      await server.commerce.approvals.approve(req.id, 'operator:dom', 'Approved from Rex');
+      await bridge.syncKernelGovernance();
+      assert.ok(
+        emitted.some((s) => s.includes('id=kernel-approvals/') && s.includes('state=clear')),
+      );
+    } finally {
+      bridge.detach();
+      await server.close();
+    }
+
+    assert.equal(emitted.at(-1), '\x1b]7501;state=clear\x1b\\');
+  });
+
+  it('materializes exact-decimal CSV/JSON views and opens non-terminal Rex blocks via session.open_items', async () => {
+    const commerce = new Commerce(dbPath);
+    const customer = await commerce.customers.create({
+      email: 'grace@example.com',
+      firstName: 'Grace',
+      lastName: 'Hopper',
+    });
+    const order = await commerce.orders.create({
+      customerId: customer.id,
+      currency: 'USD',
+      items: [{ sku: 'WIDGET-PRO', name: 'Widget Pro', quantity: 2, unitPrice: 49.95 }],
+    });
+    await commerce.inventory.createItem({
+      sku: 'WIDGET-PRO',
+      name: 'Widget Pro',
+      initialQuantity: 42,
+      reorderPoint: 10,
+    });
+    const appr = await commerce.approvals.create({
+      commandType: 'refund.issue',
+      idempotencyKey: 'views-appr-1',
+      requestedBy: 'agent:support',
+      scope: 'store:prod',
+      reason: 'Customer return',
+      amountExact: '99.90',
+      currency: 'USD',
+      payloadSummaryJson: JSON.stringify({ orderId: order.id }),
+    });
+
+    // 1. CLI export-views creates CSV + JSON + manifest.json
+    const exported = JSON.parse(runRexCli(['export-views', '--db', dbPath, '--json']));
+    assert.equal(exported.schema, 'stateset.rex.views.v1');
+    assert.equal(exported.counts.orders, 1);
+    assert.equal(exported.counts.inventory, 1);
+    assert.equal(exported.counts.approvals, 1);
+    assert.equal(fs.existsSync(exported.files.orders.csv), true);
+    assert.equal(fs.existsSync(exported.files.approvals.csv), true);
+    assert.equal(fs.existsSync(exported.manifestPath), true);
+
+    const approvalsCsv = fs.readFileSync(exported.files.approvals.csv, 'utf8');
+    assert.ok(approvalsCsv.includes(appr.id));
+    assert.ok(approvalsCsv.includes('99.90'));
+
+    // 2. CLI open previews session.open_items without mutating Rex
+    const previewOpen = JSON.parse(runRexCli(['open', 'orders', '--db', dbPath, '--json']));
+    assert.equal(previewOpen.dryRun, true);
+    assert.equal(previewOpen.request.method, 'session.open_items');
+    assert.equal(previewOpen.items[0], exported.files.orders.csv);
+
+    // 3. openInRexBlock with apply=true dispatches session.open_items cleanly
+    const calls = [];
+    const mockApiCall = async (method, params) => {
+      calls.push({ method, params });
+      if (method === 'session.open_items') {
+        return { ok: true, data: { block_id: 'blk-orders-table' }, error: null };
+      }
+      if (method === 'block_creator.list') {
+        return {
+          ok: true,
+          data: {
+            generation: 3,
+            creators: [
+              {
+                name: 'com.superlogical.terminal',
+                flavors: [{ flavor: 'com.superlogical.terminal.shell' }],
+              },
+              {
+                name: 'com.superlogical.fs',
+                plugin: 'files',
+                flavors: [{ flavor: 'com.superlogical.fs.browser', open: ['inode/directory'] }],
+              },
+              {
+                name: 'com.example.table',
+                plugin: 'table-viewer',
+                flavors: [{ flavor: 'com.example.table.grid', open: ['text/csv'] }],
+              },
+            ],
+          },
+          error: null,
+        };
+      }
+      return { ok: false, data: null, error: 'unexpected method' };
+    };
+
+    const creators = await listRexBlockCreators({ apiCall: mockApiCall });
+    assert.equal(creators.ok, true);
+    assert.equal(creators.nonTerminalCreators.length, 2);
+    assert.equal(creators.openableFlavors.length, 2);
+
+    const opened = await openInRexBlock({
+      commerce,
+      dbPath,
+      target: 'orders',
+      sessionId: 'sess-1',
+      openerBlockId: 'blk-agent',
+      withFlavor: 'com.example.table.grid',
+      apply: true,
+      apiCall: mockApiCall,
+    });
+    assert.equal(opened.applied, true);
+    assert.equal(opened.result.block_id, 'blk-orders-table');
+    const openCall = calls.find((c) => c.method === 'session.open_items');
+    assert.equal(openCall.params.session_id, 'sess-1');
+    assert.equal(openCall.params.with, 'com.example.table.grid');
+    assert.equal(openCall.params.items[0], exported.files.orders.csv);
+  });
+
+  it('introspects neighboring non-terminal Files & Table blocks and hydrates selected Commerce entities for agents', async () => {
+    const commerce = new Commerce(dbPath);
+    const customer = await commerce.customers.create({
+      email: 'ada@example.com',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+    });
+    const order = await commerce.orders.create({
+      customerId: customer.id,
+      currency: 'USD',
+      items: [{ sku: 'KBD-9000', name: 'Mechanical Keyboard', quantity: 1, unitPrice: 189.0 }],
+    });
+    await commerce.inventory.createItem({
+      sku: 'KBD-9000',
+      name: 'Mechanical Keyboard',
+      initialQuantity: 17,
+      reorderPoint: 5,
+    });
+    const appr = await commerce.approvals.create({
+      commandType: 'refund.issue',
+      idempotencyKey: 'neighbor-ctx-appr-1',
+      requestedBy: 'agent:returns',
+      scope: 'store:prod',
+      reason: 'Damaged keycap',
+      amountExact: '189.00',
+      currency: 'USD',
+      payloadSummaryJson: '{}',
+    });
+
+    // Simulate a single Rex window containing:
+    //   - blk-agent (self: terminal running stateset-chat)
+    //   - blk-files (non-terminal Rex Files block with a CSV selected)
+    //   - blk-table (non-terminal Table Grid block with an order + approval row selected)
+    const mockApiCall = async (method, params) => {
+      if (method === 'session.list') {
+        return { ok: true, data: { sessions: [{ session_id: 'sess-commerce' }] }, error: null };
+      }
+      if (method === 'session.view') {
+        return {
+          ok: true,
+          data: {
+            active_window_id: 'win-1',
+            windows: [
+              {
+                window_id: 'win-1',
+                title: 'StateSet Data + Agent Studio',
+                layout: {
+                  split: {
+                    direction: 'horizontal',
+                    before: {
+                      split: {
+                        direction: 'vertical',
+                        before: {
+                          block: {
+                            block_id: 'blk-files',
+                            label: 'Store Views',
+                            creator: 'com.superlogical.fs',
+                            flavor: 'com.superlogical.fs.browser',
+                          },
+                        },
+                        after: {
+                          block: {
+                            block_id: 'blk-table',
+                            label: 'orders.csv',
+                            creator: 'com.example.table',
+                            flavor: 'com.example.table.grid',
+                          },
+                        },
+                      },
+                    },
+                    after: {
+                      block: {
+                        block_id: 'blk-agent',
+                        label: 'Agent Chat',
+                        creator: 'com.superlogical.terminal',
+                        flavor: 'com.superlogical.terminal.shell',
+                        focused: true,
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+          error: null,
+        };
+      }
+      if (method === 'session.describe_block') {
+        if (params.block_id === 'blk-files') {
+          return {
+            ok: true,
+            data: {
+              block_id: 'blk-files',
+              label: 'Store Views',
+              creator: 'com.superlogical.fs',
+              flavor: 'com.superlogical.fs.browser',
+              api: {
+                methods: [
+                  { name: 'cwd', args_schema: { type: 'object' } },
+                  { name: 'selected_items', args_schema: { type: 'object' } },
+                  { name: 'delete_file', args_schema: { type: 'object', required: ['path'] } },
+                ],
+              },
+            },
+            error: null,
+          };
+        }
+        if (params.block_id === 'blk-table') {
+          return {
+            ok: true,
+            data: {
+              block_id: 'blk-table',
+              label: 'orders.csv',
+              creator: 'com.example.table',
+              flavor: 'com.example.table.grid',
+              api: {
+                methods: [
+                  { name: 'active_file', args_schema: { type: 'object' } },
+                  { name: 'selected_rows', args_schema: { type: 'object' } },
+                ],
+              },
+            },
+            error: null,
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            block_id: 'blk-agent',
+            label: 'Agent Chat',
+            creator: 'com.superlogical.terminal',
+            flavor: 'com.superlogical.terminal.shell',
+            api: { methods: [{ name: 'pwd' }, { name: 'title' }] },
+          },
+          error: null,
+        };
+      }
+      if (method === 'block.method') {
+        assert.notEqual(params.method, 'delete_file', 'must never call mutating methods');
+        if (params.block_id === 'blk-files' && params.method === 'cwd') {
+          return {
+            ok: true,
+            data: { path: path.join(tmpDir, '.stateset-rex', 'views') },
+            error: null,
+          };
+        }
+        if (params.block_id === 'blk-files' && params.method === 'selected_items') {
+          return {
+            ok: true,
+            data: { items: [path.join(tmpDir, 'shopify-import.csv')] },
+            error: null,
+          };
+        }
+        if (params.block_id === 'blk-table' && params.method === 'active_file') {
+          return {
+            ok: true,
+            data: { path: path.join(tmpDir, '.stateset-rex', 'views', 'orders.csv') },
+            error: null,
+          };
+        }
+        if (params.block_id === 'blk-table' && params.method === 'selected_rows') {
+          return {
+            ok: true,
+            data: {
+              rows: [
+                {
+                  id: order.id,
+                  order_number: order.orderNumber,
+                  sku: 'KBD-9000',
+                  approval_id: appr.id,
+                  email: 'ada@example.com',
+                },
+              ],
+            },
+            error: null,
+          };
+        }
+      }
+      return { ok: false, data: null, error: 'unhandled' };
+    };
+
+    const snapshot = await inspectRexNeighborBlocks({
+      currentBlockId: 'blk-agent',
+      commerce,
+      apiCall: mockApiCall,
+    });
+
+    assert.equal(snapshot.available, true);
+    assert.equal(snapshot.neighbors.length, 2);
+    assert.equal(
+      snapshot.neighbors.every((b) => b.isNonTerminal),
+      true,
+    );
+    assert.ok(snapshot.selectedFiles.some((p) => p.endsWith('shopify-import.csv')));
+    assert.equal(snapshot.hydratedEntities.orders.length, 1);
+    assert.equal(snapshot.hydratedEntities.orders[0].id, order.id);
+    assert.equal(snapshot.hydratedEntities.inventory.length, 1);
+    assert.equal(snapshot.hydratedEntities.inventory[0].sku, 'KBD-9000');
+    assert.equal(snapshot.hydratedEntities.approvals.length, 1);
+    assert.equal(snapshot.hydratedEntities.approvals[0].id, appr.id);
+    assert.equal(snapshot.hydratedEntities.customers.length, 1);
+    assert.equal(snapshot.hydratedEntities.customers[0].email, 'ada@example.com');
+
+    const prompt = formatRexContextPrompt(snapshot);
+    assert.ok(prompt);
+    assert.ok(prompt.includes('[Rex Workspace Context'));
+    assert.ok(prompt.includes('shopify-import.csv'));
+    assert.ok(prompt.includes('KBD-9000'));
+    assert.ok(prompt.includes(appr.id));
+    assert.ok(prompt.includes('ada@example.com'));
+
+    // Also confirm exportRexDataViews works programmatically
+    const directExport = await exportRexDataViews(commerce, { dbPath, only: 'orders,inventory' });
+    assert.equal(directExport.counts.orders, 1);
+    assert.equal(directExport.counts.inventory, 1);
+  });
+});

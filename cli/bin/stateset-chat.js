@@ -21,7 +21,15 @@ import {
   formatSessionRefreshTimestamp,
 } from '../src/utils/session-refresh.js';
 import { DEFAULT_MODEL, THINK_LEVELS } from '../src/config.js';
+import {
+  createRexBlockLifecycle,
+  detectRexEnvironment,
+  formatRexContextPrompt,
+  inspectRexNeighborBlocks,
+  openInRexBlock,
+} from '../src/rex/index.js';
 import { parseArgs } from 'node:util';
+import * as path from 'node:path';
 import * as readline from 'node:readline';
 
 const HELP = `
@@ -41,6 +49,8 @@ OPTIONS:
   --stats            Show prompt budget and execution stats
   --memory           Enable conversation memory (overrides settings)
   --no-memory        Disable conversation memory (overrides settings)
+  --rex-context      Auto-inject neighboring Rex block selections into each prompt (auto in Rex)
+  --no-rex-context   Disable neighboring Rex block selection injection
   --x402             Enable x402 MCP tools
   --treasury         Enable treasury billing (stablecoins)
   --treasury-chain <id>    Treasury chain id (e.g., base, solana)
@@ -66,6 +76,8 @@ IN-CHAT COMMANDS:
   /budget <usd>      Set budget per query ($)
   /memory            Toggle conversation memory (overrides settings)
   /verbose on|off    Toggle verbose mode
+  /rex [on|off|show] Inspect or toggle Rex neighbor-block selection context
+  /open <dataset>    Open live store data (orders|inventory|approvals|outbox|dir) in a Rex block
   /db <path>         Switch database
   /new               Start new session (clear context)
   /exit, /quit       Exit chat
@@ -84,6 +96,8 @@ async function main() {
       stats: { type: 'boolean', default: false },
       memory: { type: 'boolean', default: false },
       'no-memory': { type: 'boolean', default: false },
+      'rex-context': { type: 'boolean', default: false },
+      'no-rex-context': { type: 'boolean', default: false },
       x402: { type: 'boolean', default: false },
       treasury: { type: 'boolean', default: false },
       treasuryChain: { type: 'string' },
@@ -118,6 +132,12 @@ async function main() {
   let statsEnabled = values.stats || false;
   const noMemoryFlag = values['no-memory'] ?? values.noMemory ?? false;
   let memoryEnabled = noMemoryFlag ? false : values.memory ? true : null;
+  const rexEnv = detectRexEnvironment();
+  let rexContextEnabled = values['no-rex-context']
+    ? false
+    : values['rex-context']
+      ? true
+      : rexEnv.inRex;
   const x402Enabled = values.x402 || false;
   let lastPromptReport = null;
   let lastSessionRefresh = null;
@@ -148,9 +168,51 @@ async function main() {
     output: process.stdout,
   });
 
+  const buildChatResumeArgv = () => {
+    const argv = [
+      'stateset-chat',
+      '--db',
+      dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath),
+    ];
+    if (allowApply) argv.push('--apply');
+    if (rexContextEnabled) argv.push('--rex-context');
+    if (provider && provider !== 'claude') argv.push('--provider', provider);
+    if (thinkLevel && thinkLevel !== 'off') argv.push('--think', thinkLevel);
+    if (streaming) argv.push('--stream');
+    return argv;
+  };
+
+  const fetchRexNeighborContext = async () => {
+    if (!rexContextEnabled) return null;
+    try {
+      let commerce = null;
+      try {
+        const { Commerce } = await import('@stateset/embedded');
+        commerce = new Commerce(dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath));
+      } catch {
+        // Proceed with raw Rex block context if DB cannot be opened yet.
+      }
+      const snapshot = await inspectRexNeighborBlocks({ commerce, timeoutMs: 1500 });
+      return { snapshot, prompt: formatRexContextPrompt(snapshot) };
+    } catch {
+      return null;
+    }
+  };
+
+  const rexLifecycle = createRexBlockLifecycle({
+    app: 'stateset-chat',
+    resumeArgv: buildChatResumeArgv(),
+    cwd: process.cwd(),
+  });
+  activeChatCleanup = (signal) => {
+    rexLifecycle.shutdown(signal);
+  };
+
   const confirmPrompt = (message) =>
     new Promise((resolve) => {
+      rexLifecycle.status.blocked('permission', 'Confirm commerce write', message);
       rl.question(`${message} [y/N] `, (answer) => {
+        rexLifecycle.status.working('Executing confirmed write', dbPath);
         resolve(answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes');
       });
     });
@@ -179,6 +241,10 @@ async function main() {
   };
 
   const prompt = () => {
+    rexLifecycle.status.idle(
+      `StateSet Chat (${allowApply ? 'apply' : 'preview'})`,
+      `db=${path.basename(dbPath)}`,
+    );
     const modeIndicator = allowApply ? '✏️ ' : '👁️ ';
     rl.question(`${modeIndicator}stateset> `, handleInput);
   };
@@ -261,6 +327,9 @@ ${ICONS.analytics} ${output.bold('Current Settings:')}`);
     const memoryLabel =
       memoryEnabled === null ? output.dim('Default') : memoryEnabled ? output.cyan('On') : 'Off';
     console.log(`   ${output.dim('Memory:')}    ${memoryLabel}`);
+    console.log(
+      `   ${output.dim('Rex Ctx:')}   ${rexContextEnabled ? output.cyan(rexEnv.inRex ? `On (block ${rexEnv.blockId || 'active'})` : 'On') : 'Off'}`,
+    );
     console.log(`   ${output.dim('x402:')}      ${x402Enabled ? output.cyan('On') : 'Off'}`);
     console.log(`   ${output.dim('Treasury:')}  ${treasuryConfig ? output.cyan('On') : 'Off'}`);
     console.log(`   ${output.dim('Verbose:')}   ${verbose ? output.cyan('On') : 'Off'}`);
@@ -294,6 +363,8 @@ ${output.bold('Available Commands:')}
    /budget <usd>            Set max spend per query (e.g., /budget 1.00)
    /memory                  Toggle conversation memory
    /verbose on|off          Toggle verbose mode
+   /rex [on|off|show]       Inspect or toggle Rex neighbor-block selection context
+   /open <dataset>          Open live store data beside chat in a Rex block
    /db <path>               Switch database
    /new                     Start new session
    /exit, /quit             Exit chat
@@ -342,10 +413,12 @@ ${output.promptReport(lastPromptReport)}
           if (args[0] === 'on') {
             allowApply = true;
             resetPersistentSessionIfActive('apply mode changed');
+            rexLifecycle.updateResume(buildChatResumeArgv());
             console.log(output.status('success', 'Write mode enabled'));
           } else if (args[0] === 'off') {
             allowApply = false;
             resetPersistentSessionIfActive('apply mode changed');
+            rexLifecycle.updateResume(buildChatResumeArgv());
             console.log(output.status('info', 'Preview mode enabled'));
           } else {
             console.log(`Apply mode: ${allowApply ? 'on' : 'off'}`);
@@ -459,10 +532,68 @@ ${output.promptReport(lastPromptReport)}
           console.log(output.status('info', `Memory: ${memoryEnabled ? 'on' : 'off'}`));
           break;
 
+        case 'rex':
+          if (args[0] === 'on') {
+            rexContextEnabled = true;
+            console.log(output.status('success', 'Rex neighbor-block selection context enabled'));
+          } else if (args[0] === 'off') {
+            rexContextEnabled = false;
+            console.log(output.status('info', 'Rex neighbor-block selection context disabled'));
+          } else {
+            const ctxInfo = await fetchRexNeighborContext();
+            if (!ctxInfo?.snapshot?.available) {
+              console.log(
+                output.dim(
+                  `Rex context (${rexContextEnabled ? 'on' : 'off'}): no active Rex window detected.`,
+                ),
+              );
+            } else if (ctxInfo.prompt) {
+              console.log(ctxInfo.prompt);
+            } else {
+              console.log(
+                output.dim(
+                  `Rex session ${ctxInfo.snapshot.sessionId}: ${ctxInfo.snapshot.neighbors.length} neighboring block(s), no active selection.`,
+                ),
+              );
+            }
+          }
+          break;
+
+        case 'open': {
+          const target = args[0] || 'dir';
+          try {
+            const { Commerce } = await import('@stateset/embedded');
+            const commerce = new Commerce(
+              dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath),
+            );
+            const opened = await openInRexBlock({
+              commerce,
+              dbPath,
+              target,
+              apply: true,
+            });
+            console.log(
+              output.status(
+                'success',
+                `Opened ${target} in neighboring Rex block (${opened.items.join(', ')})`,
+              ),
+            );
+          } catch (openErr) {
+            console.log(
+              output.status(
+                'error',
+                `Could not open Rex block: ${openErr instanceof Error ? openErr.message : String(openErr)}`,
+              ),
+            );
+          }
+          break;
+        }
+
         case 'db':
           if (args[0]) {
             dbPath = args[0];
             resetChatSession('database changed');
+            rexLifecycle.updateResume(buildChatResumeArgv());
             console.log(`📂 Switched to database: ${dbPath}`);
           } else {
             console.log(`Current database: ${dbPath}`);
@@ -477,6 +608,7 @@ ${output.promptReport(lastPromptReport)}
         case 'exit':
         case 'quit':
           resetChatSession('chat exit');
+          rexLifecycle.shutdown('SIGINT');
           console.log(`\n👋 Goodbye!`);
           rl.close();
           process.exit(0);
@@ -493,10 +625,19 @@ ${output.promptReport(lastPromptReport)}
 
     try {
       console.log();
+      rexLifecycle.status.working('Agent thinking', trimmed.slice(0, 120));
+
+      let effectiveRequest = trimmed;
+      if (rexContextEnabled) {
+        const rexCtx = await fetchRexNeighborContext();
+        if (rexCtx?.prompt) {
+          effectiveRequest = `${rexCtx.prompt}\n\nUser request: ${trimmed}`;
+        }
+      }
 
       let livePromptReportPrinted = false;
       const result = await chatTransport.query({
-        request: trimmed,
+        request: effectiveRequest,
         dbPath,
         model,
         allowApply,
@@ -546,6 +687,7 @@ ${output.promptReport(event.report)}
               }
             : null,
         onToolCall: (toolCall) => {
+          rexLifecycle.status.working(`Running ${toolCall.name}`, dbPath);
           if (!verbose) {
             console.log(output.toolCall(toolCall.name, toolCall.input));
           }
@@ -582,6 +724,7 @@ ${output.promptReport(event.report)}
 
       console.log();
     } catch (error) {
+      rexLifecycle.status.error('Agent error', error.message);
       console.error(`
 ${output.status('error', error.message)}
 `);
@@ -603,4 +746,11 @@ ${output.status('error', error.message)}
 }
 
 import { runMain } from '../src/graceful-shutdown.js';
-runMain('stateset-chat', main);
+let activeChatCleanup = null;
+runMain('stateset-chat', main, {
+  cleanup: async (signal) => {
+    if (activeChatCleanup) {
+      activeChatCleanup(signal);
+    }
+  },
+});

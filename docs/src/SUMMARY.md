@@ -114,6 +114,7 @@
 # Operations & Guides
 
 - [Omarchy](integrations/omarchy.md)
+- [Superlogical Rex Blocks](integrations/rex-blocks.md)
 - [CLI](guides/cli.md)
 - [iCommerce Server (Self-Hosted)](icommerce-server.md)
 - [Global Regional Commerce (12 Regions)](global-commerce.md)

@@ -70,6 +70,7 @@
     "stateset-webhooks": "bin/stateset-webhooks.js",
     "stateset-agents": "bin/stateset-agents.js",
     "stateset-omarchy": "bin/stateset-omarchy.js",
+    "stateset-rex": "bin/stateset-rex.js",
     "stateset-poppy-check": "bin/stateset-poppy-check.js",
     "stateset-profile": "bin/stateset-profile.js",
     "stateset-pack": "bin/stateset-profile.js"
@@ -87,6 +88,7 @@
     "./package.json": "./package.json",
     "./standalone": "./src/standalone.js",
     "./server": "./src/server/index.js",
+    "./rex": "./src/rex/index.js",
     "./simulation": "./src/simulation/index.js"
   },
   "repository": {

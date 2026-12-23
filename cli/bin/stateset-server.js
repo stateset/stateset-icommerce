@@ -47,6 +47,11 @@ import { generatePrincipalToken, normalizeRole } from '../src/server/auth.js';
 import { buildPairingDeepLink, renderTerminalQr } from '../src/server/qr.js';
 import { importCsvIntoCommerce } from '../src/server/csv-import.js';
 import { applyRegionalProfileToStore } from '../src/server/regions.js';
+import {
+  ProgramResumeReporter,
+  attachServerRexStatus,
+  stripOsc7577FromEnv,
+} from '../src/rex/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -852,6 +857,27 @@ async function cmdRun(values) {
 
   const info = await server.start();
 
+  const rexTtyEnabled = !values.json && Boolean(process.stderr?.isTTY || process.stdout?.isTTY);
+  const rexStatus = attachServerRexStatus({
+    server,
+    app: 'stateset-server',
+    enabled: rexTtyEnabled,
+  });
+  void rexStatus.syncKernelGovernance();
+
+  const rexResume = new ProgramResumeReporter({ enabled: rexTtyEnabled });
+  const resumeArgv = ['stateset-server', 'run'];
+  if (dbPath !== ':memory:') resumeArgv.push('--db', path.resolve(dbPath));
+  resumeArgv.push('--state-dir', stateDir, '--host', host, '--port', String(port));
+  if (values.name) resumeArgv.push('--name', values.name);
+  if (values.profile) resumeArgv.push('--profile', values.profile);
+  if (values.apply) resumeArgv.push('--apply');
+  if (values.strict) resumeArgv.push('--strict');
+  if (values.tailscale) resumeArgv.push('--tailscale');
+  if (values['tailscale-auth']) resumeArgv.push('--tailscale-auth');
+  if (values['no-mcp']) resumeArgv.push('--no-mcp');
+  rexResume.report({ argv: resumeArgv, cwd: process.cwd() });
+
   writeRuntimeMetadata(stateDir, {
     pid: process.pid,
     url: info.url,
@@ -896,9 +922,11 @@ async function cmdRun(values) {
   }
 
   let closing = false;
-  const shutdown = async () => {
+  const shutdown = async (signal = null) => {
     if (closing) return;
     closing = true;
+    rexStatus.detach();
+    rexResume.handleShutdownSignal(signal);
     await server.close();
     const current = readRuntimeMetadata(stateDir);
     if (current?.pid === process.pid) {
@@ -907,8 +935,9 @@ async function cmdRun(values) {
     process.exit(0);
   };
 
-  process.on('SIGINT', () => void shutdown());
-  process.on('SIGTERM', () => void shutdown());
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGHUP', () => void shutdown('SIGHUP'));
 
   // Stay running until signalled.
   await new Promise(() => {});
@@ -986,6 +1015,7 @@ async function cmdStart(values) {
   const logFd = fs.openSync(paths.logFile, 'a');
   const child = spawn(process.execPath, runArgs, {
     detached: true,
+    env: stripOsc7577FromEnv(process.env),
     stdio: ['ignore', logFd, logFd],
   });
   let childExited = false;

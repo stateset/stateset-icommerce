@@ -510,3 +510,23 @@ export {
 
 // Machine-Readable Agent Catalog
 export { createAgentCatalog } from './catalog/agent-catalog.js';
+
+// Superlogical Rex Blocks Integration (OSC 7501, OSC 7577, Non-Terminal Blocks, Lua Plugin & Bridge)
+export {
+  formatOsc7501,
+  formatOsc7577,
+  ProgramStatusReporter,
+  ProgramResumeReporter,
+  detectRexEnvironment,
+  checkRexCli,
+  attachServerRexStatus,
+  createRexBlockLifecycle,
+  installRexPlugin,
+  launchRexWorkspace,
+  diagnoseRexIntegration,
+  exportRexDataViews,
+  listRexBlockCreators,
+  openInRexBlock,
+  inspectRexNeighborBlocks,
+  formatRexContextPrompt,
+} from './rex/index.js';

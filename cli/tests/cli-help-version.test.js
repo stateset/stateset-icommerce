@@ -25,6 +25,7 @@ const HELP_TARGETS = [
   { bin: 'stateset-update.js', label: 'stateset-update' },
   { bin: 'stateset-mcp-events.js', label: 'stateset-mcp-events' },
   { bin: 'stateset-server.js', label: 'stateset-server' },
+  { bin: 'stateset-rex.js', label: 'stateset-rex' },
   { bin: 'stateset-agent.js', label: 'stateset-agent' },
 ];
 
@@ -37,6 +38,7 @@ const VERSION_TARGETS = [
   { bin: 'stateset-update.js', label: 'stateset-update' },
   { bin: 'stateset-mcp-events.js', label: 'stateset-mcp-events' },
   { bin: 'stateset-server.js', label: 'stateset-server' },
+  { bin: 'stateset-rex.js', label: 'stateset-rex' },
   { bin: 'stateset-agent.js', label: 'stateset-agent' },
 ];
 
@@ -93,9 +95,7 @@ describe('stateset-create help contract', () => {
     assert.equal(result.status, 0, result.stderr || result.stdout);
 
     const output = result.stdout;
-    const applyLine = output
-      .split('\n')
-      .find((line) => line.includes('--apply'));
+    const applyLine = output.split('\n').find((line) => line.includes('--apply'));
 
     assert.ok(applyLine, 'stateset-create --help missing --apply flag');
     assert.match(applyLine, /Enable file writes/i);

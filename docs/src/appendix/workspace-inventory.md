@@ -19,7 +19,7 @@ Machine-readable output lives at `artifacts/compatibility/workspace-inventory.js
 | Rust crates in workspace | 23 |
 | Binding crates in workspace | 8 |
 | Excluded local binding manifests | 2 |
-| CLI binaries | 69 |
+| CLI binaries | 70 |
 | CLI optional dependencies | 12 |
 | Admin local embedded binding | `file:../bindings/node` |
 
@@ -80,7 +80,7 @@ workspace membership because they require host runtimes or headers.
 
 | Metric | Value |
 | --- | --- |
-| Top-level source groups | 123 |
+| Top-level source groups | 124 |
 | Tool modules | 102 |
 | A2A modules | 85 |
 | JS dependencies | 14 |
@@ -107,6 +107,7 @@ workspace membership because they require host runtimes or headers.
 | `connectors` | 7 |
 | `knowledge` | 6 |
 | `memory` | 6 |
+| `rex` | 6 |
 | `skills` | 5 |
 | `treasury` | 5 |
 | `compliance` | 4 |

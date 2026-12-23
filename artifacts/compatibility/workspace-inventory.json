@@ -581,7 +581,7 @@
     }
   ],
   "cli": {
-    "binaryCount": 69,
+    "binaryCount": 70,
     "dependencyCount": 14,
     "optionalDependencyCount": 12,
     "topLevelSourceCounts": [
@@ -651,6 +651,10 @@
       },
       {
         "name": "memory",
+        "count": 6
+      },
+      {
+        "name": "rex",
         "count": 6
       },
       {

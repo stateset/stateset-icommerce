@@ -54,9 +54,10 @@ import { Readable } from 'node:stream';
 import { parseArgs } from 'node:util';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { runMain } from '../src/graceful-shutdown.js';
 import { CLI_VERSION } from '../src/config.js';
+import { createRexBlockLifecycle } from '../src/rex/index.js';
 import { loadKernelConfig } from '../src/kernel-config.js';
 import {
   API_KEYS_ENV,
@@ -1050,9 +1051,25 @@ async function main() {
   resolvedOrigin = values['public-url'] || baseUrl;
   ensureOAuthBroker(resolvedOrigin);
 
+  const mcpResumeArgv = ['stateset-mcp-http'];
+  if (!ephemeralDb) mcpResumeArgv.push('--db', resolve(dbPath));
+  mcpResumeArgv.push('--host', host, '--port', String(boundPort), '--profile', values.profile);
+  if (values.domains) mcpResumeArgv.push('--domains', values.domains);
+  if (values.apply) mcpResumeArgv.push('--apply');
+  if (values['read-only']) mcpResumeArgv.push('--read-only');
+  if (values['no-seed']) mcpResumeArgv.push('--no-seed');
+  if (values['strict-protocol']) mcpResumeArgv.push('--strict-protocol');
+  const rexLifecycle = createRexBlockLifecycle({
+    app: 'stateset-mcp-http',
+    resumeArgv: mcpResumeArgv,
+    cwd: process.cwd(),
+  });
+  rexLifecycle.status.idle(`MCP HTTP ${baseUrl}/mcp`, allowApply ? 'writes enabled' : 'read-only');
+
   // Register coordinated graceful drain hook (executed before process.exit).
-  activeCleanup = async () => {
+  activeCleanup = async (signal) => {
     draining = true;
+    rexLifecycle.shutdown(signal);
     server.closeIdleConnections?.();
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 5_000);
@@ -1085,9 +1102,9 @@ async function main() {
 
 let activeCleanup = null;
 runMain('stateset-mcp-http', main, {
-  cleanup: async () => {
+  cleanup: async (signal) => {
     if (activeCleanup) {
-      await activeCleanup();
+      await activeCleanup(signal);
     }
   },
 });

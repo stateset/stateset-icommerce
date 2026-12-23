@@ -84,7 +84,7 @@ export function installShutdownHandlers(name, options = {}) {
     console.error(`${theme.muted(`[${name}]`)} Received ${signal}, shutting down...`);
     if (cleanup) {
       try {
-        await cleanup();
+        await cleanup(signal);
       } catch (err) {
         console.error(
           `${theme.warn(`[${name}]`)} Cleanup error:`,
@@ -97,6 +97,7 @@ export function installShutdownHandlers(name, options = {}) {
 
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));
   process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGHUP', () => gracefulShutdown('SIGHUP'));
 }
 
 /**
