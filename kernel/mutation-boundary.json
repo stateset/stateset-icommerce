@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:c642013ad2cf4b7c9311058d9ef96dcde8f5e992d0d97965153e0362b6459b4b",
+  "digest": "sha256:a0de60e6ac1706f5df4db5ef5fbba4c98fcc764f79eff5ed68557ef6925d42b5",
   "counts": {
-    "total": 1112,
+    "total": 1130,
     "readOnly": 560,
-    "mutations": 552,
-    "governed": 550,
+    "mutations": 570,
+    "governed": 568,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -1794,11 +1794,25 @@
       "commandType": "promotions.cart.apply"
     },
     {
+      "name": "apply_cost_adjustment",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "costs.adjustment.apply"
+    },
+    {
       "name": "apply_credit_memo",
       "permission": "admin",
       "mutation": true,
       "disposition": "governed",
       "commandType": "ar.credit_memo.apply"
+    },
+    {
+      "name": "apply_credit_payment",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.payment.apply"
     },
     {
       "name": "apply_payment_to_invoices",
@@ -1841,6 +1855,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "ap.run.approve"
+    },
+    {
+      "name": "approve_cost_adjustment",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "costs.adjustment.approve"
     },
     {
       "name": "approve_purchase_order",
@@ -2038,6 +2059,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "carts.tax.calculate"
+    },
+    {
+      "name": "calculate_cost_rollup",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "costs.rollup.calculate"
     },
     {
       "name": "calculate_item_tax",
@@ -2254,6 +2282,13 @@
       "commandType": "host.certify_wasm_connector",
       "execution": "host_effect",
       "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "charge_credit",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.charge"
     },
     {
       "name": "charge_gift_card",
@@ -2764,6 +2799,20 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "companies.create_contact"
+    },
+    {
+      "name": "create_cost_adjustment",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "costs.adjustment.create"
+    },
+    {
+      "name": "create_cost_layer",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "costs.layer.create"
     },
     {
       "name": "create_coupon",
@@ -6532,6 +6581,13 @@
       "commandType": "assets.place_in_service"
     },
     {
+      "name": "place_credit_hold",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.hold.place"
+    },
+    {
       "name": "plan_partial_shipment",
       "permission": "read",
       "mutation": false,
@@ -6704,6 +6760,20 @@
       "commandType": "activity_logs.record"
     },
     {
+      "name": "record_cost_variance",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "costs.variance.record"
+    },
+    {
+      "name": "record_credit_transaction",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.transaction.record"
+    },
+    {
       "name": "record_cycle_counts",
       "permission": "write",
       "mutation": true,
@@ -6787,6 +6857,13 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "reject_cost_adjustment",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "costs.adjustment.reject"
+    },
+    {
       "name": "reject_return",
       "permission": "write",
       "mutation": true,
@@ -6813,6 +6890,20 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "carts.inventory.release"
+    },
+    {
+      "name": "release_credit_hold",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.hold.release"
+    },
+    {
+      "name": "release_credit_reservation",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.reservation.release"
     },
     {
       "name": "release_fulfillment_wave",
@@ -6915,6 +7006,13 @@
       "commandType": "carts.inventory.reserve"
     },
     {
+      "name": "reserve_credit",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.reservation.reserve"
+    },
+    {
       "name": "reserve_inventory",
       "permission": "write",
       "mutation": true,
@@ -6999,6 +7097,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "ar.write_off.reverse"
+    },
+    {
+      "name": "review_credit_application",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.application.review"
     },
     {
       "name": "review_flagged_order",
@@ -7303,6 +7408,13 @@
       "commandType": "manufacturing.work_order.start"
     },
     {
+      "name": "submit_credit_application",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.application.submit"
+    },
+    {
       "name": "submit_purchase_order",
       "permission": "write",
       "mutation": true,
@@ -7581,6 +7693,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "companies.update"
+    },
+    {
+      "name": "update_credit_account",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.account.update"
     },
     {
       "name": "update_currency_settings",
@@ -8029,6 +8148,13 @@
       "commandType": "host.void_tax_transaction",
       "execution": "host_effect",
       "adapterDelivery": "bundled-provider"
+    },
+    {
+      "name": "withdraw_credit_application",
+      "permission": "admin",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "credit.application.withdraw"
     },
     {
       "name": "write_off_fixed_asset",

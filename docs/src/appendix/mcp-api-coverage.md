@@ -15,12 +15,12 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1097 |
+| Domain tools | 1115 |
 | Commerce getters | 70 |
 | Mapped getters | 70 |
 | Audited classes | 32 |
 | Audited methods | 809 |
-| Mapped audited methods | 694 |
+| Mapped audited methods | 712 |
 | Fully covered | no |
 
 ## Commerce Getter Coverage
@@ -38,8 +38,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `carts` | `carts` | 30 |
 | `channels` | `channels` | 8 |
 | `companies` | `companies` | 9 |
-| `costAccounting` | `cost-accounting` | 14 |
-| `credit` | `credit` | 15 |
+| `costAccounting` | `cost-accounting` | 21 |
+| `credit` | `credit` | 26 |
 | `currency` | `currency` | 13 |
 | `customObjects` | `custom-objects` | 12 |
 | `customers` | `customers` | 11 |
@@ -108,8 +108,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Backorders` | 21 | 21 | 0 | 0 | 0 |
 | `Bom` | 12 | 9 | 3 | 0 | 0 |
 | `Carts` | 33 | 33 | 0 | 0 | 0 |
-| `CostAccounting` | 25 | 18 | 7 | 0 | 0 |
-| `Credit` | 29 | 18 | 11 | 0 | 0 |
+| `CostAccounting` | 25 | 25 | 0 | 0 | 0 |
+| `Credit` | 29 | 29 | 0 | 0 | 0 |
 | `CurrencyOperations` | 17 | 17 | 0 | 0 | 0 |
 | `Customers` | 13 | 13 | 0 | 0 | 0 |
 | `CustomObjects` | 12 | 12 | 0 | 0 | 0 |
@@ -148,24 +148,6 @@ None.
 - `Bom.removeComponent`
 - `Bom.update`
 - `Bom.updateComponent`
-- `CostAccounting.applyAdjustment`
-- `CostAccounting.approveAdjustment`
-- `CostAccounting.calculateRollup`
-- `CostAccounting.createAdjustment`
-- `CostAccounting.createCostLayer`
-- `CostAccounting.recordVariance`
-- `CostAccounting.rejectAdjustment`
-- `Credit.applyPayment`
-- `Credit.chargeCredit`
-- `Credit.placeHold`
-- `Credit.recordTransaction`
-- `Credit.releaseCreditReservation`
-- `Credit.releaseHold`
-- `Credit.reserveCredit`
-- `Credit.reviewApplication`
-- `Credit.submitApplication`
-- `Credit.updateCreditAccount`
-- `Credit.withdrawApplication`
 - `Fulfillment.addCarton`
 - `Fulfillment.addCartonItem`
 - `Fulfillment.assignPack`

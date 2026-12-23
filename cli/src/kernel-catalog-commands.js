@@ -136,6 +136,87 @@ export function buildCatalogCommands({ fields, exactValue }) {
       entity: 'creditAccount',
       payload: (p) => fields(p, ['customerId']),
     },
+    update_credit_account: {
+      capability: 'credit.account.update',
+      entity: 'creditAccount',
+      payload: (p) =>
+        fields(p, [
+          'creditAccountId',
+          'creditLimit',
+          'status',
+          'paymentTerms',
+          'riskRating',
+          'notes',
+        ]),
+    },
+    reserve_credit: {
+      capability: 'credit.reservation.reserve',
+      entity: 'creditAccount',
+      payload: (p) => fields(p, ['customerId', 'orderId', 'amount']),
+    },
+    release_credit_reservation: {
+      capability: 'credit.reservation.release',
+      entity: 'creditAccount',
+      payload: (p) => fields(p, ['customerId', 'orderId']),
+    },
+    charge_credit: {
+      capability: 'credit.charge',
+      entity: 'creditAccount',
+      payload: (p) => fields(p, ['customerId', 'orderId', 'amount']),
+    },
+    apply_credit_payment: {
+      capability: 'credit.payment.apply',
+      entity: 'creditAccount',
+      payload: (p) => fields(p, ['customerId', 'amount', 'referenceId']),
+    },
+    place_credit_hold: {
+      capability: 'credit.hold.place',
+      entity: 'hold',
+      payload: (p) => fields(p, ['customerId', 'orderId', 'holdType', 'holdAmount', 'reason']),
+    },
+    release_credit_hold: {
+      capability: 'credit.hold.release',
+      entity: 'hold',
+      payload: (p) => fields(p, ['holdId', 'releaseNotes']),
+    },
+    submit_credit_application: {
+      capability: 'credit.application.submit',
+      entity: 'application',
+      payload: (p) =>
+        fields(p, [
+          'customerId',
+          'requestedLimit',
+          'businessName',
+          'taxId',
+          'yearsInBusiness',
+          'annualRevenue',
+          'bankReference',
+          'tradeReferences',
+        ]),
+    },
+    review_credit_application: {
+      capability: 'credit.application.review',
+      entity: 'application',
+      payload: (p) => fields(p, ['applicationId', 'approvedLimit', 'status', 'decisionNotes']),
+    },
+    withdraw_credit_application: {
+      capability: 'credit.application.withdraw',
+      entity: 'application',
+      payload: (p) => fields(p, ['applicationId']),
+    },
+    record_credit_transaction: {
+      capability: 'credit.transaction.record',
+      entity: 'transaction',
+      payload: (p) =>
+        fields(p, [
+          'customerId',
+          'transactionType',
+          'amount',
+          'referenceType',
+          'referenceId',
+          'notes',
+        ]),
+    },
     set_item_cost: {
       capability: 'costs.item.set',
       entity: 'itemCost',
@@ -153,6 +234,54 @@ export function buildCatalogCommands({ fields, exactValue }) {
       capability: 'costs.item.average',
       entity: 'itemCost',
       payload: (p) => fields(p, ['sku', 'quantity', 'unitCost']),
+    },
+    create_cost_layer: {
+      capability: 'costs.layer.create',
+      entity: 'layer',
+      payload: (p) => ({
+        ...fields(p, ['sku', 'quantity', 'unitCost', 'sourceId', 'lotId', 'locationId']),
+        source_type: p.sourceType ?? 'purchase',
+      }),
+    },
+    record_cost_variance: {
+      capability: 'costs.variance.record',
+      entity: 'variance',
+      payload: (p) =>
+        fields(p, [
+          'sku',
+          'varianceType',
+          'standardCost',
+          'actualCost',
+          'quantity',
+          'referenceType',
+          'referenceId',
+          'notes',
+        ]),
+    },
+    create_cost_adjustment: {
+      capability: 'costs.adjustment.create',
+      entity: 'adjustment',
+      payload: (p) => fields(p, ['sku', 'adjustmentType', 'newCost', 'reason']),
+    },
+    approve_cost_adjustment: {
+      capability: 'costs.adjustment.approve',
+      entity: 'adjustment',
+      payload: (p) => fields(p, ['adjustmentId']),
+    },
+    apply_cost_adjustment: {
+      capability: 'costs.adjustment.apply',
+      entity: 'adjustment',
+      payload: (p) => fields(p, ['adjustmentId']),
+    },
+    reject_cost_adjustment: {
+      capability: 'costs.adjustment.reject',
+      entity: 'adjustment',
+      payload: (p) => fields(p, ['adjustmentId']),
+    },
+    calculate_cost_rollup: {
+      capability: 'costs.rollup.calculate',
+      entity: 'rollup',
+      payload: (p) => fields(p, ['sku', 'bomId']),
     },
     set_exchange_rate: {
       capability: 'currency.rate.set',

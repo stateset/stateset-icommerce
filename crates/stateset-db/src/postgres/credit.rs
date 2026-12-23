@@ -270,6 +270,706 @@ impl PgCreditRepository {
             .ok_or(CommerceError::NotFound)
     }
 
+    pub(super) async fn get_hold_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<CreditHold>> {
+        let row = sqlx::query_as::<_, CreditHoldRow>(
+            "SELECT id, customer_id, order_id, hold_type, hold_amount, reason, status,
+                    placed_by, placed_at, released_by, released_at, release_notes, created_at
+             FROM credit_holds WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_credit_hold).transpose()
+    }
+
+    pub(super) async fn get_application_on<'e>(
+        conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<Option<CreditApplication>> {
+        let row = sqlx::query_as::<_, CreditApplicationRow>(
+            "SELECT id, application_number, customer_id, requested_limit, approved_limit, status,
+                    business_name, tax_id, years_in_business, annual_revenue, bank_reference,
+                    trade_references, submitted_at, reviewed_by, reviewed_at, decision_notes,
+                    created_at, updated_at
+             FROM credit_applications WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(map_db_error)?;
+
+        row.map(Self::row_to_credit_application).transpose()
+    }
+
+    pub(super) async fn update_credit_account_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateCreditAccount,
+    ) -> Result<CreditAccount> {
+        let now = Utc::now();
+        if let Some(limit) = input.credit_limit {
+            Self::validate_credit_limit(limit)?;
+        }
+        let account =
+            Self::get_credit_account_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)?;
+        let customer_id = account.customer_id.into_uuid();
+
+        let current = Self::locked_account_status_tx(tx, customer_id).await?;
+        if current == CreditAccountStatus::Closed
+            && input.status.is_some_and(|next| next != CreditAccountStatus::Closed)
+        {
+            return Err(CommerceError::Conflict(format!(
+                "Credit account {id} is '{current}' and cannot be reopened"
+            )));
+        }
+
+        let result = sqlx::query(
+            "UPDATE credit_accounts SET
+                credit_limit = COALESCE($1, credit_limit),
+                status = COALESCE($2, status),
+                payment_terms = COALESCE($3, payment_terms),
+                risk_rating = COALESCE($4, risk_rating),
+                notes = COALESCE($5, notes),
+                updated_at = $6
+             WHERE id = $7 AND status = $8",
+        )
+        .bind(input.credit_limit)
+        .bind(input.status.map(|s| s.to_string()))
+        .bind(input.payment_terms)
+        .bind(input.risk_rating.map(|r| r.to_string()))
+        .bind(input.notes)
+        .bind(now)
+        .bind(id)
+        .bind(current.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(format!(
+                "Credit account {id} changed concurrently; expected status '{current}'"
+            )));
+        }
+
+        Self::recalculate_available_credit_tx(tx, customer_id).await?;
+        let customer_str = customer_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_account.updated",
+                aggregate_type: "credit_account",
+                aggregate_id: &customer_str,
+                payload: serde_json::json!({
+                    "id": id,
+                    "customer_id": customer_id,
+                    "credit_limit": input.credit_limit.map(|l| l.to_string()),
+                    "status": input.status.map(|s| s.to_string()),
+                    "risk_rating": input.risk_rating.map(|r| r.to_string()),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_credit_account_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn reserve_credit_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        customer_id: Uuid,
+        order_id: Uuid,
+        amount: Decimal,
+    ) -> Result<CreditAccount> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Credit reservation amount must be positive".to_string(),
+            ));
+        }
+
+        let now = Utc::now();
+        let id = Uuid::new_v4();
+
+        super::credit_control::require_active(tx, customer_id, Some(order_id)).await?;
+
+        let (credit_limit, current_balance, hold_amount): (Decimal, Decimal, Decimal) =
+            sqlx::query_as(
+                "SELECT credit_limit, current_balance, hold_amount FROM credit_accounts
+                 WHERE customer_id = $1 FOR UPDATE",
+            )
+            .bind(customer_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+            .ok_or(CommerceError::NotFound)?;
+        let available = credit_limit - current_balance - hold_amount;
+        if amount > available {
+            return Err(CommerceError::ValidationError(format!(
+                "Insufficient available credit: requested {amount}, available {available}"
+            )));
+        }
+
+        sqlx::query(
+            "INSERT INTO credit_reservations (id, customer_id, order_id, amount, status, created_at)
+             VALUES ($1, $2, $3, $4, 'active', $5)",
+        )
+        .bind(id)
+        .bind(customer_id)
+        .bind(order_id)
+        .bind(amount)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        sqlx::query(
+            "UPDATE credit_accounts SET hold_amount = hold_amount + $1 WHERE customer_id = $2",
+        )
+        .bind(amount)
+        .bind(customer_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        Self::recalculate_available_credit_tx(tx, customer_id).await?;
+        super::credit_control::check_customer(tx, customer_id, Some(order_id)).await?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_reservation.created",
+                aggregate_type: "credit_reservation",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "customer_id": customer_id,
+                    "order_id": order_id,
+                    "amount": amount.to_string(),
+                    "hold_amount": (hold_amount + amount).to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_credit_account_by_customer_on(tx.as_mut(), customer_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn release_credit_reservation_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        customer_id: Uuid,
+        order_id: Uuid,
+    ) -> Result<CreditAccount> {
+        let now = Utc::now();
+        Self::release_reservation_tx(tx, customer_id, order_id, now).await?;
+        Self::recalculate_available_credit_tx(tx, customer_id).await?;
+
+        Self::get_credit_account_by_customer_on(tx.as_mut(), customer_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn charge_credit_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        customer_id: Uuid,
+        order_id: Uuid,
+        amount: Decimal,
+    ) -> Result<CreditAccount> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Credit charge amount must be positive".to_string(),
+            ));
+        }
+
+        let now = Utc::now();
+        super::credit_control::require_active(tx, customer_id, Some(order_id)).await?;
+        let (credit_limit, current_balance): (Decimal, Decimal) = sqlx::query_as(
+            "SELECT credit_limit, current_balance FROM credit_accounts WHERE customer_id = $1 FOR UPDATE",
+        )
+        .bind(customer_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+        let new_balance = current_balance + amount;
+
+        let remaining_hold = Self::release_reservation_tx(tx, customer_id, order_id, now).await?;
+
+        if new_balance + remaining_hold > credit_limit {
+            return Err(CommerceError::ValidationError(format!(
+                "Charge would exceed credit limit: new balance {new_balance}, \
+                 holds {remaining_hold}, limit {credit_limit}"
+            )));
+        }
+
+        sqlx::query(
+            "UPDATE credit_accounts SET current_balance = $1, updated_at = $2 WHERE customer_id = $3",
+        )
+        .bind(new_balance)
+        .bind(now)
+        .bind(customer_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        Self::insert_transaction_tx(
+            tx,
+            Uuid::new_v4(),
+            &RecordCreditTransaction {
+                customer_id: customer_id.into(),
+                transaction_type: CreditTransactionType::Charge,
+                amount,
+                reference_type: Some("order".to_string()),
+                reference_id: Some(order_id),
+                notes: None,
+            },
+            new_balance,
+            now,
+        )
+        .await?;
+
+        Self::recalculate_available_credit_tx(tx, customer_id).await?;
+        super::credit_control::check_customer(tx, customer_id, Some(order_id)).await?;
+
+        Self::get_credit_account_by_customer_on(tx.as_mut(), customer_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn place_hold_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: PlaceCreditHold,
+    ) -> Result<CreditHold> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query("SELECT id FROM credit_accounts WHERE customer_id=$1 FOR UPDATE")
+            .bind(input.customer_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+        sqlx::query(
+            "INSERT INTO credit_holds (id, customer_id, order_id, hold_type, hold_amount, reason,
+                status, placed_by, placed_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9)",
+        )
+        .bind(id)
+        .bind(input.customer_id)
+        .bind(input.order_id)
+        .bind(input.hold_type.to_string())
+        .bind(input.hold_amount)
+        .bind(&input.reason)
+        .bind(input.placed_by.clone())
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_hold.placed",
+                aggregate_type: "credit_hold",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "customer_id": input.customer_id,
+                    "order_id": input.order_id,
+                    "hold_type": input.hold_type.to_string(),
+                    "hold_amount": input.hold_amount.to_string(),
+                    "status": CreditHoldStatus::Active.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Ok(CreditHold {
+            id,
+            customer_id: input.customer_id,
+            order_id: input.order_id,
+            hold_type: input.hold_type,
+            hold_amount: input.hold_amount,
+            reason: input.reason,
+            status: CreditHoldStatus::Active,
+            placed_by: input.placed_by,
+            placed_at: now,
+            released_by: None,
+            released_at: None,
+            release_notes: None,
+            created_at: now,
+        })
+    }
+
+    pub(super) async fn release_hold_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: ReleaseCreditHold,
+    ) -> Result<CreditHold> {
+        let now = Utc::now();
+
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM credit_holds WHERE id = $1 FOR UPDATE")
+                .bind(input.hold_id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let status = status.ok_or(CommerceError::NotFound)?;
+        let current: CreditHoldStatus = status.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!("Invalid credit_hold.status '{status}': {e}"))
+        })?;
+        if current != CreditHoldStatus::Active {
+            return Err(CommerceError::Conflict(format!(
+                "Credit hold {} is '{current}' and cannot be released",
+                input.hold_id
+            )));
+        }
+
+        let result = sqlx::query(
+            "UPDATE credit_holds SET status = $1, released_by = $2, released_at = $3, release_notes = $4
+             WHERE id = $5 AND status = $6",
+        )
+        .bind(CreditHoldStatus::Released.to_string())
+        .bind(input.released_by.clone())
+        .bind(now)
+        .bind(input.release_notes.clone())
+        .bind(input.hold_id)
+        .bind(CreditHoldStatus::Active.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(format!(
+                "Credit hold {} was released concurrently",
+                input.hold_id
+            )));
+        }
+        let hold_id_str = input.hold_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_hold.released",
+                aggregate_type: "credit_hold",
+                aggregate_id: &hold_id_str,
+                payload: serde_json::json!({
+                    "id": hold_id_str,
+                    "status": CreditHoldStatus::Released.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_hold_on(tx.as_mut(), input.hold_id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn submit_application_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: SubmitCreditApplication,
+    ) -> Result<CreditApplication> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let application_number = generate_credit_application_number();
+
+        sqlx::query(
+            "INSERT INTO credit_applications (id, application_number, customer_id, requested_limit,
+                approved_limit, status, business_name, tax_id, years_in_business, annual_revenue,
+                bank_reference, trade_references, submitted_at, reviewed_by, reviewed_at,
+                decision_notes, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $12, NULL, NULL, NULL, $13, $14)",
+        )
+        .bind(id)
+        .bind(&application_number)
+        .bind(input.customer_id)
+        .bind(input.requested_limit)
+        .bind(CreditApplicationStatus::Pending.to_string())
+        .bind(input.business_name)
+        .bind(input.tax_id)
+        .bind(input.years_in_business)
+        .bind(input.annual_revenue)
+        .bind(input.bank_reference)
+        .bind(input.trade_references)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_application.submitted",
+                aggregate_type: "credit_application",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "application_number": application_number,
+                    "customer_id": input.customer_id,
+                    "requested_limit": input.requested_limit.to_string(),
+                    "status": CreditApplicationStatus::Pending.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_application_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn review_application_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: ReviewCreditApplication,
+    ) -> Result<CreditApplication> {
+        let now = Utc::now();
+
+        let row: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT customer_id, status FROM credit_applications WHERE id = $1 FOR UPDATE",
+        )
+        .bind(input.application_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let (customer_id, status) = row.ok_or(CommerceError::NotFound)?;
+        let current: CreditApplicationStatus = status.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid credit_application.status '{status}': {e}"
+            ))
+        })?;
+        if !Self::is_reviewable(current) {
+            return Err(CommerceError::Conflict(format!(
+                "Credit application {} is '{current}' and has already been decided",
+                input.application_id
+            )));
+        }
+
+        let result = sqlx::query(
+            "UPDATE credit_applications SET approved_limit = $1, status = $2, reviewed_by = $3,
+                reviewed_at = $4, decision_notes = $5, updated_at = $6
+             WHERE id = $7 AND status = $8",
+        )
+        .bind(input.approved_limit)
+        .bind(input.status.to_string())
+        .bind(&input.reviewed_by)
+        .bind(now)
+        .bind(input.decision_notes.clone())
+        .bind(now)
+        .bind(input.application_id)
+        .bind(current.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(format!(
+                "Credit application {} was decided concurrently",
+                input.application_id
+            )));
+        }
+
+        if input.status == CreditApplicationStatus::Approved
+            && let Some(limit) = input.approved_limit
+        {
+            let existing: Option<Uuid> =
+                sqlx::query_scalar("SELECT id FROM credit_accounts WHERE customer_id = $1")
+                    .bind(customer_id)
+                    .fetch_optional(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+
+            if existing.is_some() {
+                Self::adjust_credit_limit_tx(
+                    tx,
+                    customer_id,
+                    limit,
+                    "Credit application approved",
+                    now,
+                )
+                .await?;
+            } else {
+                Self::create_credit_account_tx(
+                    tx,
+                    Uuid::new_v4(),
+                    &CreateCreditAccount {
+                        customer_id: customer_id.into(),
+                        credit_limit: limit,
+                        ..Default::default()
+                    },
+                    now,
+                )
+                .await?;
+            }
+        }
+
+        let app_id_str = input.application_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_application.reviewed",
+                aggregate_type: "credit_application",
+                aggregate_id: &app_id_str,
+                payload: serde_json::json!({
+                    "id": app_id_str,
+                    "customer_id": customer_id,
+                    "status": input.status.to_string(),
+                    "approved_limit": input.approved_limit.map(|l| l.to_string()),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_application_on(tx.as_mut(), input.application_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn withdraw_application_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<CreditApplication> {
+        let now = Utc::now();
+
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM credit_applications WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        let status = status.ok_or(CommerceError::NotFound)?;
+        let current: CreditApplicationStatus = status.parse().map_err(|e| {
+            CommerceError::DatabaseError(format!(
+                "Invalid credit_application.status '{status}': {e}"
+            ))
+        })?;
+        if !Self::is_reviewable(current) {
+            return Err(CommerceError::Conflict(format!(
+                "Credit application {id} is '{current}' and cannot be withdrawn"
+            )));
+        }
+
+        let result = sqlx::query(
+            "UPDATE credit_applications SET status = $1, updated_at = $2
+             WHERE id = $3 AND status = $4",
+        )
+        .bind(CreditApplicationStatus::Withdrawn.to_string())
+        .bind(now)
+        .bind(id)
+        .bind(current.to_string())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if result.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(format!(
+                "Credit application {id} was decided concurrently"
+            )));
+        }
+        let app_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "credit_application.withdrawn",
+                aggregate_type: "credit_application",
+                aggregate_id: &app_id_str,
+                payload: serde_json::json!({
+                    "id": app_id_str,
+                    "status": CreditApplicationStatus::Withdrawn.to_string(),
+                }),
+            },
+        )
+        .await?;
+
+        Self::get_application_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) async fn record_transaction_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: RecordCreditTransaction,
+    ) -> Result<CreditTransaction> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+
+        let current_balance: Decimal = sqlx::query_scalar(
+            "SELECT current_balance FROM credit_accounts WHERE customer_id = $1 FOR UPDATE",
+        )
+        .bind(input.customer_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+
+        let running_balance = match input.transaction_type {
+            CreditTransactionType::Payment | CreditTransactionType::CreditMemo => {
+                current_balance - input.amount
+            }
+            _ => current_balance,
+        };
+
+        Self::insert_transaction_tx(tx, id, &input, running_balance, now).await?;
+
+        Ok(CreditTransaction {
+            id,
+            customer_id: input.customer_id,
+            transaction_type: input.transaction_type,
+            amount: input.amount,
+            running_balance,
+            reference_type: input.reference_type,
+            reference_id: input.reference_id,
+            notes: input.notes,
+            created_at: now,
+        })
+    }
+
+    pub(super) async fn apply_payment_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        customer_id: Uuid,
+        amount: Decimal,
+        reference_id: Option<Uuid>,
+    ) -> Result<CreditAccount> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Payment amount must be positive".to_string(),
+            ));
+        }
+
+        let now = Utc::now();
+        let new_balance: Decimal = sqlx::query_scalar(
+            "UPDATE credit_accounts
+             SET current_balance = GREATEST(0, current_balance - $1), updated_at = $2
+             WHERE customer_id = $3
+             RETURNING current_balance",
+        )
+        .bind(amount)
+        .bind(now)
+        .bind(customer_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+
+        Self::insert_transaction_tx(
+            tx,
+            Uuid::new_v4(),
+            &RecordCreditTransaction {
+                customer_id: customer_id.into(),
+                transaction_type: CreditTransactionType::Payment,
+                amount,
+                reference_type: Some("payment".to_string()),
+                reference_id,
+                notes: None,
+            },
+            new_balance,
+            now,
+        )
+        .await?;
+
+        Self::recalculate_available_credit_tx(tx, customer_id).await?;
+
+        Self::get_credit_account_by_customer_on(tx.as_mut(), customer_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -757,77 +1457,10 @@ impl PgCreditRepository {
         id: Uuid,
         input: UpdateCreditAccount,
     ) -> Result<CreditAccount> {
-        // The status guard, the write and the available-credit recompute share
-        // one transaction: `credit_limit` feeds `available_credit`, so
-        // committing one without the other leaves `check_credit` approving
-        // orders against a stale line.
-        let now = Utc::now();
-        if let Some(limit) = input.credit_limit {
-            Self::validate_credit_limit(limit)?;
-        }
-        let account = self.get_credit_account_async(id).await?.ok_or(CommerceError::NotFound)?;
-        let customer_id = account.customer_id.into_uuid();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current = Self::locked_account_status_tx(&mut tx, customer_id).await?;
-        // `closed` is terminal: an account may not be reopened by a blind
-        // update, only by opening a new one.
-        if current == CreditAccountStatus::Closed
-            && input.status.is_some_and(|next| next != CreditAccountStatus::Closed)
-        {
-            return Err(CommerceError::Conflict(format!(
-                "Credit account {id} is '{current}' and cannot be reopened"
-            )));
-        }
-
-        let result = sqlx::query(
-            "UPDATE credit_accounts SET
-                credit_limit = COALESCE($1, credit_limit),
-                status = COALESCE($2, status),
-                payment_terms = COALESCE($3, payment_terms),
-                risk_rating = COALESCE($4, risk_rating),
-                notes = COALESCE($5, notes),
-                updated_at = $6
-             WHERE id = $7 AND status = $8",
-        )
-        .bind(input.credit_limit)
-        .bind(input.status.map(|s| s.to_string()))
-        .bind(input.payment_terms)
-        .bind(input.risk_rating.map(|r| r.to_string()))
-        .bind(input.notes)
-        .bind(now)
-        .bind(id)
-        .bind(current.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(CommerceError::Conflict(format!(
-                "Credit account {id} changed concurrently; expected status '{current}'"
-            )));
-        }
-
-        Self::recalculate_available_credit_tx(&mut tx, customer_id).await?;
-        let customer_str = customer_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_account.updated",
-                aggregate_type: "credit_account",
-                aggregate_id: &customer_str,
-                payload: serde_json::json!({
-                    "id": id,
-                    "customer_id": customer_id,
-                    "credit_limit": input.credit_limit.map(|l| l.to_string()),
-                    "status": input.status.map(|s| s.to_string()),
-                    "risk_rating": input.risk_rating.map(|r| r.to_string()),
-                }),
-            },
-        )
-        .await?;
+        let account = Self::update_credit_account_in_tx(&mut tx, id, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(account)
     }
 
     pub async fn list_credit_accounts_async(
@@ -974,85 +1607,10 @@ impl PgCreditRepository {
         order_id: Uuid,
         amount: Decimal,
     ) -> Result<CreditAccount> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Credit reservation amount must be positive".to_string(),
-            ));
-        }
-
-        let now = Utc::now();
-        let id = Uuid::new_v4();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::credit_control::require_active(&mut tx, customer_id, Some(order_id)).await?;
-
-        // The reservation must fit within the customer's remaining credit
-        // (limit minus balance minus existing holds) — otherwise a hold can
-        // extend credit past the agreed line. Lock the account row so
-        // concurrent reservations serialize against the same headroom.
-        let (credit_limit, current_balance, hold_amount): (Decimal, Decimal, Decimal) =
-            sqlx::query_as(
-                "SELECT credit_limit, current_balance, hold_amount FROM credit_accounts
-                 WHERE customer_id = $1 FOR UPDATE",
-            )
-            .bind(customer_id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?
-            .ok_or(CommerceError::NotFound)?;
-        let available = credit_limit - current_balance - hold_amount;
-        if amount > available {
-            return Err(CommerceError::ValidationError(format!(
-                "Insufficient available credit: requested {amount}, available {available}"
-            )));
-        }
-
-        sqlx::query(
-            "INSERT INTO credit_reservations (id, customer_id, order_id, amount, status, created_at)
-             VALUES ($1, $2, $3, $4, 'active', $5)",
-        )
-        .bind(id)
-        .bind(customer_id)
-        .bind(order_id)
-        .bind(amount)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        sqlx::query(
-            "UPDATE credit_accounts SET hold_amount = hold_amount + $1 WHERE customer_id = $2",
-        )
-        .bind(amount)
-        .bind(customer_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        // Recompute inside the same transaction: a hold must never commit
-        // without the `available_credit` it invalidates.
-        Self::recalculate_available_credit_tx(&mut tx, customer_id).await?;
-        super::credit_control::check_customer(&mut tx, customer_id, Some(order_id)).await?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_reservation.created",
-                aggregate_type: "credit_reservation",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "customer_id": customer_id,
-                    "order_id": order_id,
-                    "amount": amount.to_string(),
-                    "hold_amount": (hold_amount + amount).to_string(),
-                }),
-            },
-        )
-        .await?;
+        let account = Self::reserve_credit_in_tx(&mut tx, customer_id, order_id, amount).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
+        Ok(account)
     }
 
     pub async fn release_credit_reservation_async(
@@ -1060,18 +1618,11 @@ impl PgCreditRepository {
         customer_id: Uuid,
         order_id: Uuid,
     ) -> Result<CreditAccount> {
-        // Read, release, hold decrement and available-credit recompute are ONE
-        // transaction. Run as four separate statements on the pool, a
-        // concurrent release could read the same reservation and decrement the
-        // hold twice, and a crash could release a reservation whose hold was
-        // never given back.
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        Self::release_reservation_tx(&mut tx, customer_id, order_id, now).await?;
-        Self::recalculate_available_credit_tx(&mut tx, customer_id).await?;
+        let account =
+            Self::release_credit_reservation_in_tx(&mut tx, customer_id, order_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
+        Ok(account)
     }
 
     pub async fn charge_credit_async(
@@ -1080,166 +1631,21 @@ impl PgCreditRepository {
         order_id: Uuid,
         amount: Decimal,
     ) -> Result<CreditAccount> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Credit charge amount must be positive".to_string(),
-            ));
-        }
-
-        // The whole charge is ONE transaction: limit check, balance write,
-        // reservation release and ledger row commit or roll back together.
-        //
-        // Splitting them (balance in one transaction, then the release and the
-        // ledger row on the pool) let a crash in between double-consume the
-        // customer's credit with no reconciliation path, and left the ledger
-        // disagreeing with the balance. Locking the account row FOR UPDATE also
-        // serializes concurrent charges, so two of them cannot both pass the
-        // limit check against the same stale balance.
-        //
-        // Limit rule: `new_balance + remaining_hold <= credit_limit`. Charging
-        // against *this* order's own reservation converts hold into balance, so
-        // the reservation is consumed first and only the holds still
-        // outstanding for OTHER orders bind the charge. Checking the balance
-        // alone (the previous rule) let a charge for one order spend credit
-        // already reserved for another, driving `available_credit` — defined as
-        // `limit - balance - holds` — negative.
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::credit_control::require_active(&mut tx, customer_id, Some(order_id)).await?;
-        let (credit_limit, current_balance): (Decimal, Decimal) = sqlx::query_as(
-            "SELECT credit_limit, current_balance FROM credit_accounts WHERE customer_id = $1 FOR UPDATE",
-        )
-        .bind(customer_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-        let new_balance = current_balance + amount;
-
-        // Consume this order's reservation before testing the line, so a charge
-        // against your own hold is not counted twice. A rejected charge rolls
-        // the release back with everything else, preserving the reservation.
-        let remaining_hold =
-            Self::release_reservation_tx(&mut tx, customer_id, order_id, now).await?;
-
-        if new_balance + remaining_hold > credit_limit {
-            return Err(CommerceError::ValidationError(format!(
-                "Charge would exceed credit limit: new balance {new_balance}, \
-                 holds {remaining_hold}, limit {credit_limit}"
-            )));
-        }
-
-        sqlx::query(
-            "UPDATE credit_accounts SET current_balance = $1, updated_at = $2 WHERE customer_id = $3",
-        )
-        .bind(new_balance)
-        .bind(now)
-        .bind(customer_id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        Self::insert_transaction_tx(
-            &mut tx,
-            Uuid::new_v4(),
-            &RecordCreditTransaction {
-                customer_id: customer_id.into(),
-                transaction_type: CreditTransactionType::Charge,
-                amount,
-                reference_type: Some("order".to_string()),
-                reference_id: Some(order_id),
-                notes: None,
-            },
-            new_balance,
-            now,
-        )
-        .await?;
-
-        Self::recalculate_available_credit_tx(&mut tx, customer_id).await?;
-        super::credit_control::check_customer(&mut tx, customer_id, Some(order_id)).await?;
+        let account = Self::charge_credit_in_tx(&mut tx, customer_id, order_id, amount).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
+        Ok(account)
     }
 
     pub async fn place_hold_async(&self, input: PlaceCreditHold) -> Result<CreditHold> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        // Serialize hold placement against reservations, charges and document checks.
-        sqlx::query("SELECT id FROM credit_accounts WHERE customer_id=$1 FOR UPDATE")
-            .bind(input.customer_id)
-            .fetch_optional(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-        sqlx::query(
-            "INSERT INTO credit_holds (id, customer_id, order_id, hold_type, hold_amount, reason,
-                status, placed_by, placed_at, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9)",
-        )
-        .bind(id)
-        .bind(input.customer_id)
-        .bind(input.order_id)
-        .bind(input.hold_type.to_string())
-        .bind(input.hold_amount)
-        .bind(&input.reason)
-        .bind(input.placed_by.clone())
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_hold.placed",
-                aggregate_type: "credit_hold",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "customer_id": input.customer_id,
-                    "order_id": input.order_id,
-                    "hold_type": input.hold_type.to_string(),
-                    "hold_amount": input.hold_amount.to_string(),
-                    "status": CreditHoldStatus::Active.to_string(),
-                }),
-            },
-        )
-        .await?;
-
+        let hold = Self::place_hold_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-        Ok(CreditHold {
-            id,
-            customer_id: input.customer_id,
-            order_id: input.order_id,
-            hold_type: input.hold_type,
-            hold_amount: input.hold_amount,
-            reason: input.reason,
-            status: CreditHoldStatus::Active,
-            placed_by: input.placed_by,
-            placed_at: now,
-            released_by: None,
-            released_at: None,
-            release_notes: None,
-            created_at: now,
-        })
+        Ok(hold)
     }
 
     pub async fn get_hold_async(&self, id: Uuid) -> Result<Option<CreditHold>> {
-        let row = sqlx::query_as::<_, CreditHoldRow>(
-            "SELECT id, customer_id, order_id, hold_type, hold_amount, reason, status,
-                    placed_by, placed_at, released_by, released_at, release_notes, created_at
-             FROM credit_holds WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_credit_hold).transpose()
+        Self::get_hold_on(&self.pool, id).await
     }
 
     pub async fn list_holds_async(&self, filter: CreditHoldFilter) -> Result<Vec<CreditHold>> {
@@ -1279,66 +1685,10 @@ impl PgCreditRepository {
     }
 
     pub async fn release_hold_async(&self, input: ReleaseCreditHold) -> Result<CreditHold> {
-        // Only an active hold may be released. Previously unguarded: releasing
-        // an already-released (or expired) hold silently succeeded and
-        // overwrote the original `released_by`/`released_at`/`release_notes`,
-        // destroying the audit trail of who actually cleared it.
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM credit_holds WHERE id = $1 FOR UPDATE")
-                .bind(input.hold_id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        let status = status.ok_or(CommerceError::NotFound)?;
-        let current: CreditHoldStatus = status.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!("Invalid credit_hold.status '{status}': {e}"))
-        })?;
-        if current != CreditHoldStatus::Active {
-            return Err(CommerceError::Conflict(format!(
-                "Credit hold {} is '{current}' and cannot be released",
-                input.hold_id
-            )));
-        }
-
-        let result = sqlx::query(
-            "UPDATE credit_holds SET status = $1, released_by = $2, released_at = $3, release_notes = $4
-             WHERE id = $5 AND status = $6",
-        )
-        .bind(CreditHoldStatus::Released.to_string())
-        .bind(input.released_by.clone())
-        .bind(now)
-        .bind(input.release_notes.clone())
-        .bind(input.hold_id)
-        .bind(CreditHoldStatus::Active.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(CommerceError::Conflict(format!(
-                "Credit hold {} was released concurrently",
-                input.hold_id
-            )));
-        }
-        let hold_id_str = input.hold_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_hold.released",
-                aggregate_type: "credit_hold",
-                aggregate_id: &hold_id_str,
-                payload: serde_json::json!({
-                    "id": hold_id_str,
-                    "status": CreditHoldStatus::Released.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let hold = Self::release_hold_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_hold_async(input.hold_id).await?.ok_or(CommerceError::NotFound)
+        Ok(hold)
     }
 
     pub async fn get_active_holds_async(&self, customer_id: Uuid) -> Result<Vec<CreditHold>> {
@@ -1362,72 +1712,14 @@ impl PgCreditRepository {
         &self,
         input: SubmitCreditApplication,
     ) -> Result<CreditApplication> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let application_number = generate_credit_application_number();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        sqlx::query(
-            "INSERT INTO credit_applications (id, application_number, customer_id, requested_limit,
-                approved_limit, status, business_name, tax_id, years_in_business, annual_revenue,
-                bank_reference, trade_references, submitted_at, reviewed_by, reviewed_at,
-                decision_notes, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $12, NULL, NULL, NULL, $13, $14)",
-        )
-        .bind(id)
-        .bind(&application_number)
-        .bind(input.customer_id)
-        .bind(input.requested_limit)
-        .bind(CreditApplicationStatus::Pending.to_string())
-        .bind(input.business_name)
-        .bind(input.tax_id)
-        .bind(input.years_in_business)
-        .bind(input.annual_revenue)
-        .bind(input.bank_reference)
-        .bind(input.trade_references)
-        .bind(now)
-        .bind(now)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_application.submitted",
-                aggregate_type: "credit_application",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "application_number": application_number,
-                    "customer_id": input.customer_id,
-                    "requested_limit": input.requested_limit.to_string(),
-                    "status": CreditApplicationStatus::Pending.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let app = Self::submit_application_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_application_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(app)
     }
 
     pub async fn get_application_async(&self, id: Uuid) -> Result<Option<CreditApplication>> {
-        let row = sqlx::query_as::<_, CreditApplicationRow>(
-            "SELECT id, application_number, customer_id, requested_limit, approved_limit, status,
-                    business_name, tax_id, years_in_business, annual_revenue, bank_reference,
-                    trade_references, submitted_at, reviewed_by, reviewed_at, decision_notes,
-                    created_at, updated_at
-             FROM credit_applications WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        row.map(Self::row_to_credit_application).transpose()
+        Self::get_application_on(&self.pool, id).await
     }
 
     pub async fn list_applications_async(
@@ -1475,231 +1767,27 @@ impl PgCreditRepository {
         &self,
         input: ReviewCreditApplication,
     ) -> Result<CreditApplication> {
-        // A decision is once-only: `approved`, `denied` and `withdrawn` are
-        // terminal. Previously unguarded, re-reviewing an approved application
-        // re-ran the account side effects, so a second "approval" at any limit
-        // silently rewrote the customer's credit line (and appended a second
-        // `limit_change` ledger row) with no application-state trail.
-        //
-        // The decision and the account it creates or re-limits share ONE
-        // transaction, so an approved application always has the matching
-        // account.
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let row: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT customer_id, status FROM credit_applications WHERE id = $1 FOR UPDATE",
-        )
-        .bind(input.application_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let (customer_id, status) = row.ok_or(CommerceError::NotFound)?;
-        let current: CreditApplicationStatus = status.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid credit_application.status '{status}': {e}"
-            ))
-        })?;
-        if !Self::is_reviewable(current) {
-            return Err(CommerceError::Conflict(format!(
-                "Credit application {} is '{current}' and has already been decided",
-                input.application_id
-            )));
-        }
-
-        let result = sqlx::query(
-            "UPDATE credit_applications SET approved_limit = $1, status = $2, reviewed_by = $3,
-                reviewed_at = $4, decision_notes = $5, updated_at = $6
-             WHERE id = $7 AND status = $8",
-        )
-        .bind(input.approved_limit)
-        .bind(input.status.to_string())
-        .bind(&input.reviewed_by)
-        .bind(now)
-        .bind(input.decision_notes.clone())
-        .bind(now)
-        .bind(input.application_id)
-        .bind(current.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(CommerceError::Conflict(format!(
-                "Credit application {} was decided concurrently",
-                input.application_id
-            )));
-        }
-
-        // If approved, create or re-limit the credit account in the same
-        // transaction as the decision.
-        if input.status == CreditApplicationStatus::Approved
-            && let Some(limit) = input.approved_limit
-        {
-            let existing: Option<Uuid> =
-                sqlx::query_scalar("SELECT id FROM credit_accounts WHERE customer_id = $1")
-                    .bind(customer_id)
-                    .fetch_optional(tx.as_mut())
-                    .await
-                    .map_err(map_db_error)?;
-
-            if existing.is_some() {
-                Self::adjust_credit_limit_tx(
-                    &mut tx,
-                    customer_id,
-                    limit,
-                    "Credit application approved",
-                    now,
-                )
-                .await?;
-            } else {
-                Self::create_credit_account_tx(
-                    &mut tx,
-                    Uuid::new_v4(),
-                    &CreateCreditAccount {
-                        customer_id: customer_id.into(),
-                        credit_limit: limit,
-                        ..Default::default()
-                    },
-                    now,
-                )
-                .await?;
-            }
-        }
-
-        let app_id_str = input.application_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_application.reviewed",
-                aggregate_type: "credit_application",
-                aggregate_id: &app_id_str,
-                payload: serde_json::json!({
-                    "id": app_id_str,
-                    "customer_id": customer_id,
-                    "status": input.status.to_string(),
-                    "approved_limit": input.approved_limit.map(|l| l.to_string()),
-                }),
-            },
-        )
-        .await?;
-
+        let app = Self::review_application_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_application_async(input.application_id).await?.ok_or(CommerceError::NotFound)
+        Ok(app)
     }
 
     pub async fn withdraw_application_async(&self, id: Uuid) -> Result<CreditApplication> {
-        // Same terminal-state rule as `review_application_async`: an application
-        // that has already been approved, denied or withdrawn cannot be
-        // withdrawn (which previously erased the recorded decision's status).
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-
-        let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM credit_applications WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        let status = status.ok_or(CommerceError::NotFound)?;
-        let current: CreditApplicationStatus = status.parse().map_err(|e| {
-            CommerceError::DatabaseError(format!(
-                "Invalid credit_application.status '{status}': {e}"
-            ))
-        })?;
-        if !Self::is_reviewable(current) {
-            return Err(CommerceError::Conflict(format!(
-                "Credit application {id} is '{current}' and cannot be withdrawn"
-            )));
-        }
-
-        let result = sqlx::query(
-            "UPDATE credit_applications SET status = $1, updated_at = $2
-             WHERE id = $3 AND status = $4",
-        )
-        .bind(CreditApplicationStatus::Withdrawn.to_string())
-        .bind(now)
-        .bind(id)
-        .bind(current.to_string())
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        if result.rows_affected() == 0 {
-            return Err(CommerceError::Conflict(format!(
-                "Credit application {id} was decided concurrently"
-            )));
-        }
-        let app_id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            tx.as_mut(),
-            crate::kernel_outbox::RecordedFact {
-                event_type: "credit_application.withdrawn",
-                aggregate_type: "credit_application",
-                aggregate_id: &app_id_str,
-                payload: serde_json::json!({
-                    "id": app_id_str,
-                    "status": CreditApplicationStatus::Withdrawn.to_string(),
-                }),
-            },
-        )
-        .await?;
+        let app = Self::withdraw_application_in_tx(&mut tx, id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_application_async(id).await?.ok_or(CommerceError::NotFound)
+        Ok(app)
     }
 
     pub async fn record_transaction_async(
         &self,
         input: RecordCreditTransaction,
     ) -> Result<CreditTransaction> {
-        // The balance read and the ledger insert are ONE transaction with the
-        // account row pinned `FOR UPDATE`, matching the SQLite backend's
-        // `with_immediate_transaction`.
-        //
-        // Previously the `SELECT` ran on the pool (autocommit, no lock) and the
-        // `INSERT` on a second pooled connection, with no `begin()` anywhere in
-        // the method: a payment or charge committing in between left the row
-        // stamped with a balance the account no longer held, so the ledger
-        // overstated the receivable with no reconciliation path.
-        //
-        // A missing account is now `NotFound`. `unwrap_or(Decimal::ZERO)`
-        // masked it, deriving the running balance from an invented zero — and
-        // the two backends disagreed on the same call, SQLite's `query_row`
-        // having always errored.
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let current_balance: Decimal = sqlx::query_scalar(
-            "SELECT current_balance FROM credit_accounts WHERE customer_id = $1 FOR UPDATE",
-        )
-        .bind(input.customer_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-
-        let running_balance = match input.transaction_type {
-            CreditTransactionType::Payment | CreditTransactionType::CreditMemo => {
-                current_balance - input.amount
-            }
-            _ => current_balance,
-        };
-
-        Self::insert_transaction_tx(&mut tx, id, &input, running_balance, now).await?;
+        let txn = Self::record_transaction_in_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        Ok(CreditTransaction {
-            id,
-            customer_id: input.customer_id,
-            transaction_type: input.transaction_type,
-            amount: input.amount,
-            running_balance,
-            reference_type: input.reference_type,
-            reference_id: input.reference_id,
-            notes: input.notes,
-            created_at: now,
-        })
+        Ok(txn)
     }
 
     pub async fn list_transactions_async(
@@ -1747,54 +1835,10 @@ impl PgCreditRepository {
         amount: Decimal,
         reference_id: Option<Uuid>,
     ) -> Result<CreditAccount> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Payment amount must be positive".to_string(),
-            ));
-        }
-
-        // Balance write, ledger row and available-credit recompute are ONE
-        // transaction (see `charge_credit_async`): a crash can never bank a
-        // payment the ledger does not show.
-        let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let new_balance: Decimal = sqlx::query_scalar(
-            "UPDATE credit_accounts
-             SET current_balance = GREATEST(0, current_balance - $1), updated_at = $2
-             WHERE customer_id = $3
-             RETURNING current_balance",
-        )
-        .bind(amount)
-        .bind(now)
-        .bind(customer_id)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
-
-        // The ledger's running balance is the balance this transaction just
-        // wrote. Re-deriving it (as the standalone `record_transaction_async`
-        // must) would subtract the payment a second time.
-        Self::insert_transaction_tx(
-            &mut tx,
-            Uuid::new_v4(),
-            &RecordCreditTransaction {
-                customer_id: customer_id.into(),
-                transaction_type: CreditTransactionType::Payment,
-                amount,
-                reference_type: Some("payment".to_string()),
-                reference_id,
-                notes: None,
-            },
-            new_balance,
-            now,
-        )
-        .await?;
-
-        Self::recalculate_available_credit_tx(&mut tx, customer_id).await?;
+        let account = Self::apply_payment_in_tx(&mut tx, customer_id, amount, reference_id).await?;
         tx.commit().await.map_err(map_db_error)?;
-
-        self.get_credit_account_by_customer_async(customer_id).await?.ok_or(CommerceError::NotFound)
+        Ok(account)
     }
 
     pub async fn get_customer_summary_async(

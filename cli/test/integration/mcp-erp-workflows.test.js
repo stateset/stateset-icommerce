@@ -1352,3 +1352,251 @@ test('strict invoice lifecycle, line item edits, write-off, and AR collections &
   assert.match(writeOffs[0].amount, /^75(?:\.0+)?$/);
   assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });
+
+test('strict cost accounting lifecycle: layers, variances, maker-checker adjustments, and BOM rollup', async (t) => {
+  const { maker, checker, commerce } = await fixture(t, 'finance', [
+    'costs.item.set',
+    'costs.layer.create',
+    'costs.variance.record',
+    'costs.adjustment.create',
+    'costs.adjustment.approve',
+    'costs.adjustment.apply',
+    'costs.adjustment.reject',
+    'costs.rollup.calculate',
+  ]);
+
+  await call(maker, 'set_item_cost', {
+    sku: 'COST-WIDGET-01',
+    costMethod: 'standard',
+    standardCost: '15.00',
+    materialCost: '10.00',
+    laborCost: '3.00',
+    overheadCost: '2.00',
+  });
+
+  const { layer } = await call(maker, 'create_cost_layer', {
+    sku: 'COST-WIDGET-01',
+    quantity: '10',
+    unitCost: '14.50',
+    sourceType: 'purchase',
+  });
+  assert.equal(layer.sku, 'COST-WIDGET-01');
+  assert.match(layer.total_cost, /^145(?:\.0+)?$/);
+
+  const { variance } = await call(maker, 'record_cost_variance', {
+    sku: 'COST-WIDGET-01',
+    varianceType: 'purchase',
+    standardCost: '15.00',
+    actualCost: '14.50',
+    quantity: '10',
+    notes: 'Supplier bulk rebate',
+  });
+  assert.equal(variance.sku, 'COST-WIDGET-01');
+  assert.match(variance.total_variance, /^-5(?:\.0+)?$/);
+
+  const { adjustment: pendingAdj } = await call(maker, 'create_cost_adjustment', {
+    sku: 'COST-WIDGET-01',
+    adjustmentType: 'standard_cost_update',
+    newCost: '16.25',
+    reason: 'Q4 standard cost refresh',
+  });
+  assert.equal(pendingAdj.status, 'pending');
+  assert.ok(pendingAdj.created_by, 'kernel binds created_by from maker principal');
+
+  const selfApprove = await maker.executeTool('approve_cost_adjustment', {
+    adjustmentId: pendingAdj.id,
+  });
+  assert.equal(selfApprove.ok, false, 'maker must not self-approve their own cost adjustment');
+
+  const { adjustment: approvedAdj } = await call(checker, 'approve_cost_adjustment', {
+    adjustmentId: pendingAdj.id,
+  });
+  assert.equal(approvedAdj.status, 'approved');
+  assert.ok(approvedAdj.approved_by, 'kernel binds approved_by from checker principal');
+
+  const { adjustment: appliedAdj } = await call(checker, 'apply_cost_adjustment', {
+    adjustmentId: pendingAdj.id,
+  });
+  assert.equal(appliedAdj.status, 'applied');
+  const updatedCost = await commerce.costAccounting.getItemCost('COST-WIDGET-01');
+  assert.match(updatedCost.standardCost, /^16\.250*$/);
+
+  const { adjustment: toReject } = await call(maker, 'create_cost_adjustment', {
+    sku: 'COST-WIDGET-01',
+    adjustmentType: 'correction',
+    newCost: '99.00',
+    reason: 'Erroneous entry',
+  });
+  const { adjustment: rejectedAdj } = await call(checker, 'reject_cost_adjustment', {
+    adjustmentId: toReject.id,
+  });
+  assert.equal(rejectedAdj.status, 'rejected');
+
+  await call(maker, 'set_item_cost', {
+    sku: 'COST-ASSEMBLY-01',
+    costMethod: 'standard',
+    standardCost: '10.00',
+    materialCost: '0.00',
+    laborCost: '5.00',
+    overheadCost: '2.50',
+  });
+  const assemblyProduct = await commerce.products.create({ name: 'Costed Assembly' });
+  const bom = await commerce.bom.create({
+    productId: assemblyProduct.id,
+    name: 'Costed Assembly BOM',
+  });
+  await commerce.bom.addComponent(bom.id, {
+    name: 'Costed Widget',
+    componentSku: 'COST-WIDGET-01',
+    quantityExact: '2',
+  });
+  await commerce.bom.activate(bom.id);
+
+  const { rollup } = await call(checker, 'calculate_cost_rollup', {
+    sku: 'COST-ASSEMBLY-01',
+    bomId: bom.id,
+  });
+  assert.equal(rollup.sku, 'COST-ASSEMBLY-01');
+  assert.match(rollup.material_cost, /^32\.50*$/);
+  assert.match(rollup.total_cost, /^40(?:\.0+)?$/);
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});
+
+test('strict credit management lifecycle: account updates, reservations, charges, payments, holds, applications, and ledger', async (t) => {
+  const { checker, commerce } = await fixture(t, 'finance', [
+    'credit.account.create',
+    'credit.account.update',
+    'credit.reservation.reserve',
+    'credit.reservation.release',
+    'credit.charge',
+    'credit.payment.apply',
+    'credit.hold.place',
+    'credit.hold.release',
+    'credit.application.submit',
+    'credit.application.review',
+    'credit.application.withdraw',
+    'credit.transaction.record',
+  ]);
+
+  const customer = await commerce.customers.create({
+    email: 'credit-ops@acme.example',
+    firstName: 'Clara',
+    lastName: 'Credit',
+  });
+  const order1 = await commerce.orders.create({
+    customerId: customer.id,
+    items: [{ sku: 'CRD-1', name: 'Enterprise Seat', quantity: 1, unitPriceExact: '250.00' }],
+  });
+  const order2 = await commerce.orders.create({
+    customerId: customer.id,
+    items: [{ sku: 'CRD-2', name: 'Support Tier', quantity: 1, unitPriceExact: '100.00' }],
+  });
+
+  const { creditAccount: created } = await call(checker, 'create_credit_account', {
+    customerId: customer.id,
+    creditLimit: '1000.00',
+    paymentTerms: 'NET30',
+  });
+
+  const { creditAccount: updated } = await call(checker, 'update_credit_account', {
+    creditAccountId: created.id,
+    creditLimit: '1500.00',
+    paymentTerms: 'NET45',
+    riskRating: 'low',
+    notes: 'Upgraded enterprise terms',
+  });
+  assert.match(updated.credit_limit, /^1500(?:\.0+)?$/);
+  assert.equal(updated.payment_terms, 'NET45');
+  assert.equal(updated.risk_rating, 'low');
+
+  const { creditAccount: reserved } = await call(checker, 'reserve_credit', {
+    customerId: customer.id,
+    orderId: order1.id,
+    amount: '250.00',
+  });
+  assert.match(reserved.hold_amount, /^250(?:\.0+)?$/);
+
+  const { creditAccount: reserved2 } = await call(checker, 'reserve_credit', {
+    customerId: customer.id,
+    orderId: order2.id,
+    amount: '100.00',
+  });
+  assert.match(reserved2.hold_amount, /^350(?:\.0+)?$/);
+
+  const { creditAccount: releasedRes } = await call(checker, 'release_credit_reservation', {
+    customerId: customer.id,
+    orderId: order2.id,
+  });
+  assert.match(releasedRes.hold_amount, /^250(?:\.0+)?$/);
+
+  const { creditAccount: charged } = await call(checker, 'charge_credit', {
+    customerId: customer.id,
+    orderId: order1.id,
+    amount: '250.00',
+  });
+  assert.match(charged.current_balance, /^250(?:\.0+)?$/);
+  assert.match(charged.hold_amount, /^0(?:\.0+)?$/);
+
+  const { creditAccount: afterPayment } = await call(checker, 'apply_credit_payment', {
+    customerId: customer.id,
+    amount: '100.00',
+  });
+  assert.match(afterPayment.current_balance, /^150(?:\.0+)?$/);
+
+  const { transaction: memoTx } = await call(checker, 'record_credit_transaction', {
+    customerId: customer.id,
+    transactionType: 'adjustment',
+    amount: '25.00',
+    notes: 'Manual ledger reconciliation note',
+  });
+  assert.equal(memoTx.customer_id, customer.id);
+  assert.equal(memoTx.transaction_type, 'adjustment');
+
+  const { hold: placedHold } = await call(checker, 'place_credit_hold', {
+    customerId: customer.id,
+    orderId: order2.id,
+    holdType: 'manual',
+    holdAmount: '100.00',
+    reason: 'Manual underwriting review',
+  });
+  assert.equal(placedHold.status, 'active');
+  assert.ok(placedHold.placed_by, 'kernel binds placed_by from operator principal');
+
+  const { hold: releasedHold } = await call(checker, 'release_credit_hold', {
+    holdId: placedHold.id,
+    releaseNotes: 'Underwriting cleared',
+  });
+  assert.equal(releasedHold.status, 'released');
+  assert.ok(releasedHold.released_by, 'kernel binds released_by from operator principal');
+
+  const { application: submittedApp } = await call(checker, 'submit_credit_application', {
+    customerId: customer.id,
+    requestedLimit: '2500.00',
+    businessName: 'Acme Corp',
+    yearsInBusiness: 8,
+    annualRevenue: '5000000.00',
+  });
+  assert.equal(submittedApp.status, 'pending');
+
+  const { application: approvedApp } = await call(checker, 'review_credit_application', {
+    applicationId: submittedApp.id,
+    status: 'approved',
+    approvedLimit: '2000.00',
+    decisionNotes: 'Approved for Q4 expansion',
+  });
+  assert.equal(approvedApp.status, 'approved');
+  assert.ok(approvedApp.reviewed_by, 'kernel binds reviewed_by from operator principal');
+  const refreshedAccount = await commerce.credit.getCreditAccountByCustomer(customer.id);
+  assert.match(refreshedAccount.creditLimit, /^2000(?:\.0+)?$/);
+
+  const { application: withdrawApp } = await call(checker, 'submit_credit_application', {
+    customerId: customer.id,
+    requestedLimit: '5000.00',
+    businessName: 'Acme Corp',
+  });
+  const { application: withdrawnApp } = await call(checker, 'withdraw_credit_application', {
+    applicationId: withdrawApp.id,
+  });
+  assert.equal(withdrawnApp.status, 'withdrawn');
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});

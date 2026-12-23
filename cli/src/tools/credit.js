@@ -5,7 +5,11 @@
  */
 
 import { z } from 'zod';
-import { nonnegativeDecimalString } from '../utils/decimal-schema.js';
+import {
+  decimalString,
+  nonnegativeDecimalString,
+  positiveDecimalString,
+} from '../utils/decimal-schema.js';
 import { applyRequired } from '../utils/apply-guard.js';
 
 const withPolicyDomain = (policyDomain, tools) => tools.map((tool) => ({ policyDomain, ...tool }));
@@ -240,6 +244,286 @@ export const creditTools = withPolicyDomain('credit', [
         return { success: false, error: `Credit application ${params.applicationId} not found` };
       }
       return { success: true, application };
+    },
+  },
+  {
+    name: 'update_credit_account',
+    description:
+      'Update credit limit, status, payment terms, risk rating, or notes on a credit account.',
+    inputSchema: {
+      creditAccountId: z.string().uuid().describe('Credit account ID'),
+      creditLimit: nonnegativeDecimalString.optional().describe('New credit limit'),
+      status: z
+        .enum(['active', 'suspended', 'on_hold', 'closed', 'pending_review'])
+        .optional()
+        .describe('Credit account status'),
+      paymentTerms: z.string().min(1).max(200).optional().describe('Payment terms'),
+      riskRating: z.enum(['low', 'medium', 'high', 'critical']).optional().describe('Risk rating'),
+      notes: z.string().max(2000).optional().describe('Account notes'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Update credit account', params);
+      }
+
+      const creditAccount = await commerce.credit.updateCreditAccount(params.creditAccountId, {
+        creditLimit: params.creditLimit,
+        status: params.status,
+        paymentTerms: params.paymentTerms,
+        riskRating: params.riskRating,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Credit account updated', creditAccount };
+    },
+  },
+  {
+    name: 'reserve_credit',
+    description: 'Reserve customer credit for an order.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+      orderId: z.string().uuid().describe('Order ID'),
+      amount: positiveDecimalString.describe('Reservation amount (exact decimal string)'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Reserve credit', params);
+      }
+
+      const creditAccount = await commerce.credit.reserveCredit(
+        params.customerId,
+        params.orderId,
+        params.amount,
+      );
+      return { success: true, message: 'Credit reserved', creditAccount };
+    },
+  },
+  {
+    name: 'release_credit_reservation',
+    description: 'Release a previously reserved credit hold for an order.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+      orderId: z.string().uuid().describe('Order ID'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Release credit reservation', params);
+      }
+
+      const creditAccount = await commerce.credit.releaseCreditReservation(
+        params.customerId,
+        params.orderId,
+      );
+      return { success: true, message: 'Credit reservation released', creditAccount };
+    },
+  },
+  {
+    name: 'charge_credit',
+    description: 'Charge an order amount against a customer credit account.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+      orderId: z.string().uuid().describe('Order ID'),
+      amount: positiveDecimalString.describe('Charge amount (exact decimal string)'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Charge credit', params);
+      }
+
+      const creditAccount = await commerce.credit.chargeCredit(
+        params.customerId,
+        params.orderId,
+        params.amount,
+      );
+      return { success: true, message: 'Credit charged', creditAccount };
+    },
+  },
+  {
+    name: 'apply_credit_payment',
+    description: 'Apply a payment toward a customer credit account balance.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+      amount: positiveDecimalString.describe('Payment amount (exact decimal string)'),
+      referenceId: z.string().uuid().optional().describe('Optional payment reference UUID'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Apply credit payment', params);
+      }
+
+      const creditAccount = await commerce.credit.applyPayment(
+        params.customerId,
+        params.amount,
+        params.referenceId,
+      );
+      return { success: true, message: 'Credit payment applied', creditAccount };
+    },
+  },
+  {
+    name: 'place_credit_hold',
+    description: 'Place an active credit hold on a customer account or order.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+      orderId: z.string().uuid().optional().describe('Optional order ID'),
+      holdType: z
+        .enum(['over_limit', 'past_due', 'manual', 'new_customer', 'high_risk'])
+        .describe('Credit hold type'),
+      holdAmount: nonnegativeDecimalString.describe('Hold amount (exact decimal string)'),
+      reason: z.string().min(1).max(2000).describe('Reason for placing hold'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply, actorId }) => {
+      if (!allowApply) {
+        return applyRequired('Place credit hold', params);
+      }
+
+      const hold = await commerce.credit.placeHold({
+        customerId: params.customerId,
+        orderId: params.orderId,
+        holdType: params.holdType,
+        holdAmount: params.holdAmount,
+        reason: params.reason,
+        placedBy: actorId || undefined,
+      });
+      return { success: true, message: 'Credit hold placed', hold };
+    },
+  },
+  {
+    name: 'release_credit_hold',
+    description: 'Release an active credit hold.',
+    inputSchema: {
+      holdId: z.string().uuid().describe('Credit hold ID'),
+      releaseNotes: z.string().max(2000).optional().describe('Optional release notes'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply, actorId }) => {
+      if (!allowApply) {
+        return applyRequired('Release credit hold', params);
+      }
+
+      const hold = await commerce.credit.releaseHold({
+        holdId: params.holdId,
+        releasedBy: actorId || undefined,
+        releaseNotes: params.releaseNotes,
+      });
+      return { success: true, message: 'Credit hold released', hold };
+    },
+  },
+  {
+    name: 'submit_credit_application',
+    description: 'Submit a customer credit limit application.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+      requestedLimit: positiveDecimalString.describe('Requested credit limit'),
+      businessName: z.string().max(300).optional().describe('Business legal name'),
+      taxId: z.string().max(100).optional().describe('Tax ID / EIN'),
+      yearsInBusiness: z.number().int().nonnegative().optional().describe('Years in business'),
+      annualRevenue: nonnegativeDecimalString.optional().describe('Annual revenue'),
+      bankReference: z.string().max(500).optional().describe('Bank reference'),
+      tradeReferences: z.string().max(2000).optional().describe('Trade references'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Submit credit application', params);
+      }
+
+      const application = await commerce.credit.submitApplication({
+        customerId: params.customerId,
+        requestedLimit: params.requestedLimit,
+        businessName: params.businessName,
+        taxId: params.taxId,
+        yearsInBusiness: params.yearsInBusiness,
+        annualRevenue: params.annualRevenue,
+        bankReference: params.bankReference,
+        tradeReferences: params.tradeReferences,
+      });
+      return { success: true, message: 'Credit application submitted', application };
+    },
+  },
+  {
+    name: 'review_credit_application',
+    description: 'Review and approve, deny, or request more information on a credit application.',
+    inputSchema: {
+      applicationId: z.string().uuid().describe('Credit application ID'),
+      status: z
+        .enum(['under_review', 'approved', 'denied', 'more_info_needed'])
+        .describe('Review decision status'),
+      approvedLimit: nonnegativeDecimalString
+        .optional()
+        .describe('Approved credit limit (when approving)'),
+      decisionNotes: z.string().max(2000).optional().describe('Decision notes'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply, actorId }) => {
+      if (!allowApply) {
+        return applyRequired('Review credit application', params);
+      }
+      if (!actorId) {
+        return {
+          success: false,
+          error: 'Configure --actor (STATESET_ERP_ACTOR) for credit application reviewer identity',
+        };
+      }
+
+      const application = await commerce.credit.reviewApplication({
+        applicationId: params.applicationId,
+        approvedLimit: params.approvedLimit,
+        status: params.status,
+        reviewedBy: actorId,
+        decisionNotes: params.decisionNotes,
+      });
+      return { success: true, message: 'Credit application reviewed', application };
+    },
+  },
+  {
+    name: 'withdraw_credit_application',
+    description: 'Withdraw a pending or under-review credit application.',
+    inputSchema: {
+      applicationId: z.string().uuid().describe('Credit application ID'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Withdraw credit application', params);
+      }
+
+      const application = await commerce.credit.withdrawApplication(params.applicationId);
+      return { success: true, message: 'Credit application withdrawn', application };
+    },
+  },
+  {
+    name: 'record_credit_transaction',
+    description: 'Record a credit ledger transaction entry against a customer credit account.',
+    inputSchema: {
+      customerId: z.string().uuid().describe('Customer ID'),
+      transactionType: z
+        .enum(['charge', 'payment', 'credit_memo', 'adjustment', 'write_off', 'limit_change'])
+        .describe('Credit transaction type'),
+      amount: decimalString.describe('Transaction amount (exact decimal string)'),
+      referenceType: z.string().max(100).optional().describe('Optional reference entity type'),
+      referenceId: z.string().uuid().optional().describe('Optional reference entity UUID'),
+      notes: z.string().max(2000).optional().describe('Optional notes'),
+    },
+    permission: 'admin',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return applyRequired('Record credit transaction', params);
+      }
+
+      const transaction = await commerce.credit.recordTransaction({
+        customerId: params.customerId,
+        transactionType: params.transactionType,
+        amount: params.amount,
+        referenceType: params.referenceType,
+        referenceId: params.referenceId,
+        notes: params.notes,
+      });
+      return { success: true, message: 'Credit transaction recorded', transaction };
     },
   },
 ]);

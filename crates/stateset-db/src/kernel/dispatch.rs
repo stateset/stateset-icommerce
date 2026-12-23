@@ -162,6 +162,55 @@ macro_rules! dispatch {
                 execute_reactivate_credit_account,
                 execute_reactivate_credit_account_async
             ),
+            "credit.account.update" => $run!(
+                UpdateCustomerCreditAccount,
+                execute_update_credit_account,
+                execute_update_credit_account_async
+            ),
+            "credit.reservation.reserve" => {
+                $run!(ReserveCustomerCredit, execute_reserve_credit, execute_reserve_credit_async)
+            }
+            "credit.reservation.release" => $run!(
+                ReleaseCustomerCreditReservation,
+                execute_release_credit_reservation,
+                execute_release_credit_reservation_async
+            ),
+            "credit.charge" => {
+                $run!(ChargeCustomerCredit, execute_charge_credit, execute_charge_credit_async)
+            }
+            "credit.payment.apply" => $run!(
+                ApplyCustomerCreditPayment,
+                execute_apply_credit_payment,
+                execute_apply_credit_payment_async
+            ),
+            "credit.hold.place" => {
+                $run!(PlaceCreditHold, execute_place_credit_hold, execute_place_credit_hold_async)
+            }
+            "credit.hold.release" => $run!(
+                ReleaseCreditHold,
+                execute_release_credit_hold,
+                execute_release_credit_hold_async
+            ),
+            "credit.application.submit" => $run!(
+                SubmitCreditApplication,
+                execute_submit_credit_application,
+                execute_submit_credit_application_async
+            ),
+            "credit.application.review" => $run!(
+                ReviewCustomerCreditApplication,
+                execute_review_credit_application,
+                execute_review_credit_application_async
+            ),
+            "credit.application.withdraw" => $run!(
+                CreditApplicationTarget,
+                execute_withdraw_credit_application,
+                execute_withdraw_credit_application_async
+            ),
+            "credit.transaction.record" => $run!(
+                RecordCreditTransaction,
+                execute_record_credit_transaction,
+                execute_record_credit_transaction_async
+            ),
             "costs.item.set" => {
                 $run!(SetItemCost, execute_set_item_cost, execute_set_item_cost_async)
             }
@@ -169,6 +218,39 @@ macro_rules! dispatch {
                 UpdateAverageItemCost,
                 execute_update_average_item_cost,
                 execute_update_average_item_cost_async
+            ),
+            "costs.layer.create" => {
+                $run!(CreateCostLayer, execute_create_cost_layer, execute_create_cost_layer_async)
+            }
+            "costs.variance.record" => $run!(
+                RecordCostVariance,
+                execute_record_cost_variance,
+                execute_record_cost_variance_async
+            ),
+            "costs.adjustment.create" => $run!(
+                CreateCostAdjustment,
+                execute_create_cost_adjustment,
+                execute_create_cost_adjustment_async
+            ),
+            "costs.adjustment.approve" => $run!(
+                CostAdjustmentTarget,
+                execute_approve_cost_adjustment,
+                execute_approve_cost_adjustment_async
+            ),
+            "costs.adjustment.apply" => $run!(
+                CostAdjustmentTarget,
+                execute_apply_cost_adjustment,
+                execute_apply_cost_adjustment_async
+            ),
+            "costs.adjustment.reject" => $run!(
+                CostAdjustmentTarget,
+                execute_reject_cost_adjustment,
+                execute_reject_cost_adjustment_async
+            ),
+            "costs.rollup.calculate" => $run!(
+                CalculateCostRollup,
+                execute_calculate_cost_rollup,
+                execute_calculate_cost_rollup_async
             ),
             "currency.rate.set" => {
                 $run!(SetExchangeRate, execute_set_exchange_rate, execute_set_exchange_rate_async)

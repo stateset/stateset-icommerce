@@ -233,6 +233,342 @@ impl PgKernelExecutor {
         .await
     }
 
+    /// Apply `credit.account.update` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_update_credit_account_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateCustomerCreditAccount>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_money_step(
+            command,
+            "credit.account.update",
+            "credit_account",
+            "credit.account.update.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgCreditRepository::update_credit_account_in_tx(
+                    tx,
+                    p.credit_account_id.into_uuid(),
+                    stateset_core::UpdateCreditAccount {
+                        credit_limit: p.credit_limit,
+                        status: p.status,
+                        payment_terms: p.payment_terms.clone(),
+                        risk_rating: p.risk_rating,
+                        notes: p.notes.clone(),
+                    },
+                )
+                .await?;
+                let amount = result.credit_limit;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.reservation.reserve` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_reserve_credit_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReserveCustomerCredit>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_money_step(
+            command,
+            "credit.reservation.reserve",
+            "credit_account",
+            "credit.reservation.reserve.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgCreditRepository::reserve_credit_in_tx(
+                    tx,
+                    p.customer_id.into_uuid(),
+                    p.order_id.into_uuid(),
+                    p.amount,
+                )
+                .await?;
+                let amount = p.amount;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.reservation.release` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_release_credit_reservation_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReleaseCustomerCreditReservation>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_step(
+            command,
+            "credit.reservation.release",
+            "credit_account",
+            "credit.reservation.release.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgCreditRepository::release_credit_reservation_in_tx(
+                    tx,
+                    p.customer_id.into_uuid(),
+                    p.order_id.into_uuid(),
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.charge` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_charge_credit_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChargeCustomerCredit>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_money_step(
+            command,
+            "credit.charge",
+            "credit_account",
+            "credit.charge.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgCreditRepository::charge_credit_in_tx(
+                    tx,
+                    p.customer_id.into_uuid(),
+                    p.order_id.into_uuid(),
+                    p.amount,
+                )
+                .await?;
+                let amount = p.amount;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.payment.apply` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_apply_credit_payment_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ApplyCustomerCreditPayment>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_money_step(
+            command,
+            "credit.payment.apply",
+            "credit_account",
+            "credit.payment.apply.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgCreditRepository::apply_payment_in_tx(
+                    tx,
+                    p.customer_id.into_uuid(),
+                    p.amount,
+                    p.reference_id,
+                )
+                .await?;
+                let amount = p.amount;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.hold.place` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_place_credit_hold_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::PlaceCreditHold>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditHold>> {
+        self.repository_money_step(
+            command,
+            "credit.hold.place",
+            "credit_hold",
+            "credit.hold.place.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.hold_amount < Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Credit hold amount must be non-negative".into(),
+                    ));
+                }
+                let currency = db::PgCreditRepository::get_credit_account_by_customer_on(
+                    tx.as_mut(),
+                    p.customer_id.into_uuid(),
+                )
+                .await?
+                .map(|account| account.currency)
+                .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result = db::PgCreditRepository::place_hold_in_tx(
+                    tx,
+                    stateset_core::PlaceCreditHold {
+                        placed_by: Some(command.principal.id.clone()),
+                        ..p.clone()
+                    },
+                )
+                .await?;
+                let amount = result.hold_amount;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.hold.release` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_release_credit_hold_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReleaseCreditHold>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditHold>> {
+        self.repository_step(
+            command,
+            "credit.hold.release",
+            "credit_hold",
+            "credit.hold.release.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result = db::PgCreditRepository::release_hold_in_tx(
+                    tx,
+                    stateset_core::ReleaseCreditHold {
+                        released_by: Some(command.principal.id.clone()),
+                        ..p.clone()
+                    },
+                )
+                .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.application.submit` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_submit_credit_application_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::SubmitCreditApplication>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditApplication>> {
+        self.repository_money_step(
+            command,
+            "credit.application.submit",
+            "credit_application",
+            "credit.application.submit.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.requested_limit <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Requested credit limit must be positive".into(),
+                    ));
+                }
+                let currency = db::PgCreditRepository::get_credit_account_by_customer_on(
+                    tx.as_mut(),
+                    p.customer_id.into_uuid(),
+                )
+                .await?
+                .map(|account| account.currency)
+                .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result =
+                    db::PgCreditRepository::submit_application_in_tx(tx, p.clone()).await?;
+                let amount = result.requested_limit;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.application.review` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_review_credit_application_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReviewCustomerCreditApplication>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditApplication>> {
+        self.repository_money_step(
+            command,
+            "credit.application.review",
+            "credit_application",
+            "credit.application.review.v1",
+            async |tx| {
+                let p = &command.payload;
+                if let Some(limit) = p.approved_limit
+                    && limit < Decimal::ZERO
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Approved credit limit must be non-negative".into(),
+                    ));
+                }
+                let result = db::PgCreditRepository::review_application_in_tx(
+                    tx,
+                    stateset_core::ReviewCreditApplication {
+                        application_id: p.application_id,
+                        approved_limit: p.approved_limit,
+                        status: p.status,
+                        reviewed_by: command.principal.id.clone(),
+                        decision_notes: p.decision_notes.clone(),
+                    },
+                )
+                .await?;
+                let currency = db::PgCreditRepository::get_credit_account_by_customer_on(
+                    tx.as_mut(),
+                    result.customer_id.into_uuid(),
+                )
+                .await?
+                .map(|account| account.currency)
+                .unwrap_or(stateset_core::CurrencyCode::USD);
+                let amount = result.approved_limit.unwrap_or(Decimal::ZERO);
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.application.withdraw` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_withdraw_credit_application_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreditApplicationTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditApplication>> {
+        self.repository_step(
+            command,
+            "credit.application.withdraw",
+            "credit_application",
+            "credit.application.withdraw.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgCreditRepository::withdraw_application_in_tx(tx, p.application_id)
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `credit.transaction.record` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_record_credit_transaction_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::RecordCreditTransaction>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditTransaction>> {
+        self.repository_money_step(
+            command,
+            "credit.transaction.record",
+            "credit_transaction",
+            "credit.transaction.record.v1",
+            async |tx| {
+                let p = &command.payload;
+                let account = db::PgCreditRepository::get_credit_account_by_customer_on(
+                    tx.as_mut(),
+                    p.customer_id.into_uuid(),
+                )
+                .await?
+                .ok_or(CommerceError::NotFound)?;
+                let result =
+                    db::PgCreditRepository::record_transaction_in_tx(tx, p.clone()).await?;
+                let amount = result.amount.abs();
+                let currency = account.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+        .await
+    }
+
     /// Apply `costs.item.set` with the caller's kernel policy and receipt transaction.
     pub async fn execute_set_item_cost_async(
         &self,
@@ -281,6 +617,224 @@ impl PgKernelExecutor {
                 .await?;
                 let amount = result.average_cost;
                 let currency = result.currency;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+        .await
+    }
+
+    /// Apply `costs.layer.create` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_create_cost_layer_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateCostLayer>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostLayer>> {
+        self.repository_money_step(
+            command,
+            "costs.layer.create",
+            "cost_layer",
+            "costs.layer.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.quantity <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Cost layer quantity must be positive".into(),
+                    ));
+                }
+                if p.unit_cost < Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Cost layer unit cost must be non-negative".into(),
+                    ));
+                }
+                let currency =
+                    db::PgCostAccountingRepository::get_item_cost_on(tx.as_mut(), &p.sku)
+                        .await?
+                        .map(|cost| cost.currency)
+                        .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result =
+                    db::PgCostAccountingRepository::create_cost_layer_in_tx(tx, p.clone()).await?;
+                let amount = result.total_cost;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+        .await
+    }
+
+    /// Apply `costs.variance.record` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_record_cost_variance_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::RecordCostVariance>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostVariance>> {
+        self.repository_money_step(
+            command,
+            "costs.variance.record",
+            "cost_variance",
+            "costs.variance.record.v1",
+            async |tx| {
+                let p = &command.payload;
+                if p.quantity <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Cost variance quantity must be positive".into(),
+                    ));
+                }
+                if p.standard_cost < Decimal::ZERO || p.actual_cost < Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Cost variance unit costs must be non-negative".into(),
+                    ));
+                }
+                let currency =
+                    db::PgCostAccountingRepository::get_item_cost_on(tx.as_mut(), &p.sku)
+                        .await?
+                        .map(|cost| cost.currency)
+                        .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result =
+                    db::PgCostAccountingRepository::record_variance_in_tx(tx, p.clone()).await?;
+                let amount = result.total_variance.abs();
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+        .await
+    }
+
+    /// Apply `costs.adjustment.create` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_create_cost_adjustment_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateCostAdjustment>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostAdjustment>> {
+        self.repository_money_step(
+            command,
+            "costs.adjustment.create",
+            "cost_adjustment",
+            "costs.adjustment.create.v1",
+            async |tx| {
+                let p = &command.payload;
+                let currency =
+                    db::PgCostAccountingRepository::get_item_cost_on(tx.as_mut(), &p.sku)
+                        .await?
+                        .map(|cost| cost.currency)
+                        .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result = db::PgCostAccountingRepository::create_adjustment_in_tx(
+                    tx,
+                    stateset_core::CreateCostAdjustment {
+                        created_by: Some(command.principal.id.clone()),
+                        ..p.clone()
+                    },
+                )
+                .await?;
+                let amount = result.new_cost;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+        .await
+    }
+
+    /// Apply `costs.adjustment.approve` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_approve_cost_adjustment_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CostAdjustmentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostAdjustment>> {
+        self.repository_money_step(
+            command,
+            "costs.adjustment.approve",
+            "cost_adjustment",
+            "costs.adjustment.approve.v1",
+            async |tx| {
+                let p = &command.payload;
+                if let Some(existing) =
+                    db::PgCostAccountingRepository::get_adjustment_on(tx.as_mut(), p.adjustment_id)
+                        .await?
+                    && existing.created_by.as_deref() == Some(command.principal.id.as_str())
+                {
+                    return Err(CommerceError::Conflict(
+                        "Maker cannot approve their own cost adjustment".into(),
+                    ));
+                }
+                let result = db::PgCostAccountingRepository::approve_adjustment_in_tx(
+                    tx,
+                    p.adjustment_id,
+                    &command.principal.id,
+                )
+                .await?;
+                let currency =
+                    db::PgCostAccountingRepository::get_item_cost_on(tx.as_mut(), &result.sku)
+                        .await?
+                        .map(|cost| cost.currency)
+                        .unwrap_or(stateset_core::CurrencyCode::USD);
+                let amount = result.new_cost;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+        .await
+    }
+
+    /// Apply `costs.adjustment.apply` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_apply_cost_adjustment_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CostAdjustmentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostAdjustment>> {
+        self.repository_money_step(
+            command,
+            "costs.adjustment.apply",
+            "cost_adjustment",
+            "costs.adjustment.apply.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgCostAccountingRepository::apply_adjustment_in_tx(tx, p.adjustment_id)
+                        .await?;
+                let currency =
+                    db::PgCostAccountingRepository::get_item_cost_on(tx.as_mut(), &result.sku)
+                        .await?
+                        .map(|cost| cost.currency)
+                        .unwrap_or(stateset_core::CurrencyCode::USD);
+                let amount = result.new_cost;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+        .await
+    }
+
+    /// Apply `costs.adjustment.reject` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_reject_cost_adjustment_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CostAdjustmentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostAdjustment>> {
+        self.repository_step(
+            command,
+            "costs.adjustment.reject",
+            "cost_adjustment",
+            "costs.adjustment.reject.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgCostAccountingRepository::reject_adjustment_in_tx(tx, p.adjustment_id)
+                        .await?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+        .await
+    }
+
+    /// Apply `costs.rollup.calculate` with the caller's kernel policy and receipt transaction.
+    pub async fn execute_calculate_cost_rollup_async(
+        &self,
+        command: &CommandEnvelope<stateset_core::CalculateCostRollup>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostRollup>> {
+        self.repository_money_step(
+            command,
+            "costs.rollup.calculate",
+            "cost_rollup",
+            "costs.rollup.calculate.v1",
+            async |tx| {
+                let p = &command.payload;
+                let result =
+                    db::PgCostAccountingRepository::calculate_rollup_in_tx(tx, &p.sku, p.bom_id)
+                        .await?;
+                let currency =
+                    db::PgCostAccountingRepository::get_item_cost_on(tx.as_mut(), &result.sku)
+                        .await?
+                        .map(|cost| cost.currency)
+                        .unwrap_or(stateset_core::CurrencyCode::USD);
+                let amount = result.total_cost;
                 Ok((result.id.to_string(), result, amount, currency, None))
             },
         )

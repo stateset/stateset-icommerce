@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1130,
+  "totalTools": 1148,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1112
+      "count": 1130
     },
     {
       "name": "stateset-scaffold",
@@ -115,11 +115,11 @@
     },
     {
       "name": "cost_accounting",
-      "count": 14
+      "count": 21
     },
     {
       "name": "credit",
-      "count": 15
+      "count": 26
     },
     {
       "name": "currency",
@@ -389,7 +389,7 @@
   "permissions": [
     {
       "name": "admin",
-      "count": 108
+      "count": 126
     },
     {
       "name": "delete",
@@ -405,7 +405,7 @@
     }
   ],
   "permissionCounts": {
-    "admin": 108,
+    "admin": 126,
     "delete": 21,
     "read": 569,
     "write": 432
@@ -2473,12 +2473,30 @@
       "permission": "write"
     },
     {
+      "name": "apply_cost_adjustment",
+      "description": "Apply an approved inventory cost adjustment to the item cost master and layers.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__apply_cost_adjustment",
+      "policyDomain": "cost_accounting",
+      "permission": "admin"
+    },
+    {
       "name": "apply_credit_memo",
       "description": "Apply customer credit to an issued invoice",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__apply_credit_memo",
       "policyDomain": "accounts_receivable",
+      "permission": "admin"
+    },
+    {
+      "name": "apply_credit_payment",
+      "description": "Apply a payment toward a customer credit account balance.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__apply_credit_payment",
+      "policyDomain": "credit",
       "permission": "admin"
     },
     {
@@ -2533,6 +2551,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__approve_bill_payment_run",
       "policyDomain": "accounts_payable",
+      "permission": "admin"
+    },
+    {
+      "name": "approve_cost_adjustment",
+      "description": "Approve a pending inventory cost adjustment (enforces maker-checker in strict mode).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__approve_cost_adjustment",
+      "policyDomain": "cost_accounting",
       "permission": "admin"
     },
     {
@@ -2777,6 +2804,15 @@
       "qualifiedName": "mcp__stateset-commerce__calculate_cart_tax",
       "policyDomain": "tax",
       "permission": "write"
+    },
+    {
+      "name": "calculate_cost_rollup",
+      "description": "Calculate and record a standard cost rollup (optionally from an active BOM) for a SKU.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__calculate_cost_rollup",
+      "policyDomain": "cost_accounting",
+      "permission": "admin"
     },
     {
       "name": "calculate_item_tax",
@@ -3046,6 +3082,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__certify_wasm_connector",
       "policyDomain": "connectors",
+      "permission": "admin"
+    },
+    {
+      "name": "charge_credit",
+      "description": "Charge an order amount against a customer credit account.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__charge_credit",
+      "policyDomain": "credit",
       "permission": "admin"
     },
     {
@@ -3686,6 +3731,24 @@
       "qualifiedName": "mcp__stateset-commerce__create_company_contact",
       "policyDomain": "companies",
       "permission": "write"
+    },
+    {
+      "name": "create_cost_adjustment",
+      "description": "Create a pending inventory cost adjustment for approval.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_cost_adjustment",
+      "policyDomain": "cost_accounting",
+      "permission": "admin"
+    },
+    {
+      "name": "create_cost_layer",
+      "description": "Create a FIFO/LIFO inventory cost layer for a SKU.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__create_cost_layer",
+      "policyDomain": "cost_accounting",
+      "permission": "admin"
     },
     {
       "name": "create_coupon",
@@ -8449,6 +8512,15 @@
       "permission": "admin"
     },
     {
+      "name": "place_credit_hold",
+      "description": "Place an active credit hold on a customer account or order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__place_credit_hold",
+      "policyDomain": "credit",
+      "permission": "admin"
+    },
+    {
       "name": "plan_partial_shipment",
       "description": "Read remaining order-line quantities and validate a partial-shipment recovery plan. Does not reserve stock or create a shipment; operator reconciliation is required.",
       "serverName": "stateset-commerce",
@@ -8665,6 +8737,24 @@
       "permission": "write"
     },
     {
+      "name": "record_cost_variance",
+      "description": "Record a standard vs. actual cost variance for a SKU.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__record_cost_variance",
+      "policyDomain": "cost_accounting",
+      "permission": "admin"
+    },
+    {
+      "name": "record_credit_transaction",
+      "description": "Record a credit ledger transaction entry against a customer credit account.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__record_credit_transaction",
+      "policyDomain": "credit",
+      "permission": "admin"
+    },
+    {
       "name": "record_cycle_counts",
       "description": "Record counted quantities for a cycle count.",
       "serverName": "stateset-commerce",
@@ -8764,6 +8854,15 @@
       "permission": "write"
     },
     {
+      "name": "reject_cost_adjustment",
+      "description": "Reject a pending or approved inventory cost adjustment before it is applied.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__reject_cost_adjustment",
+      "policyDomain": "cost_accounting",
+      "permission": "admin"
+    },
+    {
       "name": "reject_return",
       "description": "Reject a return request with a reason.",
       "serverName": "stateset-commerce",
@@ -8798,6 +8897,24 @@
       "qualifiedName": "mcp__stateset-commerce__release_cart_inventory",
       "policyDomain": "carts",
       "permission": "write"
+    },
+    {
+      "name": "release_credit_hold",
+      "description": "Release an active credit hold.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__release_credit_hold",
+      "policyDomain": "credit",
+      "permission": "admin"
+    },
+    {
+      "name": "release_credit_reservation",
+      "description": "Release a previously reserved credit hold for an order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__release_credit_reservation",
+      "policyDomain": "credit",
+      "permission": "admin"
     },
     {
       "name": "release_fulfillment_wave",
@@ -8926,6 +9043,15 @@
       "permission": "write"
     },
     {
+      "name": "reserve_credit",
+      "description": "Reserve customer credit for an order.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__reserve_credit",
+      "policyDomain": "credit",
+      "permission": "admin"
+    },
+    {
       "name": "reserve_inventory",
       "description": "Reserve inventory for an order. Reserved stock is allocated but not yet deducted.",
       "serverName": "stateset-commerce",
@@ -9031,6 +9157,15 @@
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__reverse_write_off",
       "policyDomain": "accounts_receivable",
+      "permission": "admin"
+    },
+    {
+      "name": "review_credit_application",
+      "description": "Review and approve, deny, or request more information on a credit application.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__review_credit_application",
+      "policyDomain": "credit",
       "permission": "admin"
     },
     {
@@ -9412,6 +9547,15 @@
       "permission": "write"
     },
     {
+      "name": "submit_credit_application",
+      "description": "Submit a customer credit limit application.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__submit_credit_application",
+      "policyDomain": "credit",
+      "permission": "admin"
+    },
+    {
       "name": "submit_purchase_order",
       "description": "Submit a purchase order for approval.",
       "serverName": "stateset-commerce",
@@ -9743,6 +9887,15 @@
       "qualifiedName": "mcp__stateset-commerce__update_company",
       "policyDomain": "companies",
       "permission": "write"
+    },
+    {
+      "name": "update_credit_account",
+      "description": "Update credit limit, status, payment terms, risk rating, or notes on a credit account.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_credit_account",
+      "policyDomain": "credit",
+      "permission": "admin"
     },
     {
       "name": "update_currency_settings",
@@ -10265,6 +10418,15 @@
       "qualifiedName": "mcp__stateset-commerce__void_tax_transaction",
       "policyDomain": "tax",
       "permission": "delete"
+    },
+    {
+      "name": "withdraw_credit_application",
+      "description": "Withdraw a pending or under-review credit application.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__withdraw_credit_application",
+      "policyDomain": "credit",
+      "permission": "admin"
     },
     {
       "name": "write_off_fixed_asset",

@@ -45,10 +45,80 @@ pub struct ReactivateCustomerCredit {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateCustomerCreditAccount {
+    pub credit_account_id: crate::CreditId,
+    pub credit_limit: Option<rust_decimal::Decimal>,
+    pub status: Option<super::CreditAccountStatus>,
+    pub payment_terms: Option<String>,
+    pub risk_rating: Option<super::RiskRating>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReserveCustomerCredit {
+    pub customer_id: crate::CustomerId,
+    pub order_id: crate::OrderId,
+    pub amount: rust_decimal::Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseCustomerCreditReservation {
+    pub customer_id: crate::CustomerId,
+    pub order_id: crate::OrderId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChargeCustomerCredit {
+    pub customer_id: crate::CustomerId,
+    pub order_id: crate::OrderId,
+    pub amount: rust_decimal::Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyCustomerCreditPayment {
+    pub customer_id: crate::CustomerId,
+    pub amount: rust_decimal::Decimal,
+    pub reference_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewCustomerCreditApplication {
+    pub application_id: Uuid,
+    pub approved_limit: Option<rust_decimal::Decimal>,
+    pub status: super::CreditApplicationStatus,
+    pub decision_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreditApplicationTarget {
+    pub application_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateAverageItemCost {
     pub sku: String,
     pub quantity: rust_decimal::Decimal,
     pub unit_cost: rust_decimal::Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAdjustmentTarget {
+    pub adjustment_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalculateCostRollup {
+    pub sku: String,
+    pub bom_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

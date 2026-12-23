@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1097,
+  "totalDomainTools": 1115,
   "totalCommerceGetters": 70,
   "mappedCommerceGetters": 70,
   "uncoveredCommerceGetters": [],
@@ -68,12 +68,12 @@
     {
       "getter": "costAccounting",
       "module": "cost-accounting",
-      "toolCount": 14
+      "toolCount": 21
     },
     {
       "getter": "credit",
       "module": "credit",
-      "toolCount": 15
+      "toolCount": 26
     },
     {
       "getter": "currency",
@@ -363,29 +363,11 @@
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 809,
-  "mappedAuditedMethods": 694,
+  "mappedAuditedMethods": 712,
   "uncoveredAuditedMethods": [
     "Bom.removeComponent",
     "Bom.update",
     "Bom.updateComponent",
-    "CostAccounting.applyAdjustment",
-    "CostAccounting.approveAdjustment",
-    "CostAccounting.calculateRollup",
-    "CostAccounting.createAdjustment",
-    "CostAccounting.createCostLayer",
-    "CostAccounting.recordVariance",
-    "CostAccounting.rejectAdjustment",
-    "Credit.applyPayment",
-    "Credit.chargeCredit",
-    "Credit.placeHold",
-    "Credit.recordTransaction",
-    "Credit.releaseCreditReservation",
-    "Credit.releaseHold",
-    "Credit.reserveCredit",
-    "Credit.reviewApplication",
-    "Credit.submitApplication",
-    "Credit.updateCreditAccount",
-    "Credit.withdrawApplication",
     "Fulfillment.addCarton",
     "Fulfillment.addCartonItem",
     "Fulfillment.assignPack",
@@ -539,36 +521,16 @@
     {
       "className": "CostAccounting",
       "methodCount": 25,
-      "mappedMethodCount": 18,
-      "uncoveredMethods": [
-        "applyAdjustment",
-        "approveAdjustment",
-        "calculateRollup",
-        "createAdjustment",
-        "createCostLayer",
-        "recordVariance",
-        "rejectAdjustment"
-      ],
+      "mappedMethodCount": 25,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },
     {
       "className": "Credit",
       "methodCount": 29,
-      "mappedMethodCount": 18,
-      "uncoveredMethods": [
-        "applyPayment",
-        "chargeCredit",
-        "placeHold",
-        "recordTransaction",
-        "releaseCreditReservation",
-        "releaseHold",
-        "reserveCredit",
-        "reviewApplication",
-        "submitApplication",
-        "updateCreditAccount",
-        "withdrawApplication"
-      ],
+      "mappedMethodCount": 29,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     },

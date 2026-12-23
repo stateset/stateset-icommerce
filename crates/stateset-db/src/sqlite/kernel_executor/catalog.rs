@@ -218,6 +218,299 @@ impl SqliteKernelExecutor {
         )
     }
 
+    /// Apply `credit.account.update` with the caller's kernel policy and receipt transaction.
+    pub fn execute_update_credit_account(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateCustomerCreditAccount>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_money_step(
+            command,
+            "credit.account.update",
+            "credit_account",
+            "credit.account.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCreditRepository::new(self.pool.clone())
+                    .update_credit_account_in_tx(
+                        tx,
+                        p.credit_account_id,
+                        stateset_core::UpdateCreditAccount {
+                            credit_limit: p.credit_limit,
+                            status: p.status,
+                            payment_terms: p.payment_terms.clone(),
+                            risk_rating: p.risk_rating,
+                            notes: p.notes.clone(),
+                        },
+                    )?;
+                let amount = result.credit_limit;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Apply `credit.reservation.reserve` with the caller's kernel policy and receipt transaction.
+    pub fn execute_reserve_credit(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReserveCustomerCredit>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_money_step(
+            command,
+            "credit.reservation.reserve",
+            "credit_account",
+            "credit.reservation.reserve.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCreditRepository::new(self.pool.clone())
+                    .reserve_credit_in_tx(tx, p.customer_id, p.order_id, p.amount)?;
+                let amount = p.amount;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Apply `credit.reservation.release` with the caller's kernel policy and receipt transaction.
+    pub fn execute_release_credit_reservation(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReleaseCustomerCreditReservation>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_step(
+            command,
+            "credit.reservation.release",
+            "credit_account",
+            "credit.reservation.release.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCreditRepository::new(self.pool.clone())
+                    .release_credit_reservation_in_tx(tx, p.customer_id, p.order_id)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `credit.charge` with the caller's kernel policy and receipt transaction.
+    pub fn execute_charge_credit(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChargeCustomerCredit>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_money_step(
+            command,
+            "credit.charge",
+            "credit_account",
+            "credit.charge.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCreditRepository::new(self.pool.clone())
+                    .charge_credit_in_tx(tx, p.customer_id, p.order_id, p.amount)?;
+                let amount = p.amount;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Apply `credit.payment.apply` with the caller's kernel policy and receipt transaction.
+    pub fn execute_apply_credit_payment(
+        &self,
+        command: &CommandEnvelope<stateset_core::ApplyCustomerCreditPayment>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditAccount>> {
+        self.repository_money_step(
+            command,
+            "credit.payment.apply",
+            "credit_account",
+            "credit.payment.apply.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCreditRepository::new(self.pool.clone())
+                    .apply_payment_in_tx(tx, p.customer_id, p.amount, p.reference_id)?;
+                let amount = p.amount;
+                let currency = result.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Apply `credit.hold.place` with the caller's kernel policy and receipt transaction.
+    pub fn execute_place_credit_hold(
+        &self,
+        command: &CommandEnvelope<stateset_core::PlaceCreditHold>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditHold>> {
+        self.repository_money_step(
+            command,
+            "credit.hold.place",
+            "credit_hold",
+            "credit.hold.place.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.hold_amount < Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Credit hold amount must be non-negative".into(),
+                    ));
+                }
+                let repo = db::SqliteCreditRepository::new(self.pool.clone());
+                let currency = repo
+                    .get_credit_account_by_customer_on(tx, p.customer_id)?
+                    .map(|account| account.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result = repo.place_hold_in_tx(
+                    tx,
+                    stateset_core::PlaceCreditHold {
+                        placed_by: Some(command.principal.id.clone()),
+                        ..p.clone()
+                    },
+                )?;
+                let amount = result.hold_amount;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Apply `credit.hold.release` with the caller's kernel policy and receipt transaction.
+    pub fn execute_release_credit_hold(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReleaseCreditHold>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditHold>> {
+        self.repository_step(
+            command,
+            "credit.hold.release",
+            "credit_hold",
+            "credit.hold.release.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCreditRepository::new(self.pool.clone())
+                    .release_hold_in_tx(
+                        tx,
+                        stateset_core::ReleaseCreditHold {
+                            released_by: Some(command.principal.id.clone()),
+                            ..p.clone()
+                        },
+                    )?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `credit.application.submit` with the caller's kernel policy and receipt transaction.
+    pub fn execute_submit_credit_application(
+        &self,
+        command: &CommandEnvelope<stateset_core::SubmitCreditApplication>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditApplication>> {
+        self.repository_money_step(
+            command,
+            "credit.application.submit",
+            "credit_application",
+            "credit.application.submit.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.requested_limit <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Requested credit limit must be positive".into(),
+                    ));
+                }
+                let repo = db::SqliteCreditRepository::new(self.pool.clone());
+                let currency = repo
+                    .get_credit_account_by_customer_on(tx, p.customer_id)?
+                    .map(|account| account.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result = repo.submit_application_in_tx(tx, p.clone())?;
+                let amount = result.requested_limit;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Apply `credit.application.review` with the caller's kernel policy and receipt transaction.
+    pub fn execute_review_credit_application(
+        &self,
+        command: &CommandEnvelope<stateset_core::ReviewCustomerCreditApplication>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditApplication>> {
+        self.repository_money_step(
+            command,
+            "credit.application.review",
+            "credit_application",
+            "credit.application.review.v1",
+            |tx| {
+                let p = &command.payload;
+                if let Some(limit) = p.approved_limit
+                    && limit < Decimal::ZERO
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Approved credit limit must be non-negative".into(),
+                    ));
+                }
+                let repo = db::SqliteCreditRepository::new(self.pool.clone());
+                let result = repo.review_application_in_tx(
+                    tx,
+                    stateset_core::ReviewCreditApplication {
+                        application_id: p.application_id,
+                        approved_limit: p.approved_limit,
+                        status: p.status,
+                        reviewed_by: command.principal.id.clone(),
+                        decision_notes: p.decision_notes.clone(),
+                    },
+                )?;
+                let currency = repo
+                    .get_credit_account_by_customer_on(tx, result.customer_id)?
+                    .map(|account| account.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let amount = result.approved_limit.unwrap_or(Decimal::ZERO);
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
+    /// Apply `credit.application.withdraw` with the caller's kernel policy and receipt transaction.
+    pub fn execute_withdraw_credit_application(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreditApplicationTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditApplication>> {
+        self.repository_step(
+            command,
+            "credit.application.withdraw",
+            "credit_application",
+            "credit.application.withdraw.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCreditRepository::new(self.pool.clone())
+                    .withdraw_application_in_tx(tx, p.application_id)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `credit.transaction.record` with the caller's kernel policy and receipt transaction.
+    pub fn execute_record_credit_transaction(
+        &self,
+        command: &CommandEnvelope<stateset_core::RecordCreditTransaction>,
+    ) -> Result<ExecutionReceipt<stateset_core::CreditTransaction>> {
+        self.repository_money_step(
+            command,
+            "credit.transaction.record",
+            "credit_transaction",
+            "credit.transaction.record.v1",
+            |tx| {
+                let p = &command.payload;
+                let repo = db::SqliteCreditRepository::new(self.pool.clone());
+                let account = repo
+                    .get_credit_account_by_customer_on(tx, p.customer_id)?
+                    .ok_or(CommerceError::NotFound)?;
+                let result = repo.record_transaction_in_tx(tx, p.clone())?;
+                let amount = result.amount.abs();
+                let currency = account.currency;
+                let counterparty = Some(format!("customer:{}", result.customer_id));
+                Ok((result.id.to_string(), result, amount, currency, counterparty))
+            },
+        )
+    }
+
     /// Apply `costs.item.set` with the caller's kernel policy and receipt transaction.
     pub fn execute_set_item_cost(
         &self,
@@ -260,6 +553,203 @@ impl SqliteKernelExecutor {
                     .update_average_cost_in_tx(tx, &p.sku, p.quantity, p.unit_cost)?;
                 let amount = result.average_cost;
                 let currency = result.currency;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+    }
+
+    /// Apply `costs.layer.create` with the caller's kernel policy and receipt transaction.
+    pub fn execute_create_cost_layer(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateCostLayer>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostLayer>> {
+        self.repository_money_step(
+            command,
+            "costs.layer.create",
+            "cost_layer",
+            "costs.layer.create.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.quantity <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Cost layer quantity must be positive".into(),
+                    ));
+                }
+                if p.unit_cost < Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Cost layer unit cost must be non-negative".into(),
+                    ));
+                }
+                let repo = db::SqliteCostAccountingRepository::new(self.pool.clone());
+                let currency = repo
+                    .get_item_cost_on(tx, &p.sku)?
+                    .map(|cost| cost.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result = repo.create_cost_layer_in_tx(tx, p.clone())?;
+                let amount = result.total_cost;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+    }
+
+    /// Apply `costs.variance.record` with the caller's kernel policy and receipt transaction.
+    pub fn execute_record_cost_variance(
+        &self,
+        command: &CommandEnvelope<stateset_core::RecordCostVariance>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostVariance>> {
+        self.repository_money_step(
+            command,
+            "costs.variance.record",
+            "cost_variance",
+            "costs.variance.record.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.quantity <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Cost variance quantity must be positive".into(),
+                    ));
+                }
+                if p.standard_cost < Decimal::ZERO || p.actual_cost < Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "Cost variance unit costs must be non-negative".into(),
+                    ));
+                }
+                let repo = db::SqliteCostAccountingRepository::new(self.pool.clone());
+                let currency = repo
+                    .get_item_cost_on(tx, &p.sku)?
+                    .map(|cost| cost.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result = repo.record_variance_in_tx(tx, p.clone())?;
+                let amount = result.total_variance.abs();
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+    }
+
+    /// Apply `costs.adjustment.create` with the caller's kernel policy and receipt transaction.
+    pub fn execute_create_cost_adjustment(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateCostAdjustment>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostAdjustment>> {
+        self.repository_money_step(
+            command,
+            "costs.adjustment.create",
+            "cost_adjustment",
+            "costs.adjustment.create.v1",
+            |tx| {
+                let p = &command.payload;
+                let repo = db::SqliteCostAccountingRepository::new(self.pool.clone());
+                let currency = repo
+                    .get_item_cost_on(tx, &p.sku)?
+                    .map(|cost| cost.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let result = repo.create_adjustment_in_tx(
+                    tx,
+                    stateset_core::CreateCostAdjustment {
+                        created_by: Some(command.principal.id.clone()),
+                        ..p.clone()
+                    },
+                )?;
+                let amount = result.new_cost;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+    }
+
+    /// Apply `costs.adjustment.approve` with the caller's kernel policy and receipt transaction.
+    pub fn execute_approve_cost_adjustment(
+        &self,
+        command: &CommandEnvelope<stateset_core::CostAdjustmentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostAdjustment>> {
+        self.repository_money_step(
+            command,
+            "costs.adjustment.approve",
+            "cost_adjustment",
+            "costs.adjustment.approve.v1",
+            |tx| {
+                let p = &command.payload;
+                let repo = db::SqliteCostAccountingRepository::new(self.pool.clone());
+                if let Some(existing) = repo.get_adjustment_on(tx, p.adjustment_id)?
+                    && existing.created_by.as_deref() == Some(command.principal.id.as_str())
+                {
+                    return Err(CommerceError::Conflict(
+                        "Maker cannot approve their own cost adjustment".into(),
+                    ));
+                }
+                let result =
+                    repo.approve_adjustment_in_tx(tx, p.adjustment_id, &command.principal.id)?;
+                let currency = repo
+                    .get_item_cost_on(tx, &result.sku)?
+                    .map(|cost| cost.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let amount = result.new_cost;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+    }
+
+    /// Apply `costs.adjustment.apply` with the caller's kernel policy and receipt transaction.
+    pub fn execute_apply_cost_adjustment(
+        &self,
+        command: &CommandEnvelope<stateset_core::CostAdjustmentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostAdjustment>> {
+        self.repository_money_step(
+            command,
+            "costs.adjustment.apply",
+            "cost_adjustment",
+            "costs.adjustment.apply.v1",
+            |tx| {
+                let p = &command.payload;
+                let repo = db::SqliteCostAccountingRepository::new(self.pool.clone());
+                let result = repo.apply_adjustment_in_tx(tx, p.adjustment_id)?;
+                let currency = repo
+                    .get_item_cost_on(tx, &result.sku)?
+                    .map(|cost| cost.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let amount = result.new_cost;
+                Ok((result.id.to_string(), result, amount, currency, None))
+            },
+        )
+    }
+
+    /// Apply `costs.adjustment.reject` with the caller's kernel policy and receipt transaction.
+    pub fn execute_reject_cost_adjustment(
+        &self,
+        command: &CommandEnvelope<stateset_core::CostAdjustmentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostAdjustment>> {
+        self.repository_step(
+            command,
+            "costs.adjustment.reject",
+            "cost_adjustment",
+            "costs.adjustment.reject.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteCostAccountingRepository::new(self.pool.clone())
+                    .reject_adjustment_in_tx(tx, p.adjustment_id)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Apply `costs.rollup.calculate` with the caller's kernel policy and receipt transaction.
+    pub fn execute_calculate_cost_rollup(
+        &self,
+        command: &CommandEnvelope<stateset_core::CalculateCostRollup>,
+    ) -> Result<ExecutionReceipt<stateset_core::CostRollup>> {
+        self.repository_money_step(
+            command,
+            "costs.rollup.calculate",
+            "cost_rollup",
+            "costs.rollup.calculate.v1",
+            |tx| {
+                let p = &command.payload;
+                let repo = db::SqliteCostAccountingRepository::new(self.pool.clone());
+                let result = repo.calculate_rollup_in_tx(tx, &p.sku, p.bom_id)?;
+                let currency = repo
+                    .get_item_cost_on(tx, &result.sku)?
+                    .map(|cost| cost.currency)
+                    .unwrap_or(stateset_core::CurrencyCode::USD);
+                let amount = result.total_cost;
                 Ok((result.id.to_string(), result, amount, currency, None))
             },
         )

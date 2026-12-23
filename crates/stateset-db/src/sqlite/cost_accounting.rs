@@ -175,6 +175,622 @@ impl SqliteCostAccountingRepository {
         self.get_item_cost_on(tx, sku)?.ok_or(CommerceError::NotFound)
     }
 
+    pub(super) fn get_cost_layer_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<CostLayer>> {
+        let result = conn.query_row(
+            "SELECT id, sku, layer_date, quantity, remaining_quantity, unit_cost, total_cost,
+                    source_type, source_id, lot_id, location_id, created_at
+             FROM cost_layers WHERE id = ?",
+            [id.to_string()],
+            |row| self.row_to_cost_layer(row),
+        );
+
+        match result {
+            Ok(layer) => Ok(Some(layer)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn get_adjustment_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<CostAdjustment>> {
+        let result = conn.query_row(
+            "SELECT id, adjustment_number, sku, adjustment_type, previous_cost, new_cost,
+                    adjustment_amount, reason, approved_by, approved_at, status, created_by, created_at
+             FROM cost_adjustments WHERE id = ?",
+            [id.to_string()],
+            |row| self.row_to_cost_adjustment(row),
+        );
+
+        match result {
+            Ok(adj) => Ok(Some(adj)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn create_cost_layer_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateCostLayer,
+    ) -> Result<CostLayer> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let total_cost = input.quantity * input.unit_cost;
+        let source_type_str = input.source_type.to_string();
+
+        (|| -> rusqlite::Result<_> {
+            tx.execute(
+                "INSERT INTO cost_layers (id, sku, layer_date, quantity, remaining_quantity,
+                    unit_cost, total_cost, source_type, source_id, lot_id, location_id, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &input.sku,
+                    &now_str,
+                    input.quantity.to_string(),
+                    input.quantity.to_string(),
+                    input.unit_cost.to_string(),
+                    total_cost.to_string(),
+                    &source_type_str,
+                    input.source_id.map(|id| id.to_string()),
+                    input.lot_id.map(|id| id.to_string()),
+                    input.location_id,
+                    &now_str,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cost_layer.created",
+                    aggregate_type: "cost_layer",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "layer_id": &id_str,
+                        "sku": &input.sku,
+                        "quantity": input.quantity.to_string(),
+                        "unit_cost": input.unit_cost.to_string(),
+                        "total_cost": total_cost.to_string(),
+                        "source_type": &source_type_str,
+                        "source_id": input.source_id.map(|id| id.to_string()),
+                        "lot_id": input.lot_id.map(|id| id.to_string()),
+                        "location_id": input.location_id,
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_cost_layer_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn record_variance_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: RecordCostVariance,
+    ) -> Result<CostVariance> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let variance_type_str = input.variance_type.to_string();
+
+        let variance_amount = input.actual_cost - input.standard_cost;
+        let variance_percent = if input.standard_cost == Decimal::ZERO {
+            Decimal::ZERO
+        } else {
+            (variance_amount / input.standard_cost) * Decimal::from(100)
+        };
+        let total_variance = variance_amount * input.quantity;
+
+        (|| -> rusqlite::Result<_> {
+            tx.execute(
+                "INSERT INTO cost_variances (id, sku, variance_type, variance_date, standard_cost,
+                    actual_cost, variance_amount, variance_percent, quantity, total_variance,
+                    reference_type, reference_id, notes, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &input.sku,
+                    &variance_type_str,
+                    &now_str,
+                    input.standard_cost.to_string(),
+                    input.actual_cost.to_string(),
+                    variance_amount.to_string(),
+                    variance_percent.to_string(),
+                    input.quantity.to_string(),
+                    total_variance.to_string(),
+                    &input.reference_type,
+                    input.reference_id.map(|id| id.to_string()),
+                    &input.notes,
+                    &now_str,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cost_variance.recorded",
+                    aggregate_type: "cost_variance",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "variance_id": &id_str,
+                        "sku": &input.sku,
+                        "variance_type": &variance_type_str,
+                        "standard_cost": input.standard_cost.to_string(),
+                        "actual_cost": input.actual_cost.to_string(),
+                        "variance_amount": variance_amount.to_string(),
+                        "variance_percent": variance_percent.to_string(),
+                        "quantity": input.quantity.to_string(),
+                        "total_variance": total_variance.to_string(),
+                        "reference_type": &input.reference_type,
+                        "reference_id": input.reference_id.map(|id| id.to_string()),
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        Ok(CostVariance {
+            id,
+            sku: input.sku,
+            variance_type: input.variance_type,
+            variance_date: now,
+            standard_cost: input.standard_cost,
+            actual_cost: input.actual_cost,
+            variance_amount,
+            variance_percent,
+            quantity: input.quantity,
+            total_variance,
+            reference_type: input.reference_type,
+            reference_id: input.reference_id,
+            notes: input.notes,
+            created_at: now,
+        })
+    }
+
+    pub(super) fn create_adjustment_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateCostAdjustment,
+    ) -> Result<CostAdjustment> {
+        Self::validate_sku(&input.sku)?;
+        Self::validate_cost("new cost", input.new_cost)?;
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let adjustment_number = generate_cost_adjustment_number();
+        let adjustment_type_str = input.adjustment_type.to_string();
+
+        (|| -> rusqlite::Result<_> {
+            use rusqlite::OptionalExtension;
+            let current_cost = tx
+                .query_row(
+                    "SELECT standard_cost FROM item_costs WHERE sku = ?",
+                    [&input.sku],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .map(|s| parse_decimal_row(&s, "item_cost", "standard_cost"))
+                .transpose()?
+                .unwrap_or_default();
+            let adjustment_amount = input.new_cost - current_cost;
+
+            tx.execute(
+                "INSERT INTO cost_adjustments (id, adjustment_number, sku, adjustment_type,
+                    previous_cost, new_cost, adjustment_amount, reason, status, created_by, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &adjustment_number,
+                    &input.sku,
+                    &adjustment_type_str,
+                    current_cost.to_string(),
+                    input.new_cost.to_string(),
+                    adjustment_amount.to_string(),
+                    &input.reason,
+                    CostAdjustmentStatus::Pending.to_string(),
+                    &input.created_by,
+                    &now_str,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cost_adjustment.created",
+                    aggregate_type: "cost_adjustment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "adjustment_id": &id_str,
+                        "adjustment_number": &adjustment_number,
+                        "sku": &input.sku,
+                        "adjustment_type": &adjustment_type_str,
+                        "previous_cost": current_cost.to_string(),
+                        "new_cost": input.new_cost.to_string(),
+                        "adjustment_amount": adjustment_amount.to_string(),
+                        "status": "pending",
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_adjustment_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn approve_adjustment_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        approved_by: &str,
+    ) -> Result<CostAdjustment> {
+        let id_str = id.to_string();
+        let now_str = Utc::now().to_rfc3339();
+
+        (|| -> rusqlite::Result<_> {
+            let rows = tx.execute(
+                "UPDATE cost_adjustments SET status = ?, approved_by = ?, approved_at = ?
+                 WHERE id = ? AND status = 'pending'",
+                rusqlite::params![
+                    CostAdjustmentStatus::Approved.to_string(),
+                    approved_by,
+                    &now_str,
+                    &id_str,
+                ],
+            )?;
+            if rows == 0 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    adjustment_conflict(tx, id, "approved"),
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cost_adjustment.approved",
+                    aggregate_type: "cost_adjustment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "adjustment_id": &id_str,
+                        "status": "approved",
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_adjustment_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn apply_adjustment_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<CostAdjustment> {
+        let id_str = id.to_string();
+        let now = Utc::now();
+
+        (|| -> rusqlite::Result<_> {
+            let claimed = tx.execute(
+                "UPDATE cost_adjustments SET status = ? WHERE id = ? AND status = 'approved'",
+                [CostAdjustmentStatus::Applied.to_string(), id_str.clone()],
+            )?;
+            if claimed == 0 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    adjustment_conflict(tx, id, "applied"),
+                )));
+            }
+
+            let (sku, new_cost): (String, String) = tx.query_row(
+                "SELECT sku, new_cost FROM cost_adjustments WHERE id = ?",
+                [&id_str],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let new_cost = parse_decimal_row(&new_cost, "cost_adjustment", "new_cost")?;
+
+            super::stock_cost::guard_master(
+                tx,
+                &SetItemCost {
+                    sku: sku.clone(),
+                    standard_cost: Some(new_cost),
+                    ..Default::default()
+                },
+                true,
+            )?;
+            super::stock_cost::revalue(tx, id, &sku, new_cost, &now.to_rfc3339())?;
+            Self::set_item_cost_with_conn(
+                tx,
+                SetItemCost {
+                    sku: sku.clone(),
+                    standard_cost: Some(new_cost),
+                    ..Default::default()
+                },
+                now,
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cost_adjustment.applied",
+                    aggregate_type: "cost_adjustment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "adjustment_id": &id_str,
+                        "sku": &sku,
+                        "new_cost": new_cost.to_string(),
+                        "status": "applied",
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_adjustment_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn reject_adjustment_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<CostAdjustment> {
+        let id_str = id.to_string();
+
+        (|| -> rusqlite::Result<_> {
+            let rows = tx.execute(
+                "UPDATE cost_adjustments SET status = ?
+                 WHERE id = ? AND status IN ('pending', 'approved')",
+                [CostAdjustmentStatus::Rejected.to_string(), id_str.clone()],
+            )?;
+            if rows == 0 {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    adjustment_conflict(tx, id, "rejected"),
+                )));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "cost_adjustment.rejected",
+                    aggregate_type: "cost_adjustment",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "adjustment_id": &id_str,
+                        "status": "rejected",
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_adjustment_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn calculate_rollup_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sku: &str,
+        bom_id: Option<Uuid>,
+    ) -> Result<CostRollup> {
+        Self::validate_sku(sku)?;
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        use rusqlite::OptionalExtension;
+        let read_cost = |sku: &str| -> Result<Option<(Decimal, Decimal, Decimal, Decimal)>> {
+            tx.query_row(
+                "SELECT standard_cost, material_cost, labor_cost, overhead_cost FROM item_costs WHERE sku = ?",
+                [sku],
+                |r| {
+                    Ok((
+                        parse_decimal_row(&r.get::<_, String>(0)?, "item_costs", "standard_cost")?,
+                        parse_decimal_row(&r.get::<_, String>(1)?, "item_costs", "material_cost")?,
+                        parse_decimal_row(&r.get::<_, String>(2)?, "item_costs", "labor_cost")?,
+                        parse_decimal_row(&r.get::<_, String>(3)?, "item_costs", "overhead_cost")?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(map_db_error)
+        };
+        let root_cost = read_cost(sku)?;
+        let previous_cost = root_cost.map(|c| c.0).unwrap_or_default();
+        let mut material_cost = Decimal::ZERO;
+        let mut labor_cost = Decimal::ZERO;
+        let mut overhead_cost = Decimal::ZERO;
+        let mut pending = Vec::new();
+        if let Some(bom) = bom_id {
+            pending.push((bom, sku.to_owned(), Decimal::ONE, Vec::<Uuid>::new()));
+        } else {
+            let cost = root_cost.ok_or_else(|| {
+                CommerceError::ValidationError(format!("Missing item cost for {sku}"))
+            })?;
+            material_cost = cost.1;
+            labor_cost = cost.2;
+            overhead_cost = cost.3;
+        }
+        while let Some((current, assembly_sku, factor, mut ancestors)) = pending.pop() {
+            if ancestors.contains(&current) || ancestors.len() >= 64 {
+                return Err(CommerceError::ValidationError(
+                    "Cyclic BOM or BOM depth exceeds 64".into(),
+                ));
+            }
+            ancestors.push(current);
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM manufacturing_boms WHERE id = ?)",
+                    [current.to_string()],
+                    |r| r.get(0),
+                )
+                .map_err(map_db_error)?;
+            if !exists {
+                return Err(CommerceError::NotFound);
+            }
+            let local_cost = read_cost(&assembly_sku)?;
+
+            if let Some((_, _, labor, overhead)) = local_cost {
+                if Some(current) == bom_id {
+                    crate::bom_cost::add_cost(&mut labor_cost, factor, labor)?;
+                    crate::bom_cost::add_cost(&mut overhead_cost, factor, overhead)?;
+                } else {
+                    crate::bom_cost::add_cost(&mut material_cost, factor, labor)?;
+                    crate::bom_cost::add_cost(&mut material_cost, factor, overhead)?;
+                }
+            }
+            let components = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT bc.id, bc.quantity, bc.component_sku, b.id,
+       CASE ic.cost_method WHEN 'standard' THEN ic.standard_cost
+            WHEN 'specific' THEN ic.last_cost ELSE ic.average_cost END
+FROM manufacturing_bom_components bc
+LEFT JOIN manufacturing_boms b ON b.product_id = COALESCE(bc.component_product_id,
+    (SELECT product_id FROM product_variants WHERE sku = bc.component_sku)) AND b.status = 'active'
+LEFT JOIN item_costs ic ON ic.sku = bc.component_sku
+WHERE bc.bom_id = ?",
+                    )
+                    .map_err(map_db_error)?;
+                stmt.query_map([current.to_string()], |r| {
+                    Ok((
+                        parse_uuid_row(&r.get::<_, String>(0)?, "bom_components", "id")?,
+                        parse_decimal_row(&r.get::<_, String>(1)?, "bom_components", "quantity")?,
+                        r.get::<_, Option<String>>(2)?,
+                        parse_uuid_opt_row(r.get::<_, Option<String>>(3)?, "boms", "id")?,
+                        r.get::<_, Option<String>>(4)?
+                            .map(|v| parse_decimal_row(&v, "item_costs", "cost"))
+                            .transpose()?,
+                    ))
+                })
+                .map_err(map_db_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(map_db_error)?
+            };
+
+            if components.is_empty() {
+                return Err(CommerceError::ValidationError(format!(
+                    "BOM {current} has no components"
+                )));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for (component_id, quantity, component_sku, child, unit_cost) in components {
+                if !seen.insert(component_id) {
+                    return Err(CommerceError::ValidationError(
+                        "Component has multiple active BOM revisions".into(),
+                    ));
+                }
+                if quantity <= Decimal::ZERO {
+                    return Err(CommerceError::ValidationError(
+                        "BOM component quantity must be positive".into(),
+                    ));
+                }
+                let quantity =
+                    factor.checked_mul(quantity).ok_or_else(crate::bom_cost::overflow)?;
+                if let Some(child) = child {
+                    pending.push((
+                        child,
+                        component_sku.unwrap_or_default(),
+                        quantity,
+                        ancestors.clone(),
+                    ));
+                } else {
+                    let unit_cost = unit_cost.ok_or_else(|| {
+                        CommerceError::ValidationError(format!(
+                            "Missing component cost for {}",
+                            component_sku.as_deref().unwrap_or("component without SKU")
+                        ))
+                    })?;
+                    crate::bom_cost::add_cost(&mut material_cost, quantity, unit_cost)?;
+                }
+            }
+        }
+        let total_cost = material_cost
+            .checked_add(labor_cost)
+            .and_then(|c| c.checked_add(overhead_cost))
+            .ok_or_else(crate::bom_cost::overflow)?;
+        let cost_change = total_cost - previous_cost;
+        tx.execute(
+            "INSERT INTO cost_rollups (id, sku, bom_id, rollup_date, material_cost, labor_cost,
+                overhead_cost, total_cost, previous_cost, cost_change, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                id.to_string(),
+                sku,
+                bom_id.map(|id| id.to_string()),
+                now.to_rfc3339(),
+                material_cost.to_string(),
+                labor_cost.to_string(),
+                overhead_cost.to_string(),
+                total_cost.to_string(),
+                previous_cost.to_string(),
+                cost_change.to_string(),
+                now.to_rfc3339(),
+            ],
+        )
+        .map_err(map_db_error)?;
+
+        super::stock_cost::guard_master(
+            tx,
+            &SetItemCost { sku: sku.into(), standard_cost: Some(total_cost), ..Default::default() },
+            false,
+        )
+        .map_err(map_db_error)?;
+        Self::set_item_cost_with_conn(
+            tx,
+            SetItemCost {
+                sku: sku.to_owned(),
+                standard_cost: Some(total_cost),
+                material_cost: Some(material_cost),
+                labor_cost: Some(labor_cost),
+                overhead_cost: Some(overhead_cost),
+                ..Default::default()
+            },
+            now,
+        )
+        .map_err(map_db_error)?;
+        let rollup_id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "cost_rollup.calculated",
+                aggregate_type: "cost_rollup",
+                aggregate_id: &rollup_id_str,
+                payload: serde_json::json!({
+                    "rollup_id": &rollup_id_str,
+                    "sku": sku,
+                    "bom_id": bom_id.map(|id| id.to_string()),
+                    "material_cost": material_cost.to_string(),
+                    "labor_cost": labor_cost.to_string(),
+                    "overhead_cost": overhead_cost.to_string(),
+                    "total_cost": total_cost.to_string(),
+                    "previous_cost": previous_cost.to_string(),
+                    "cost_change": cost_change.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Ok(CostRollup {
+            id,
+            sku: sku.to_string(),
+            bom_id,
+            rollup_date: now,
+            material_cost,
+            labor_cost,
+            overhead_cost,
+            total_cost,
+            previous_cost,
+            cost_change,
+            created_at: now,
+        })
+    }
+
     /// Reject a blank SKU (a record keyed on "" is reachable by no real item)
     /// and any negative cost component: a negative standard cost seeds
     /// average/last cost, so inventory valuation would go negative. Zero is a
@@ -752,72 +1368,14 @@ impl CostAccountingRepository for SqliteCostAccountingRepository {
     }
 
     fn create_cost_layer(&self, input: CreateCostLayer) -> Result<CostLayer> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let total_cost = input.quantity * input.unit_cost;
-        let source_type_str = input.source_type.to_string();
-
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO cost_layers (id, sku, layer_date, quantity, remaining_quantity,
-                    unit_cost, total_cost, source_type, source_id, lot_id, location_id, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.sku,
-                    &now_str,
-                    input.quantity.to_string(),
-                    input.quantity.to_string(),
-                    input.unit_cost.to_string(),
-                    total_cost.to_string(),
-                    &source_type_str,
-                    input.source_id.map(|id| id.to_string()),
-                    input.lot_id.map(|id| id.to_string()),
-                    input.location_id,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cost_layer.created",
-                    aggregate_type: "cost_layer",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "layer_id": &id_str,
-                        "sku": &input.sku,
-                        "quantity": input.quantity.to_string(),
-                        "unit_cost": input.unit_cost.to_string(),
-                        "total_cost": total_cost.to_string(),
-                        "source_type": &source_type_str,
-                        "source_id": input.source_id.map(|id| id.to_string()),
-                        "lot_id": input.lot_id.map(|id| id.to_string()),
-                        "location_id": input.location_id,
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_cost_layer(id)?.ok_or(CommerceError::NotFound)
+            self.create_cost_layer_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn get_cost_layer(&self, id: Uuid) -> Result<Option<CostLayer>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let result = conn.query_row(
-            "SELECT id, sku, layer_date, quantity, remaining_quantity, unit_cost, total_cost,
-                    source_type, source_id, lot_id, location_id, created_at
-             FROM cost_layers WHERE id = ?",
-            [id.to_string()],
-            |row| self.row_to_cost_layer(row),
-        );
-
-        match result {
-            Ok(layer) => Ok(Some(layer)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_cost_layer_on(&conn, id)
     }
 
     fn list_cost_layers(&self, filter: CostLayerFilter) -> Result<Vec<CostLayer>> {
@@ -1185,82 +1743,8 @@ impl CostAccountingRepository for SqliteCostAccountingRepository {
     }
 
     fn record_variance(&self, input: RecordCostVariance) -> Result<CostVariance> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let variance_type_str = input.variance_type.to_string();
-
-        let variance_amount = input.actual_cost - input.standard_cost;
-        let variance_percent = if input.standard_cost == Decimal::ZERO {
-            Decimal::ZERO
-        } else {
-            (variance_amount / input.standard_cost) * Decimal::from(100)
-        };
-        let total_variance = variance_amount * input.quantity;
-
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO cost_variances (id, sku, variance_type, variance_date, standard_cost,
-                    actual_cost, variance_amount, variance_percent, quantity, total_variance,
-                    reference_type, reference_id, notes, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &input.sku,
-                    &variance_type_str,
-                    &now_str,
-                    input.standard_cost.to_string(),
-                    input.actual_cost.to_string(),
-                    variance_amount.to_string(),
-                    variance_percent.to_string(),
-                    input.quantity.to_string(),
-                    total_variance.to_string(),
-                    &input.reference_type,
-                    input.reference_id.map(|id| id.to_string()),
-                    &input.notes,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cost_variance.recorded",
-                    aggregate_type: "cost_variance",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "variance_id": &id_str,
-                        "sku": &input.sku,
-                        "variance_type": &variance_type_str,
-                        "standard_cost": input.standard_cost.to_string(),
-                        "actual_cost": input.actual_cost.to_string(),
-                        "variance_amount": variance_amount.to_string(),
-                        "variance_percent": variance_percent.to_string(),
-                        "quantity": input.quantity.to_string(),
-                        "total_variance": total_variance.to_string(),
-                        "reference_type": &input.reference_type,
-                        "reference_id": input.reference_id.map(|id| id.to_string()),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        Ok(CostVariance {
-            id,
-            sku: input.sku,
-            variance_type: input.variance_type,
-            variance_date: now,
-            standard_cost: input.standard_cost,
-            actual_cost: input.actual_cost,
-            variance_amount,
-            variance_percent,
-            quantity: input.quantity,
-            total_variance,
-            reference_type: input.reference_type,
-            reference_id: input.reference_id,
-            notes: input.notes,
-            created_at: now,
+            self.record_variance_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
         })
     }
 
@@ -1326,88 +1810,14 @@ impl CostAccountingRepository for SqliteCostAccountingRepository {
     }
 
     fn create_adjustment(&self, input: CreateCostAdjustment) -> Result<CostAdjustment> {
-        // Refused here rather than only at apply time: an adjustment carrying a
-        // negative cost is not a pending decision anyone can approve, and it
-        // would sit in the queue looking actionable.
-        Self::validate_sku(&input.sku)?;
-        Self::validate_cost("new cost", input.new_cost)?;
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-        let adjustment_number = generate_cost_adjustment_number();
-        let adjustment_type_str = input.adjustment_type.to_string();
-
         with_immediate_transaction(&self.pool, |tx| {
-            use rusqlite::OptionalExtension;
-            let current_cost = tx
-                .query_row(
-                    "SELECT standard_cost FROM item_costs WHERE sku = ?",
-                    [&input.sku],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-                .map(|s| parse_decimal_row(&s, "item_cost", "standard_cost"))
-                .transpose()?
-                .unwrap_or_default();
-            let adjustment_amount = input.new_cost - current_cost;
-
-            tx.execute(
-                "INSERT INTO cost_adjustments (id, adjustment_number, sku, adjustment_type,
-                    previous_cost, new_cost, adjustment_amount, reason, status, created_by, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &adjustment_number,
-                    &input.sku,
-                    &adjustment_type_str,
-                    current_cost.to_string(),
-                    input.new_cost.to_string(),
-                    adjustment_amount.to_string(),
-                    &input.reason,
-                    CostAdjustmentStatus::Pending.to_string(),
-                    &input.created_by,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cost_adjustment.created",
-                    aggregate_type: "cost_adjustment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "adjustment_id": &id_str,
-                        "adjustment_number": &adjustment_number,
-                        "sku": &input.sku,
-                        "adjustment_type": &adjustment_type_str,
-                        "previous_cost": current_cost.to_string(),
-                        "new_cost": input.new_cost.to_string(),
-                        "adjustment_amount": adjustment_amount.to_string(),
-                        "status": "pending",
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_adjustment(id)?.ok_or(CommerceError::NotFound)
+            self.create_adjustment_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn get_adjustment(&self, id: Uuid) -> Result<Option<CostAdjustment>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let result = conn.query_row(
-            "SELECT id, adjustment_number, sku, adjustment_type, previous_cost, new_cost,
-                    adjustment_amount, reason, approved_by, approved_at, status, created_by, created_at
-             FROM cost_adjustments WHERE id = ?",
-            [id.to_string()],
-            |row| self.row_to_cost_adjustment(row),
-        );
-
-        match result {
-            Ok(adj) => Ok(Some(adj)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_adjustment_on(&conn, id)
     }
 
     fn list_adjustments(&self, filter: CostAdjustmentFilter) -> Result<Vec<CostAdjustment>> {
@@ -1459,356 +1869,26 @@ impl CostAccountingRepository for SqliteCostAccountingRepository {
     }
 
     fn approve_adjustment(&self, id: Uuid, approved_by: &str) -> Result<CostAdjustment> {
-        let id_str = id.to_string();
-        let now_str = Utc::now().to_rfc3339();
-
-        // Only a pending adjustment may be approved. Unguarded, this
-        // re-approved an already-applied adjustment, which `apply_adjustment`
-        // would then apply to the item cost a second time.
         with_immediate_transaction(&self.pool, |tx| {
-            let rows = tx.execute(
-                "UPDATE cost_adjustments SET status = ?, approved_by = ?, approved_at = ?
-                 WHERE id = ? AND status = 'pending'",
-                rusqlite::params![
-                    CostAdjustmentStatus::Approved.to_string(),
-                    approved_by,
-                    &now_str,
-                    &id_str,
-                ],
-            )?;
-            if rows == 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    adjustment_conflict(tx, id, "approved"),
-                )));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cost_adjustment.approved",
-                    aggregate_type: "cost_adjustment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "adjustment_id": &id_str,
-                        "status": "approved",
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_adjustment(id)?.ok_or(CommerceError::NotFound)
+            self.approve_adjustment_in_tx(tx, id, approved_by).map_err(super::bins::smuggle)
+        })
     }
 
     fn apply_adjustment(&self, id: Uuid) -> Result<CostAdjustment> {
-        let id_str = id.to_string();
-        let now = Utc::now();
-
-        // Claim the adjustment and apply the cost change in ONE transaction.
-        // Previously the status check, the item-cost write and the status
-        // write each ran on their own connection: two concurrent callers both
-        // passed the check and both moved the cost, and a crash between the
-        // cost write and the status write left an "approved" adjustment whose
-        // cost had already been applied — re-applying doubled it.
         with_immediate_transaction(&self.pool, |tx| {
-            let claimed = tx.execute(
-                "UPDATE cost_adjustments SET status = ? WHERE id = ? AND status = 'approved'",
-                [CostAdjustmentStatus::Applied.to_string(), id_str.clone()],
-            )?;
-            if claimed == 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    adjustment_conflict(tx, id, "applied"),
-                )));
-            }
-
-            let (sku, new_cost): (String, String) = tx.query_row(
-                "SELECT sku, new_cost FROM cost_adjustments WHERE id = ?",
-                [&id_str],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let new_cost = parse_decimal_row(&new_cost, "cost_adjustment", "new_cost")?;
-
-            super::stock_cost::guard_master(
-                tx,
-                &SetItemCost {
-                    sku: sku.clone(),
-                    standard_cost: Some(new_cost),
-                    ..Default::default()
-                },
-                true,
-            )?;
-            super::stock_cost::revalue(tx, id, &sku, new_cost, &now.to_rfc3339())?;
-            Self::set_item_cost_with_conn(
-                tx,
-                SetItemCost {
-                    sku: sku.clone(),
-                    standard_cost: Some(new_cost),
-                    ..Default::default()
-                },
-                now,
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cost_adjustment.applied",
-                    aggregate_type: "cost_adjustment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "adjustment_id": &id_str,
-                        "sku": &sku,
-                        "new_cost": new_cost.to_string(),
-                        "status": "applied",
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_adjustment(id)?.ok_or(CommerceError::NotFound)
+            self.apply_adjustment_in_tx(tx, id).map_err(super::bins::smuggle)
+        })
     }
 
     fn reject_adjustment(&self, id: Uuid) -> Result<CostAdjustment> {
-        let id_str = id.to_string();
-
-        // An applied adjustment is live in the item cost: recording it as
-        // "rejected" would make the audit trail contradict the cost record.
         with_immediate_transaction(&self.pool, |tx| {
-            let rows = tx.execute(
-                "UPDATE cost_adjustments SET status = ?
-                 WHERE id = ? AND status IN ('pending', 'approved')",
-                [CostAdjustmentStatus::Rejected.to_string(), id_str.clone()],
-            )?;
-            if rows == 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    adjustment_conflict(tx, id, "rejected"),
-                )));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "cost_adjustment.rejected",
-                    aggregate_type: "cost_adjustment",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "adjustment_id": &id_str,
-                        "status": "rejected",
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_adjustment(id)?.ok_or(CommerceError::NotFound)
+            self.reject_adjustment_in_tx(tx, id).map_err(super::bins::smuggle)
+        })
     }
 
     fn calculate_rollup(&self, sku: &str, bom_id: Option<Uuid>) -> Result<CostRollup> {
-        Self::validate_sku(sku)?;
-        let mut conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(map_db_error)?;
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        use rusqlite::OptionalExtension;
-        let read_cost = |sku: &str| -> Result<Option<(Decimal, Decimal, Decimal, Decimal)>> {
-            tx.query_row("SELECT standard_cost, material_cost, labor_cost, overhead_cost FROM item_costs WHERE sku = ?", [sku], |r| {
-                Ok((parse_decimal_row(&r.get::<_, String>(0)?, "item_costs", "standard_cost")?,
-                    parse_decimal_row(&r.get::<_, String>(1)?, "item_costs", "material_cost")?,
-                    parse_decimal_row(&r.get::<_, String>(2)?, "item_costs", "labor_cost")?,
-                    parse_decimal_row(&r.get::<_, String>(3)?, "item_costs", "overhead_cost")?))
-            }).optional().map_err(map_db_error)
-        };
-        let root_cost = read_cost(sku)?;
-        let previous_cost = root_cost.map(|c| c.0).unwrap_or_default();
-        let mut material_cost = Decimal::ZERO;
-        let mut labor_cost = Decimal::ZERO;
-        let mut overhead_cost = Decimal::ZERO;
-        let mut pending = Vec::new();
-        if let Some(bom) = bom_id {
-            pending.push((bom, sku.to_owned(), Decimal::ONE, Vec::<Uuid>::new()));
-        } else {
-            let cost = root_cost.ok_or_else(|| {
-                CommerceError::ValidationError(format!("Missing item cost for {sku}"))
-            })?;
-            material_cost = cost.1;
-            labor_cost = cost.2;
-            overhead_cost = cost.3;
-        }
-        while let Some((current, assembly_sku, factor, mut ancestors)) = pending.pop() {
-            if ancestors.contains(&current) || ancestors.len() >= 64 {
-                return Err(CommerceError::ValidationError(
-                    "Cyclic BOM or BOM depth exceeds 64".into(),
-                ));
-            }
-            ancestors.push(current);
-            let exists: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM manufacturing_boms WHERE id = ?)",
-                    [current.to_string()],
-                    |r| r.get(0),
-                )
-                .map_err(map_db_error)?;
-            if !exists {
-                return Err(CommerceError::NotFound);
-            }
-            let local_cost = read_cost(&assembly_sku)?;
-
-            if let Some((_, _, labor, overhead)) = local_cost {
-                if Some(current) == bom_id {
-                    crate::bom_cost::add_cost(&mut labor_cost, factor, labor)?;
-                    crate::bom_cost::add_cost(&mut overhead_cost, factor, overhead)?;
-                } else {
-                    // Subassembly conversion costs are part of the component's
-                    // material cost to its parent. Preserve the parent's own
-                    // labor/overhead so repeated rollups do not compound them.
-                    crate::bom_cost::add_cost(&mut material_cost, factor, labor)?;
-                    crate::bom_cost::add_cost(&mut material_cost, factor, overhead)?;
-                }
-            }
-            let components = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT bc.id, bc.quantity, bc.component_sku, b.id,
-       CASE ic.cost_method WHEN 'standard' THEN ic.standard_cost
-            WHEN 'specific' THEN ic.last_cost ELSE ic.average_cost END
-FROM manufacturing_bom_components bc
-LEFT JOIN manufacturing_boms b ON b.product_id = COALESCE(bc.component_product_id,
-    (SELECT product_id FROM product_variants WHERE sku = bc.component_sku)) AND b.status = 'active'
-LEFT JOIN item_costs ic ON ic.sku = bc.component_sku
-WHERE bc.bom_id = ?",
-                    )
-                    .map_err(map_db_error)?;
-                stmt.query_map([current.to_string()], |r| {
-                    Ok((
-                        parse_uuid_row(&r.get::<_, String>(0)?, "bom_components", "id")?,
-                        parse_decimal_row(&r.get::<_, String>(1)?, "bom_components", "quantity")?,
-                        r.get::<_, Option<String>>(2)?,
-                        parse_uuid_opt_row(r.get::<_, Option<String>>(3)?, "boms", "id")?,
-                        r.get::<_, Option<String>>(4)?
-                            .map(|v| parse_decimal_row(&v, "item_costs", "cost"))
-                            .transpose()?,
-                    ))
-                })
-                .map_err(map_db_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(map_db_error)?
-            };
-
-            if components.is_empty() {
-                return Err(CommerceError::ValidationError(format!(
-                    "BOM {current} has no components"
-                )));
-            }
-            let mut seen = std::collections::HashSet::new();
-            for (component_id, quantity, component_sku, child, unit_cost) in components {
-                if !seen.insert(component_id) {
-                    return Err(CommerceError::ValidationError(
-                        "Component has multiple active BOM revisions".into(),
-                    ));
-                }
-                if quantity <= Decimal::ZERO {
-                    return Err(CommerceError::ValidationError(
-                        "BOM component quantity must be positive".into(),
-                    ));
-                }
-                let quantity =
-                    factor.checked_mul(quantity).ok_or_else(crate::bom_cost::overflow)?;
-                if let Some(child) = child {
-                    pending.push((
-                        child,
-                        component_sku.unwrap_or_default(),
-                        quantity,
-                        ancestors.clone(),
-                    ));
-                } else {
-                    let unit_cost = unit_cost.ok_or_else(|| {
-                        CommerceError::ValidationError(format!(
-                            "Missing component cost for {}",
-                            component_sku.as_deref().unwrap_or("component without SKU")
-                        ))
-                    })?;
-                    crate::bom_cost::add_cost(&mut material_cost, quantity, unit_cost)?;
-                }
-            }
-        }
-        let total_cost = material_cost
-            .checked_add(labor_cost)
-            .and_then(|c| c.checked_add(overhead_cost))
-            .ok_or_else(crate::bom_cost::overflow)?;
-        let cost_change = total_cost - previous_cost;
-        tx.execute(
-            "INSERT INTO cost_rollups (id, sku, bom_id, rollup_date, material_cost, labor_cost,
-                overhead_cost, total_cost, previous_cost, cost_change, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rusqlite::params![
-                id.to_string(),
-                sku,
-                bom_id.map(|id| id.to_string()),
-                now.to_rfc3339(),
-                material_cost.to_string(),
-                labor_cost.to_string(),
-                overhead_cost.to_string(),
-                total_cost.to_string(),
-                previous_cost.to_string(),
-                cost_change.to_string(),
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(map_db_error)?;
-
-        super::stock_cost::guard_master(
-            &tx,
-            &SetItemCost { sku: sku.into(), standard_cost: Some(total_cost), ..Default::default() },
-            false,
-        )
-        .map_err(map_db_error)?;
-        Self::set_item_cost_with_conn(
-            &tx,
-            SetItemCost {
-                sku: sku.to_owned(),
-                standard_cost: Some(total_cost),
-                material_cost: Some(material_cost),
-                labor_cost: Some(labor_cost),
-                overhead_cost: Some(overhead_cost),
-                ..Default::default()
-            },
-            now,
-        )
-        .map_err(map_db_error)?;
-        let rollup_id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "cost_rollup.calculated",
-                aggregate_type: "cost_rollup",
-                aggregate_id: &rollup_id_str,
-                payload: serde_json::json!({
-                    "rollup_id": &rollup_id_str,
-                    "sku": sku,
-                    "bom_id": bom_id.map(|id| id.to_string()),
-                    "material_cost": material_cost.to_string(),
-                    "labor_cost": labor_cost.to_string(),
-                    "overhead_cost": overhead_cost.to_string(),
-                    "total_cost": total_cost.to_string(),
-                    "previous_cost": previous_cost.to_string(),
-                    "cost_change": cost_change.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-        tx.commit().map_err(map_db_error)?;
-
-        Ok(CostRollup {
-            id,
-            sku: sku.to_string(),
-            bom_id,
-            rollup_date: now,
-            material_cost,
-            labor_cost,
-            overhead_cost,
-            total_cost,
-            previous_cost,
-            cost_change,
-            created_at: now,
+        with_immediate_transaction(&self.pool, |tx| {
+            self.calculate_rollup_in_tx(tx, sku, bom_id).map_err(super::bins::smuggle)
         })
     }
 

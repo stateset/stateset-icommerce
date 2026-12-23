@@ -1535,6 +1535,81 @@
       ]
     },
     {
+      "name": "costs.adjustment.apply",
+      "risk": "high",
+      "capability": "costs.adjustment.apply",
+      "sqliteExecutor": "execute_apply_cost_adjustment",
+      "postgresExecutor": "execute_apply_cost_adjustment_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "costs.adjustment.approve",
+      "risk": "high",
+      "capability": "costs.adjustment.approve",
+      "sqliteExecutor": "execute_approve_cost_adjustment",
+      "postgresExecutor": "execute_approve_cost_adjustment_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "costs.adjustment.create",
+      "risk": "high",
+      "capability": "costs.adjustment.create",
+      "sqliteExecutor": "execute_create_cost_adjustment",
+      "postgresExecutor": "execute_create_cost_adjustment_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "costs.adjustment.reject",
+      "risk": "high",
+      "capability": "costs.adjustment.reject",
+      "sqliteExecutor": "execute_reject_cost_adjustment",
+      "postgresExecutor": "execute_reject_cost_adjustment_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "costs.item.average",
       "risk": "high",
       "capability": "costs.item.average",
@@ -1571,6 +1646,65 @@
         "audit_chain",
         "external_checkpoint",
         "exact_money"
+      ]
+    },
+    {
+      "name": "costs.layer.create",
+      "risk": "high",
+      "capability": "costs.layer.create",
+      "sqliteExecutor": "execute_create_cost_layer",
+      "postgresExecutor": "execute_create_cost_layer_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money",
+        "exact_quantity"
+      ]
+    },
+    {
+      "name": "costs.rollup.calculate",
+      "risk": "high",
+      "capability": "costs.rollup.calculate",
+      "sqliteExecutor": "execute_calculate_cost_rollup",
+      "postgresExecutor": "execute_calculate_cost_rollup_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "costs.variance.record",
+      "risk": "high",
+      "capability": "costs.variance.record",
+      "sqliteExecutor": "execute_record_cost_variance",
+      "postgresExecutor": "execute_record_cost_variance_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money",
+        "exact_quantity"
       ]
     },
     {
@@ -1645,6 +1779,212 @@
         "atomic_events",
         "audit_chain",
         "external_checkpoint"
+      ]
+    },
+    {
+      "name": "credit.account.update",
+      "risk": "high",
+      "capability": "credit.account.update",
+      "sqliteExecutor": "execute_update_credit_account",
+      "postgresExecutor": "execute_update_credit_account_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "credit.application.review",
+      "risk": "high",
+      "capability": "credit.application.review",
+      "sqliteExecutor": "execute_review_credit_application",
+      "postgresExecutor": "execute_review_credit_application_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "credit.application.submit",
+      "risk": "high",
+      "capability": "credit.application.submit",
+      "sqliteExecutor": "execute_submit_credit_application",
+      "postgresExecutor": "execute_submit_credit_application_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "credit.application.withdraw",
+      "risk": "high",
+      "capability": "credit.application.withdraw",
+      "sqliteExecutor": "execute_withdraw_credit_application",
+      "postgresExecutor": "execute_withdraw_credit_application_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "credit.charge",
+      "risk": "high",
+      "capability": "credit.charge",
+      "sqliteExecutor": "execute_charge_credit",
+      "postgresExecutor": "execute_charge_credit_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "credit.hold.place",
+      "risk": "high",
+      "capability": "credit.hold.place",
+      "sqliteExecutor": "execute_place_credit_hold",
+      "postgresExecutor": "execute_place_credit_hold_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "credit.hold.release",
+      "risk": "high",
+      "capability": "credit.hold.release",
+      "sqliteExecutor": "execute_release_credit_hold",
+      "postgresExecutor": "execute_release_credit_hold_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "credit.payment.apply",
+      "risk": "high",
+      "capability": "credit.payment.apply",
+      "sqliteExecutor": "execute_apply_credit_payment",
+      "postgresExecutor": "execute_apply_credit_payment_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "credit.reservation.release",
+      "risk": "high",
+      "capability": "credit.reservation.release",
+      "sqliteExecutor": "execute_release_credit_reservation",
+      "postgresExecutor": "execute_release_credit_reservation_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "credit.reservation.reserve",
+      "risk": "high",
+      "capability": "credit.reservation.reserve",
+      "sqliteExecutor": "execute_reserve_credit",
+      "postgresExecutor": "execute_reserve_credit_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
+      ]
+    },
+    {
+      "name": "credit.transaction.record",
+      "risk": "high",
+      "capability": "credit.transaction.record",
+      "sqliteExecutor": "execute_record_credit_transaction",
+      "postgresExecutor": "execute_record_credit_transaction_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint",
+        "exact_money"
       ]
     },
     {

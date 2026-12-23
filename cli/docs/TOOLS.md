@@ -5,25 +5,25 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1097 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1115 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 225 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 621 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| extended | 639 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
 | experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1112 | every domain |
+| all | 1130 | every domain |
 | checkout | 177 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 225 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 255 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
-| finance | 208 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
+| finance | 226 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
 | agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
@@ -99,8 +99,8 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [fulfillment](#fulfillment) | extended | 20 |
 | [accounts-payable](#accounts-payable) | extended | 31 |
 | [accounts-receivable](#accounts-receivable) | extended | 22 |
-| [cost-accounting](#cost-accounting) | extended | 14 |
-| [credit](#credit) | extended | 15 |
+| [cost-accounting](#cost-accounting) | extended | 21 |
+| [credit](#credit) | extended | 26 |
 | [backorders](#backorders) | extended | 20 |
 | [general-ledger](#general-ledger) | extended | 29 |
 | [agent-receipt](#agent-receipt) | experimental | 11 |
@@ -1485,6 +1485,13 @@ Tier: **extended**
 | `get_cost_adjustment` | extended | read | Get details of a single inventory cost adjustment by ID. |
 | `get_cost_rollup` | extended | read | Get the latest BOM cost rollup (material, labor, overhead) for a manufactured SKU. |
 | `check_cost_accounting_books_close` | extended | read | Run pre-close cost accounting reconciliation checks before closing a fiscal period. |
+| `create_cost_layer` | extended | admin | Create a FIFO/LIFO inventory cost layer for a SKU. |
+| `record_cost_variance` | extended | admin | Record a standard vs. actual cost variance for a SKU. |
+| `create_cost_adjustment` | extended | admin | Create a pending inventory cost adjustment for approval. |
+| `approve_cost_adjustment` | extended | admin | Approve a pending inventory cost adjustment (enforces maker-checker in strict mode). |
+| `apply_cost_adjustment` | extended | admin | Apply an approved inventory cost adjustment to the item cost master and layers. |
+| `reject_cost_adjustment` | extended | admin | Reject a pending or approved inventory cost adjustment before it is applied. |
+| `calculate_cost_rollup` | extended | admin | Calculate and record a standard cost rollup (optionally from an active BOM) for a SKU. |
 
 ## credit
 
@@ -1507,6 +1514,17 @@ Tier: **extended**
 | `list_credit_transactions` | extended | read | List credit account transactions (charges, payments, reservations, releases). |
 | `get_credit_hold` | extended | read | Get details of a single credit hold by ID. |
 | `get_credit_application` | extended | read | Get details of a customer credit limit application by ID. |
+| `update_credit_account` | extended | admin | Update credit limit, status, payment terms, risk rating, or notes on a credit account. |
+| `reserve_credit` | extended | admin | Reserve customer credit for an order. |
+| `release_credit_reservation` | extended | admin | Release a previously reserved credit hold for an order. |
+| `charge_credit` | extended | admin | Charge an order amount against a customer credit account. |
+| `apply_credit_payment` | extended | admin | Apply a payment toward a customer credit account balance. |
+| `place_credit_hold` | extended | admin | Place an active credit hold on a customer account or order. |
+| `release_credit_hold` | extended | admin | Release an active credit hold. |
+| `submit_credit_application` | extended | admin | Submit a customer credit limit application. |
+| `review_credit_application` | extended | admin | Review and approve, deny, or request more information on a credit application. |
+| `withdraw_credit_application` | extended | admin | Withdraw a pending or under-review credit application. |
+| `record_credit_transaction` | extended | admin | Record a credit ledger transaction entry against a customer credit account. |
 
 ## backorders
 

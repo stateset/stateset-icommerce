@@ -224,6 +224,725 @@ impl SqliteCreditRepository {
         self.get_credit_account_by_customer_on(tx, customer_id)?.ok_or(CommerceError::NotFound)
     }
 
+    pub(super) fn get_hold_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<CreditHold>> {
+        let result = conn.query_row(
+            "SELECT id, customer_id, order_id, hold_type, hold_amount, reason, status,
+                    placed_by, placed_at, released_by, released_at, release_notes, created_at
+             FROM credit_holds WHERE id = ?",
+            [id.to_string()],
+            |row| self.row_to_credit_hold(row),
+        );
+
+        match result {
+            Ok(hold) => Ok(Some(hold)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn get_application_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: Uuid,
+    ) -> Result<Option<CreditApplication>> {
+        let result = conn.query_row(
+            "SELECT id, application_number, customer_id, requested_limit, approved_limit, status,
+                    business_name, tax_id, years_in_business, annual_revenue, bank_reference,
+                    trade_references, submitted_at, reviewed_by, reviewed_at, decision_notes,
+                    created_at, updated_at
+             FROM credit_applications WHERE id = ?",
+            [id.to_string()],
+            |row| self.row_to_credit_application(row),
+        );
+
+        match result {
+            Ok(app) => Ok(Some(app)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    pub(super) fn update_credit_account_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: CreditId,
+        input: UpdateCreditAccount,
+    ) -> Result<CreditAccount> {
+        let now = Utc::now().to_rfc3339();
+        if let Some(limit) = input.credit_limit {
+            Self::validate_credit_limit(limit)?;
+        }
+        let account = self.get_credit_account_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        let customer_id = account.customer_id;
+
+        (|| -> rusqlite::Result<_> {
+            let current = Self::account_status_with_conn(tx, customer_id).map_err(to_rusqlite)?;
+            if current == CreditAccountStatus::Closed
+                && input.status.is_some_and(|next| next != CreditAccountStatus::Closed)
+            {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit account {id} is '{current}' and cannot be reopened"
+                ))));
+            }
+
+            let rows = tx.execute(
+                "UPDATE credit_accounts SET
+                    credit_limit = COALESCE(?, credit_limit),
+                    status = COALESCE(?, status),
+                    payment_terms = COALESCE(?, payment_terms),
+                    risk_rating = COALESCE(?, risk_rating),
+                    notes = COALESCE(?, notes),
+                    updated_at = ?
+                 WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    input.credit_limit.map(|l| l.to_string()),
+                    input.status.map(|s| s.to_string()),
+                    &input.payment_terms,
+                    input.risk_rating.map(|r| r.to_string()),
+                    &input.notes,
+                    &now,
+                    id.to_string(),
+                    current.to_string(),
+                ],
+            )?;
+            if rows == 0 {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit account {id} changed concurrently; expected status '{current}'"
+                ))));
+            }
+
+            Self::recalculate_available_credit_with_conn(tx, customer_id)?;
+            let customer_str = customer_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_account.updated",
+                    aggregate_type: "credit_account",
+                    aggregate_id: &customer_str,
+                    payload: serde_json::json!({
+                        "id": id,
+                        "customer_id": customer_id,
+                        "credit_limit": input.credit_limit.map(|l| l.to_string()),
+                        "status": input.status.map(|s| s.to_string()),
+                        "risk_rating": input.risk_rating.map(|r| r.to_string()),
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_credit_account_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn reserve_credit_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        customer_id: CustomerId,
+        order_id: OrderId,
+        amount: Decimal,
+    ) -> Result<CreditAccount> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Credit reservation amount must be positive".to_string(),
+            ));
+        }
+
+        let now = Utc::now();
+        let id = Uuid::new_v4();
+
+        (|| -> rusqlite::Result<_> {
+            super::credit_control::require_active(tx, customer_id.into(), Some(order_id.into()))?;
+            let (limit_str, balance_str, hold_str): (String, String, String) = tx.query_row(
+                "SELECT credit_limit, current_balance, hold_amount FROM credit_accounts WHERE customer_id = ?",
+                [customer_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            let hold = parse_decimal_row(&hold_str, "credit_account", "hold_amount")?;
+            let available = parse_decimal_row(&limit_str, "credit_account", "credit_limit")?
+                - parse_decimal_row(&balance_str, "credit_account", "current_balance")?
+                - hold;
+            if amount > available {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    CommerceError::ValidationError(format!(
+                        "Insufficient available credit: requested {amount}, available {available}"
+                    )),
+                )));
+            }
+
+            tx.execute(
+                "INSERT INTO credit_reservations (id, customer_id, order_id, amount, status, created_at)
+                 VALUES (?, ?, ?, ?, 'active', ?)",
+                rusqlite::params![
+                    id.to_string(),
+                    customer_id.to_string(),
+                    order_id.to_string(),
+                    amount.to_string(),
+                    now.to_rfc3339(),
+                ],
+            )?;
+
+            let new_hold = hold + amount;
+            tx.execute(
+                "UPDATE credit_accounts SET hold_amount = ? WHERE customer_id = ?",
+                [&new_hold.to_string(), &customer_id.to_string()],
+            )?;
+
+            Self::recalculate_available_credit_with_conn(tx, customer_id)?;
+            super::credit_control::check_customer(tx, customer_id.into(), Some(order_id.into()))?;
+            let id_str = id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_reservation.created",
+                    aggregate_type: "credit_reservation",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "customer_id": customer_id,
+                        "order_id": order_id,
+                        "amount": amount.to_string(),
+                        "hold_amount": new_hold.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_credit_account_by_customer_on(tx, customer_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn release_credit_reservation_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        customer_id: CustomerId,
+        order_id: OrderId,
+    ) -> Result<CreditAccount> {
+        let now = Utc::now().to_rfc3339();
+        (|| -> rusqlite::Result<_> {
+            Self::release_reservation_with_conn(tx, customer_id, order_id, &now)?;
+            Self::recalculate_available_credit_with_conn(tx, customer_id)
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_credit_account_by_customer_on(tx, customer_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn charge_credit_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        customer_id: CustomerId,
+        order_id: OrderId,
+        amount: Decimal,
+    ) -> Result<CreditAccount> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Credit charge amount must be positive".to_string(),
+            ));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let ledger_id = Uuid::new_v4();
+
+        (|| -> rusqlite::Result<_> {
+            super::credit_control::require_active(tx, customer_id.into(), Some(order_id.into()))?;
+            let (current_balance, limit_str): (String, String) = tx.query_row(
+                "SELECT current_balance, credit_limit FROM credit_accounts WHERE customer_id = ?",
+                [customer_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let new_balance =
+                parse_decimal_row(&current_balance, "credit_account", "current_balance")? + amount;
+            let credit_limit = parse_decimal_row(&limit_str, "credit_account", "credit_limit")?;
+
+            let remaining_hold =
+                Self::release_reservation_with_conn(tx, customer_id, order_id, &now)?;
+
+            if new_balance + remaining_hold > credit_limit {
+                return Err(to_rusqlite(CommerceError::ValidationError(format!(
+                    "Charge would exceed credit limit: new balance {new_balance}, \
+                     holds {remaining_hold}, limit {credit_limit}"
+                ))));
+            }
+
+            tx.execute(
+                "UPDATE credit_accounts SET current_balance = ?, updated_at = ? WHERE customer_id = ?",
+                rusqlite::params![new_balance.to_string(), &now, customer_id.to_string()],
+            )?;
+
+            Self::insert_transaction_with_conn(
+                tx,
+                ledger_id,
+                &RecordCreditTransaction {
+                    customer_id,
+                    transaction_type: CreditTransactionType::Charge,
+                    amount,
+                    reference_type: Some("order".to_string()),
+                    reference_id: Some(Uuid::from(order_id)),
+                    notes: None,
+                },
+                new_balance,
+                &now,
+            )?;
+
+            Self::recalculate_available_credit_with_conn(tx, customer_id)?;
+            super::credit_control::check_customer(tx, customer_id.into(), Some(order_id.into()))
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_credit_account_by_customer_on(tx, customer_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn place_hold_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: PlaceCreditHold,
+    ) -> Result<CreditHold> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+
+        (|| -> rusqlite::Result<_> {
+            tx.execute(
+                "INSERT INTO credit_holds (id, customer_id, order_id, hold_type, hold_amount, reason,
+                    status, placed_by, placed_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    input.customer_id.to_string(),
+                    input.order_id.map(|id| id.to_string()),
+                    input.hold_type.to_string(),
+                    input.hold_amount.to_string(),
+                    &input.reason,
+                    &input.placed_by,
+                    &now_str,
+                    &now_str,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_hold.placed",
+                    aggregate_type: "credit_hold",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "customer_id": input.customer_id,
+                        "order_id": input.order_id,
+                        "hold_type": input.hold_type.to_string(),
+                        "hold_amount": input.hold_amount.to_string(),
+                        "status": CreditHoldStatus::Active.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_hold_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn release_hold_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: ReleaseCreditHold,
+    ) -> Result<CreditHold> {
+        let now = Utc::now().to_rfc3339();
+        let hold_id = input.hold_id.to_string();
+
+        (|| -> rusqlite::Result<_> {
+            let status: String = tx
+                .query_row("SELECT status FROM credit_holds WHERE id = ?", [&hold_id], |row| {
+                    row.get(0)
+                })
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => to_rusqlite(CommerceError::NotFound),
+                    other => other,
+                })?;
+            let current: CreditHoldStatus = status.parse().map_err(|e| {
+                to_rusqlite(CommerceError::DatabaseError(format!(
+                    "Invalid credit_hold.status '{status}': {e}"
+                )))
+            })?;
+            if current != CreditHoldStatus::Active {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit hold {} is '{current}' and cannot be released",
+                    input.hold_id
+                ))));
+            }
+
+            let rows = tx.execute(
+                "UPDATE credit_holds SET status = ?, released_by = ?, released_at = ?, release_notes = ?
+                 WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    CreditHoldStatus::Released.to_string(),
+                    &input.released_by,
+                    &now,
+                    &input.release_notes,
+                    &hold_id,
+                    CreditHoldStatus::Active.to_string(),
+                ],
+            )?;
+            if rows == 0 {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit hold {} was released concurrently",
+                    input.hold_id
+                ))));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_hold.released",
+                    aggregate_type: "credit_hold",
+                    aggregate_id: &hold_id,
+                    payload: serde_json::json!({
+                        "id": hold_id,
+                        "status": CreditHoldStatus::Released.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_hold_on(tx, input.hold_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn submit_application_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: SubmitCreditApplication,
+    ) -> Result<CreditApplication> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let app_number = generate_credit_application_number();
+
+        (|| -> rusqlite::Result<_> {
+            tx.execute(
+                "INSERT INTO credit_applications (id, application_number, customer_id, requested_limit,
+                    status, business_name, tax_id, years_in_business, annual_revenue, bank_reference,
+                    trade_references, submitted_at, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &id_str,
+                    &app_number,
+                    input.customer_id.to_string(),
+                    input.requested_limit.to_string(),
+                    &input.business_name,
+                    &input.tax_id,
+                    input.years_in_business,
+                    input.annual_revenue.map(|r| r.to_string()),
+                    &input.bank_reference,
+                    &input.trade_references,
+                    &now_str,
+                    &now_str,
+                    &now_str,
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_application.submitted",
+                    aggregate_type: "credit_application",
+                    aggregate_id: &id_str,
+                    payload: serde_json::json!({
+                        "id": id_str,
+                        "application_number": app_number,
+                        "customer_id": input.customer_id,
+                        "requested_limit": input.requested_limit.to_string(),
+                        "status": CreditApplicationStatus::Pending.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_application_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn review_application_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: ReviewCreditApplication,
+    ) -> Result<CreditApplication> {
+        let now = Utc::now().to_rfc3339();
+        let app_id = input.application_id.to_string();
+
+        (|| -> rusqlite::Result<_> {
+            let (customer, status): (String, String) = tx
+                .query_row(
+                    "SELECT customer_id, status FROM credit_applications WHERE id = ?",
+                    [&app_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => to_rusqlite(CommerceError::NotFound),
+                    other => other,
+                })?;
+            let customer_id =
+                CustomerId::from(parse_uuid_row(&customer, "credit_application", "customer_id")?);
+            let current: CreditApplicationStatus = status.parse().map_err(|e| {
+                to_rusqlite(CommerceError::DatabaseError(format!(
+                    "Invalid credit_application.status '{status}': {e}"
+                )))
+            })?;
+            if !Self::is_reviewable(current) {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit application {} is '{current}' and has already been decided",
+                    input.application_id
+                ))));
+            }
+
+            let rows = tx.execute(
+                "UPDATE credit_applications SET approved_limit = ?, status = ?, reviewed_by = ?,
+                    reviewed_at = ?, decision_notes = ?, updated_at = ?
+                 WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    input.approved_limit.map(|l| l.to_string()),
+                    input.status.to_string(),
+                    &input.reviewed_by,
+                    &now,
+                    &input.decision_notes,
+                    &now,
+                    &app_id,
+                    current.to_string(),
+                ],
+            )?;
+            if rows == 0 {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit application {} was decided concurrently",
+                    input.application_id
+                ))));
+            }
+
+            if input.status == CreditApplicationStatus::Approved
+                && let Some(limit) = input.approved_limit
+            {
+                let exists: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM credit_accounts WHERE customer_id = ?",
+                        [customer_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .map(Some)
+                    .or_else(|e| match e {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                        other => Err(other),
+                    })?;
+
+                if exists.is_some() {
+                    Self::adjust_credit_limit_with_conn(
+                        tx,
+                        customer_id,
+                        limit,
+                        "Credit application approved",
+                        &now,
+                    )?;
+                } else {
+                    Self::create_credit_account_with_conn(
+                        tx,
+                        CreditId::new(),
+                        &CreateCreditAccount {
+                            customer_id,
+                            credit_limit: limit,
+                            ..Default::default()
+                        },
+                        &now,
+                    )?;
+                }
+            }
+
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_application.reviewed",
+                    aggregate_type: "credit_application",
+                    aggregate_id: &app_id,
+                    payload: serde_json::json!({
+                        "id": app_id,
+                        "customer_id": customer_id,
+                        "status": input.status.to_string(),
+                        "approved_limit": input.approved_limit.map(|l| l.to_string()),
+                    }),
+                },
+            )?;
+
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_application_on(tx, input.application_id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn withdraw_application_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> Result<CreditApplication> {
+        let now = Utc::now().to_rfc3339();
+        let app_id = id.to_string();
+
+        (|| -> rusqlite::Result<_> {
+            let status: String = tx
+                .query_row(
+                    "SELECT status FROM credit_applications WHERE id = ?",
+                    [&app_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => to_rusqlite(CommerceError::NotFound),
+                    other => other,
+                })?;
+            let current: CreditApplicationStatus = status.parse().map_err(|e| {
+                to_rusqlite(CommerceError::DatabaseError(format!(
+                    "Invalid credit_application.status '{status}': {e}"
+                )))
+            })?;
+            if !Self::is_reviewable(current) {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit application {id} is '{current}' and cannot be withdrawn"
+                ))));
+            }
+
+            let rows = tx.execute(
+                "UPDATE credit_applications SET status = ?, updated_at = ?
+                 WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    CreditApplicationStatus::Withdrawn.to_string(),
+                    &now,
+                    &app_id,
+                    current.to_string(),
+                ],
+            )?;
+            if rows == 0 {
+                return Err(to_rusqlite(CommerceError::Conflict(format!(
+                    "Credit application {id} was decided concurrently"
+                ))));
+            }
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "credit_application.withdrawn",
+                    aggregate_type: "credit_application",
+                    aggregate_id: &app_id,
+                    payload: serde_json::json!({
+                        "id": app_id,
+                        "status": CreditApplicationStatus::Withdrawn.to_string(),
+                    }),
+                },
+            )?;
+            Ok(())
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_application_on(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
+    pub(super) fn record_transaction_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: RecordCreditTransaction,
+    ) -> Result<CreditTransaction> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+
+        let running_balance = (|| -> rusqlite::Result<_> {
+            let balance: String = tx.query_row(
+                "SELECT current_balance FROM credit_accounts WHERE customer_id = ?",
+                [input.customer_id.to_string()],
+                |row| row.get(0),
+            )?;
+
+            let current_balance = parse_decimal_row(&balance, "credit_account", "current_balance")?;
+            let running_balance = match input.transaction_type {
+                CreditTransactionType::Payment | CreditTransactionType::CreditMemo => {
+                    current_balance - input.amount
+                }
+                _ => current_balance,
+            };
+
+            Self::insert_transaction_with_conn(tx, id, &input, running_balance, &now_str)?;
+
+            Ok(running_balance)
+        })()
+        .map_err(map_db_error)?;
+
+        Ok(CreditTransaction {
+            id,
+            customer_id: input.customer_id,
+            transaction_type: input.transaction_type,
+            amount: input.amount,
+            running_balance,
+            reference_type: input.reference_type,
+            reference_id: input.reference_id,
+            notes: input.notes,
+            created_at: now,
+        })
+    }
+
+    pub(super) fn apply_payment_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        customer_id: CustomerId,
+        amount: Decimal,
+        reference_id: Option<Uuid>,
+    ) -> Result<CreditAccount> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Payment amount must be positive".to_string(),
+            ));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let ledger_id = Uuid::new_v4();
+
+        (|| -> rusqlite::Result<_> {
+            let current_balance: String = tx.query_row(
+                "SELECT current_balance FROM credit_accounts WHERE customer_id = ?",
+                [customer_id.to_string()],
+                |row| row.get(0),
+            )?;
+            let new_balance =
+                (parse_decimal_row(&current_balance, "credit_account", "current_balance")?
+                    - amount)
+                    .max(Decimal::ZERO);
+            tx.execute(
+                "UPDATE credit_accounts SET current_balance = ?, updated_at = ? WHERE customer_id = ?",
+                rusqlite::params![new_balance.to_string(), &now, customer_id.to_string()],
+            )?;
+
+            Self::insert_transaction_with_conn(
+                tx,
+                ledger_id,
+                &RecordCreditTransaction {
+                    customer_id,
+                    transaction_type: CreditTransactionType::Payment,
+                    amount,
+                    reference_type: Some("payment".to_string()),
+                    reference_id,
+                    notes: None,
+                },
+                new_balance,
+                &now,
+            )?;
+
+            Self::recalculate_available_credit_with_conn(tx, customer_id)
+        })()
+        .map_err(map_db_error)?;
+
+        self.get_credit_account_by_customer_on(tx, customer_id)?.ok_or(CommerceError::NotFound)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -753,76 +1472,9 @@ impl CreditRepository for SqliteCreditRepository {
         id: CreditId,
         input: UpdateCreditAccount,
     ) -> Result<CreditAccount> {
-        // The status guard, the write and the available-credit recompute share
-        // one IMMEDIATE transaction: `credit_limit` feeds `available_credit`, so
-        // committing one without the other leaves `check_credit` approving
-        // orders against a stale line.
-        let now = Utc::now().to_rfc3339();
-        if let Some(limit) = input.credit_limit {
-            Self::validate_credit_limit(limit)?;
-        }
-        let account = self.get_credit_account(id)?.ok_or(CommerceError::NotFound)?;
-        let customer_id = account.customer_id;
-
         with_immediate_transaction(&self.pool, |tx| {
-            let current = Self::account_status_with_conn(tx, customer_id).map_err(to_rusqlite)?;
-            // `closed` is terminal: an account may not be reopened by a blind
-            // update, only by opening a new one.
-            if current == CreditAccountStatus::Closed
-                && input.status.is_some_and(|next| next != CreditAccountStatus::Closed)
-            {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit account {id} is '{current}' and cannot be reopened"
-                ))));
-            }
-
-            let rows = tx.execute(
-                "UPDATE credit_accounts SET
-                    credit_limit = COALESCE(?, credit_limit),
-                    status = COALESCE(?, status),
-                    payment_terms = COALESCE(?, payment_terms),
-                    risk_rating = COALESCE(?, risk_rating),
-                    notes = COALESCE(?, notes),
-                    updated_at = ?
-                 WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    input.credit_limit.map(|l| l.to_string()),
-                    input.status.map(|s| s.to_string()),
-                    &input.payment_terms,
-                    input.risk_rating.map(|r| r.to_string()),
-                    &input.notes,
-                    &now,
-                    id.to_string(),
-                    current.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit account {id} changed concurrently; expected status '{current}'"
-                ))));
-            }
-
-            Self::recalculate_available_credit_with_conn(tx, customer_id)?;
-            let customer_str = customer_id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_account.updated",
-                    aggregate_type: "credit_account",
-                    aggregate_id: &customer_str,
-                    payload: serde_json::json!({
-                        "id": id,
-                        "customer_id": customer_id,
-                        "credit_limit": input.credit_limit.map(|l| l.to_string()),
-                        "status": input.status.map(|s| s.to_string()),
-                        "risk_rating": input.risk_rating.map(|r| r.to_string()),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_credit_account(id)?.ok_or(CommerceError::NotFound)
+            self.update_credit_account_in_tx(tx, id, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn list_credit_accounts(&self, filter: CreditAccountFilter) -> Result<Vec<CreditAccount>> {
@@ -978,87 +1630,10 @@ impl CreditRepository for SqliteCreditRepository {
         order_id: OrderId,
         amount: Decimal,
     ) -> Result<CreditAccount> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Credit reservation amount must be positive".to_string(),
-            ));
-        }
-
-        let now = Utc::now();
-        let id = Uuid::new_v4();
-
-        // The available-credit check, the reservation INSERT, and the hold bump
-        // must be atomic and serialized: otherwise concurrent reservations each
-        // pass the check against the same stale hold and all commit, extending
-        // credit past the agreed line. Run them — and the `available_credit`
-        // recompute they invalidate — in ONE IMMEDIATE transaction (the same
-        // hardening `charge_credit` and the Postgres backend use), so a crash
-        // can never leave a reservation whose hold or available credit was
-        // never written.
-        //
-        // `credit_limit`, `current_balance`, and `hold_amount` are TEXT columns
-        // (migration 021), so the arithmetic is done with exact
-        // `rust_decimal::Decimal` and the new hold is written back as an exact
-        // bound parameter rather than coercing to a float in SQL.
         with_immediate_transaction(&self.pool, |tx| {
-            super::credit_control::require_active(tx, customer_id.into(), Some(order_id.into()))?;
-            let (limit_str, balance_str, hold_str): (String, String, String) = tx.query_row(
-                "SELECT credit_limit, current_balance, hold_amount FROM credit_accounts WHERE customer_id = ?",
-                [customer_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-            let hold = parse_decimal_row(&hold_str, "credit_account", "hold_amount")?;
-            let available = parse_decimal_row(&limit_str, "credit_account", "credit_limit")?
-                - parse_decimal_row(&balance_str, "credit_account", "current_balance")?
-                - hold;
-            if amount > available {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::ValidationError(format!(
-                        "Insufficient available credit: requested {amount}, available {available}"
-                    )),
-                )));
-            }
-
-            tx.execute(
-                "INSERT INTO credit_reservations (id, customer_id, order_id, amount, status, created_at)
-                 VALUES (?, ?, ?, ?, 'active', ?)",
-                rusqlite::params![
-                    id.to_string(),
-                    customer_id.to_string(),
-                    order_id.to_string(),
-                    amount.to_string(),
-                    now.to_rfc3339(),
-                ],
-            )?;
-
-            let new_hold = hold + amount;
-            tx.execute(
-                "UPDATE credit_accounts SET hold_amount = ? WHERE customer_id = ?",
-                [&new_hold.to_string(), &customer_id.to_string()],
-            )?;
-
-            Self::recalculate_available_credit_with_conn(tx, customer_id)?;
-            super::credit_control::check_customer(tx, customer_id.into(), Some(order_id.into()))?;
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_reservation.created",
-                    aggregate_type: "credit_reservation",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "customer_id": customer_id,
-                        "order_id": order_id,
-                        "amount": amount.to_string(),
-                        "hold_amount": new_hold.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_credit_account_by_customer(customer_id)?.ok_or(CommerceError::NotFound)
+            self.reserve_credit_in_tx(tx, customer_id, order_id, amount)
+                .map_err(super::bins::smuggle)
+        })
     }
 
     fn release_credit_reservation(
@@ -1066,20 +1641,10 @@ impl CreditRepository for SqliteCreditRepository {
         customer_id: CustomerId,
         order_id: OrderId,
     ) -> Result<CreditAccount> {
-        let now = Utc::now();
-
-        // Release the reservation, decrement the hold and recompute available
-        // credit in ONE IMMEDIATE transaction, so the read-modify-write of
-        // `hold_amount` is serialized against concurrent reservations/releases,
-        // retried on lock contention, and never commits a hold without the
-        // matching `available_credit`.
-        let now = now.to_rfc3339();
         with_immediate_transaction(&self.pool, |tx| {
-            Self::release_reservation_with_conn(tx, customer_id, order_id, &now)?;
-            Self::recalculate_available_credit_with_conn(tx, customer_id)
-        })?;
-
-        self.get_credit_account_by_customer(customer_id)?.ok_or(CommerceError::NotFound)
+            self.release_credit_reservation_in_tx(tx, customer_id, order_id)
+                .map_err(super::bins::smuggle)
+        })
     }
 
     fn charge_credit(
@@ -1088,149 +1653,21 @@ impl CreditRepository for SqliteCreditRepository {
         order_id: OrderId,
         amount: Decimal,
     ) -> Result<CreditAccount> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Credit charge amount must be positive".to_string(),
-            ));
-        }
-
-        // The whole charge is ONE IMMEDIATE transaction: limit check, balance
-        // write, reservation release and ledger row commit or roll back
-        // together.
-        //
-        // Splitting them (balance in one transaction, then the release and the
-        // ledger row in their own) let a crash in between double-consume the
-        // customer's credit with no reconciliation path, and left the ledger
-        // disagreeing with the balance. Holding the write lock across the
-        // read-modify-write also serializes concurrent charges, so two of them
-        // cannot both pass the limit check against the same stale balance.
-        //
-        // Limit rule: `new_balance + remaining_hold <= credit_limit`. Charging
-        // against *this* order's own reservation converts hold into balance, so
-        // the reservation is consumed first and only the holds still
-        // outstanding for OTHER orders bind the charge. Checking the balance
-        // alone (the previous rule) let a charge for one order spend credit
-        // already reserved for another, driving `available_credit` — documented
-        // as `limit - balance - holds` — negative.
-        //
-        // `current_balance` is a TEXT column (migration 021), so the arithmetic
-        // is done with exact `rust_decimal::Decimal` and written back as an exact
-        // bound parameter rather than coercing to an IEEE-754 float in SQL.
-        let now = Utc::now().to_rfc3339();
-        let ledger_id = Uuid::new_v4();
-
         with_immediate_transaction(&self.pool, |tx| {
-            super::credit_control::require_active(tx, customer_id.into(), Some(order_id.into()))?;
-            let (current_balance, limit_str): (String, String) = tx.query_row(
-                "SELECT current_balance, credit_limit FROM credit_accounts WHERE customer_id = ?",
-                [customer_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let new_balance =
-                parse_decimal_row(&current_balance, "credit_account", "current_balance")? + amount;
-            let credit_limit = parse_decimal_row(&limit_str, "credit_account", "credit_limit")?;
-
-            // Consume this order's reservation before testing the line, so a
-            // charge against your own hold is not counted twice. A rejected
-            // charge rolls the release back with everything else, preserving
-            // the reservation.
-            let remaining_hold =
-                Self::release_reservation_with_conn(tx, customer_id, order_id, &now)?;
-
-            if new_balance + remaining_hold > credit_limit {
-                return Err(to_rusqlite(CommerceError::ValidationError(format!(
-                    "Charge would exceed credit limit: new balance {new_balance}, \
-                     holds {remaining_hold}, limit {credit_limit}"
-                ))));
-            }
-
-            tx.execute(
-                "UPDATE credit_accounts SET current_balance = ?, updated_at = ? WHERE customer_id = ?",
-                rusqlite::params![new_balance.to_string(), &now, customer_id.to_string()],
-            )?;
-
-            Self::insert_transaction_with_conn(
-                tx,
-                ledger_id,
-                &RecordCreditTransaction {
-                    customer_id,
-                    transaction_type: CreditTransactionType::Charge,
-                    amount,
-                    reference_type: Some("order".to_string()),
-                    reference_id: Some(Uuid::from(order_id)),
-                    notes: None,
-                },
-                new_balance,
-                &now,
-            )?;
-
-            Self::recalculate_available_credit_with_conn(tx, customer_id)?;
-            super::credit_control::check_customer(tx, customer_id.into(), Some(order_id.into()))
-        })?;
-
-        self.get_credit_account_by_customer(customer_id)?.ok_or(CommerceError::NotFound)
+            self.charge_credit_in_tx(tx, customer_id, order_id, amount)
+                .map_err(super::bins::smuggle)
+        })
     }
 
     fn place_hold(&self, input: PlaceCreditHold) -> Result<CreditHold> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO credit_holds (id, customer_id, order_id, hold_type, hold_amount, reason,
-                    status, placed_by, placed_at, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    input.customer_id.to_string(),
-                    input.order_id.map(|id| id.to_string()),
-                    input.hold_type.to_string(),
-                    input.hold_amount.to_string(),
-                    &input.reason,
-                    &input.placed_by,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_hold.placed",
-                    aggregate_type: "credit_hold",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "customer_id": input.customer_id,
-                        "order_id": input.order_id,
-                        "hold_type": input.hold_type.to_string(),
-                        "hold_amount": input.hold_amount.to_string(),
-                        "status": CreditHoldStatus::Active.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_hold(id)?.ok_or(CommerceError::NotFound)
+            self.place_hold_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn get_hold(&self, id: Uuid) -> Result<Option<CreditHold>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let result = conn.query_row(
-            "SELECT id, customer_id, order_id, hold_type, hold_amount, reason, status,
-                    placed_by, placed_at, released_by, released_at, release_notes, created_at
-             FROM credit_holds WHERE id = ?",
-            [id.to_string()],
-            |row| self.row_to_credit_hold(row),
-        );
-
-        match result {
-            Ok(hold) => Ok(Some(hold)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_hold_on(&conn, id)
     }
 
     fn list_holds(&self, filter: CreditHoldFilter) -> Result<Vec<CreditHold>> {
@@ -1285,69 +1722,9 @@ impl CreditRepository for SqliteCreditRepository {
     }
 
     fn release_hold(&self, input: ReleaseCreditHold) -> Result<CreditHold> {
-        // Only an active hold may be released. Previously unguarded: releasing
-        // an already-released (or expired) hold silently succeeded and
-        // overwrote the original `released_by`/`released_at`/`release_notes`,
-        // destroying the audit trail of who actually cleared it — and reported
-        // success for a hold that never existed as active.
-        let now = Utc::now().to_rfc3339();
-        let hold_id = input.hold_id.to_string();
-
         with_immediate_transaction(&self.pool, |tx| {
-            let status: String = tx
-                .query_row("SELECT status FROM credit_holds WHERE id = ?", [&hold_id], |row| {
-                    row.get(0)
-                })
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => to_rusqlite(CommerceError::NotFound),
-                    other => other,
-                })?;
-            let current: CreditHoldStatus = status.parse().map_err(|e| {
-                to_rusqlite(CommerceError::DatabaseError(format!(
-                    "Invalid credit_hold.status '{status}': {e}"
-                )))
-            })?;
-            if current != CreditHoldStatus::Active {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit hold {} is '{current}' and cannot be released",
-                    input.hold_id
-                ))));
-            }
-
-            let rows = tx.execute(
-                "UPDATE credit_holds SET status = ?, released_by = ?, released_at = ?, release_notes = ?
-                 WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    CreditHoldStatus::Released.to_string(),
-                    &input.released_by,
-                    &now,
-                    &input.release_notes,
-                    &hold_id,
-                    CreditHoldStatus::Active.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit hold {} was released concurrently",
-                    input.hold_id
-                ))));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_hold.released",
-                    aggregate_type: "credit_hold",
-                    aggregate_id: &hold_id,
-                    payload: serde_json::json!({
-                        "id": hold_id,
-                        "status": CreditHoldStatus::Released.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_hold(input.hold_id)?.ok_or(CommerceError::NotFound)
+            self.release_hold_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn get_active_holds(&self, customer_id: CustomerId) -> Result<Vec<CreditHold>> {
@@ -1363,72 +1740,14 @@ impl CreditRepository for SqliteCreditRepository {
     }
 
     fn submit_application(&self, input: SubmitCreditApplication) -> Result<CreditApplication> {
-        let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let app_number = generate_credit_application_number();
-
         with_immediate_transaction(&self.pool, |tx| {
-            tx.execute(
-                "INSERT INTO credit_applications (id, application_number, customer_id, requested_limit,
-                    status, business_name, tax_id, years_in_business, annual_revenue, bank_reference,
-                    trade_references, submitted_at, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &id_str,
-                    &app_number,
-                    input.customer_id.to_string(),
-                    input.requested_limit.to_string(),
-                    &input.business_name,
-                    &input.tax_id,
-                    input.years_in_business,
-                    input.annual_revenue.map(|r| r.to_string()),
-                    &input.bank_reference,
-                    &input.trade_references,
-                    &now_str,
-                    &now_str,
-                    &now_str,
-                ],
-            )?;
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_application.submitted",
-                    aggregate_type: "credit_application",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "id": id_str,
-                        "application_number": app_number,
-                        "customer_id": input.customer_id,
-                        "requested_limit": input.requested_limit.to_string(),
-                        "status": CreditApplicationStatus::Pending.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_application(id)?.ok_or(CommerceError::NotFound)
+            self.submit_application_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn get_application(&self, id: Uuid) -> Result<Option<CreditApplication>> {
         let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
-        let result = conn.query_row(
-            "SELECT id, application_number, customer_id, requested_limit, approved_limit, status,
-                    business_name, tax_id, years_in_business, annual_revenue, bank_reference,
-                    trade_references, submitted_at, reviewed_by, reviewed_at, decision_notes,
-                    created_at, updated_at
-             FROM credit_applications WHERE id = ?",
-            [id.to_string()],
-            |row| self.row_to_credit_application(row),
-        );
-
-        match result {
-            Ok(app) => Ok(Some(app)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(map_db_error(e)),
-        }
+        self.get_application_on(&conn, id)
     }
 
     fn list_applications(&self, filter: CreditApplicationFilter) -> Result<Vec<CreditApplication>> {
@@ -1480,228 +1799,20 @@ impl CreditRepository for SqliteCreditRepository {
     }
 
     fn review_application(&self, input: ReviewCreditApplication) -> Result<CreditApplication> {
-        // A decision is once-only: `approved`, `denied` and `withdrawn` are
-        // terminal. Previously unguarded, re-reviewing an approved application
-        // re-ran the account side effects, so a second "approval" at any limit
-        // silently rewrote the customer's credit line (and appended a second
-        // `limit_change` ledger row) with no application-state trail.
-        //
-        // The decision and the account it creates or re-limits share ONE
-        // IMMEDIATE transaction, so an approved application always has the
-        // matching account.
-        let now = Utc::now().to_rfc3339();
-        let app_id = input.application_id.to_string();
-
         with_immediate_transaction(&self.pool, |tx| {
-            let (customer, status): (String, String) = tx
-                .query_row(
-                    "SELECT customer_id, status FROM credit_applications WHERE id = ?",
-                    [&app_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => to_rusqlite(CommerceError::NotFound),
-                    other => other,
-                })?;
-            let customer_id =
-                CustomerId::from(parse_uuid_row(&customer, "credit_application", "customer_id")?);
-            let current: CreditApplicationStatus = status.parse().map_err(|e| {
-                to_rusqlite(CommerceError::DatabaseError(format!(
-                    "Invalid credit_application.status '{status}': {e}"
-                )))
-            })?;
-            if !Self::is_reviewable(current) {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit application {} is '{current}' and has already been decided",
-                    input.application_id
-                ))));
-            }
-
-            let rows = tx.execute(
-                "UPDATE credit_applications SET approved_limit = ?, status = ?, reviewed_by = ?,
-                    reviewed_at = ?, decision_notes = ?, updated_at = ?
-                 WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    input.approved_limit.map(|l| l.to_string()),
-                    input.status.to_string(),
-                    &input.reviewed_by,
-                    &now,
-                    &input.decision_notes,
-                    &now,
-                    &app_id,
-                    current.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit application {} was decided concurrently",
-                    input.application_id
-                ))));
-            }
-
-            // If approved, create or re-limit the credit account in the same
-            // transaction as the decision.
-            if input.status == CreditApplicationStatus::Approved
-                && let Some(limit) = input.approved_limit
-            {
-                let exists: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM credit_accounts WHERE customer_id = ?",
-                        [customer_id.to_string()],
-                        |row| row.get(0),
-                    )
-                    .map(Some)
-                    .or_else(|e| match e {
-                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                        other => Err(other),
-                    })?;
-
-                if exists.is_some() {
-                    Self::adjust_credit_limit_with_conn(
-                        tx,
-                        customer_id,
-                        limit,
-                        "Credit application approved",
-                        &now,
-                    )?;
-                } else {
-                    Self::create_credit_account_with_conn(
-                        tx,
-                        CreditId::new(),
-                        &CreateCreditAccount {
-                            customer_id,
-                            credit_limit: limit,
-                            ..Default::default()
-                        },
-                        &now,
-                    )?;
-                }
-            }
-
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_application.reviewed",
-                    aggregate_type: "credit_application",
-                    aggregate_id: &app_id,
-                    payload: serde_json::json!({
-                        "id": app_id,
-                        "customer_id": customer_id,
-                        "status": input.status.to_string(),
-                        "approved_limit": input.approved_limit.map(|l| l.to_string()),
-                    }),
-                },
-            )?;
-
-            Ok(())
-        })?;
-
-        self.get_application(input.application_id)?.ok_or(CommerceError::NotFound)
+            self.review_application_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
+        })
     }
 
     fn withdraw_application(&self, id: Uuid) -> Result<CreditApplication> {
-        // Same terminal-state rule as `review_application`: an application that
-        // has already been approved, denied or withdrawn cannot be withdrawn
-        // (which previously erased the recorded decision's status).
-        let now = Utc::now().to_rfc3339();
-        let app_id = id.to_string();
-
         with_immediate_transaction(&self.pool, |tx| {
-            let status: String = tx
-                .query_row(
-                    "SELECT status FROM credit_applications WHERE id = ?",
-                    [&app_id],
-                    |row| row.get(0),
-                )
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => to_rusqlite(CommerceError::NotFound),
-                    other => other,
-                })?;
-            let current: CreditApplicationStatus = status.parse().map_err(|e| {
-                to_rusqlite(CommerceError::DatabaseError(format!(
-                    "Invalid credit_application.status '{status}': {e}"
-                )))
-            })?;
-            if !Self::is_reviewable(current) {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit application {id} is '{current}' and cannot be withdrawn"
-                ))));
-            }
-
-            let rows = tx.execute(
-                "UPDATE credit_applications SET status = ?, updated_at = ?
-                 WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    CreditApplicationStatus::Withdrawn.to_string(),
-                    &now,
-                    &app_id,
-                    current.to_string(),
-                ],
-            )?;
-            if rows == 0 {
-                return Err(to_rusqlite(CommerceError::Conflict(format!(
-                    "Credit application {id} was decided concurrently"
-                ))));
-            }
-            super::kernel_outbox::record_outbox_fact(
-                tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "credit_application.withdrawn",
-                    aggregate_type: "credit_application",
-                    aggregate_id: &app_id,
-                    payload: serde_json::json!({
-                        "id": app_id,
-                        "status": CreditApplicationStatus::Withdrawn.to_string(),
-                    }),
-                },
-            )?;
-            Ok(())
-        })?;
-
-        self.get_application(id)?.ok_or(CommerceError::NotFound)
+            self.withdraw_application_in_tx(tx, id).map_err(super::bins::smuggle)
+        })
     }
 
     fn record_transaction(&self, input: RecordCreditTransaction) -> Result<CreditTransaction> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-
-        // Read the current balance and insert the ledger row in one IMMEDIATE
-        // transaction so it is serialized against concurrent balance changes and
-        // retried on lock contention. The closure runs on the exact-decimal TEXT
-        // balance and may re-run on retry, so it borrows `input` and returns only
-        // the computed running balance; the owned `CreditTransaction` is built
-        // afterward.
-        let now_str = now.to_rfc3339();
-        let running_balance = with_immediate_transaction(&self.pool, |tx| {
-            let balance: String = tx.query_row(
-                "SELECT current_balance FROM credit_accounts WHERE customer_id = ?",
-                [input.customer_id.to_string()],
-                |row| row.get(0),
-            )?;
-
-            let current_balance = parse_decimal_row(&balance, "credit_account", "current_balance")?;
-            let running_balance = match input.transaction_type {
-                CreditTransactionType::Payment | CreditTransactionType::CreditMemo => {
-                    current_balance - input.amount
-                }
-                _ => current_balance,
-            };
-
-            Self::insert_transaction_with_conn(tx, id, &input, running_balance, &now_str)?;
-
-            Ok(running_balance)
-        })?;
-
-        Ok(CreditTransaction {
-            id,
-            customer_id: input.customer_id,
-            transaction_type: input.transaction_type,
-            amount: input.amount,
-            running_balance,
-            reference_type: input.reference_type,
-            reference_id: input.reference_id,
-            notes: input.notes,
-            created_at: now,
+        with_immediate_transaction(&self.pool, |tx| {
+            self.record_transaction_in_tx(tx, input.clone()).map_err(super::bins::smuggle)
         })
     }
 
@@ -1755,61 +1866,10 @@ impl CreditRepository for SqliteCreditRepository {
         amount: Decimal,
         reference_id: Option<Uuid>,
     ) -> Result<CreditAccount> {
-        if amount <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "Payment amount must be positive".to_string(),
-            ));
-        }
-
-        // Balance write, ledger row and available-credit recompute are ONE
-        // IMMEDIATE transaction (see `charge_credit`): concurrent payments
-        // serialize on the write lock instead of racing on a stale read, and a
-        // crash can never bank a payment the ledger does not show.
-        //
-        // `current_balance` is a TEXT column (migration 021), so the subtraction
-        // is done with exact `rust_decimal::Decimal`, clamped at zero, and
-        // written back as an exact bound parameter rather than coercing to an
-        // IEEE-754 float in SQL.
-        let now = Utc::now().to_rfc3339();
-        let ledger_id = Uuid::new_v4();
-
         with_immediate_transaction(&self.pool, |tx| {
-            let current_balance: String = tx.query_row(
-                "SELECT current_balance FROM credit_accounts WHERE customer_id = ?",
-                [customer_id.to_string()],
-                |row| row.get(0),
-            )?;
-            let new_balance =
-                (parse_decimal_row(&current_balance, "credit_account", "current_balance")?
-                    - amount)
-                    .max(Decimal::ZERO);
-            tx.execute(
-                "UPDATE credit_accounts SET current_balance = ?, updated_at = ? WHERE customer_id = ?",
-                rusqlite::params![new_balance.to_string(), &now, customer_id.to_string()],
-            )?;
-
-            // The ledger's running balance is the balance this transaction just
-            // wrote. Re-deriving it (as the standalone `record_transaction`
-            // must) would subtract the payment a second time.
-            Self::insert_transaction_with_conn(
-                tx,
-                ledger_id,
-                &RecordCreditTransaction {
-                    customer_id,
-                    transaction_type: CreditTransactionType::Payment,
-                    amount,
-                    reference_type: Some("payment".to_string()),
-                    reference_id,
-                    notes: None,
-                },
-                new_balance,
-                &now,
-            )?;
-
-            Self::recalculate_available_credit_with_conn(tx, customer_id)
-        })?;
-
-        self.get_credit_account_by_customer(customer_id)?.ok_or(CommerceError::NotFound)
+            self.apply_payment_in_tx(tx, customer_id, amount, reference_id)
+                .map_err(super::bins::smuggle)
+        })
     }
 
     fn get_customer_summary(

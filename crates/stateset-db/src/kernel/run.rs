@@ -279,8 +279,22 @@ fn supports_observed_money_binding(command_type: &str) -> bool {
             | "payment_obligations.record_payment"
             | "credit.account.create"
             | "credit.account.adjust_limit"
+            | "credit.account.update"
+            | "credit.reservation.reserve"
+            | "credit.charge"
+            | "credit.payment.apply"
+            | "credit.hold.place"
+            | "credit.application.submit"
+            | "credit.application.review"
+            | "credit.transaction.record"
             | "costs.item.set"
             | "costs.item.average"
+            | "costs.layer.create"
+            | "costs.variance.record"
+            | "costs.adjustment.create"
+            | "costs.adjustment.approve"
+            | "costs.adjustment.apply"
+            | "costs.rollup.calculate"
     )
 }
 
@@ -318,6 +332,14 @@ fn supports_observed_counterparty_binding(command_type: &str) -> bool {
             | "payment_obligations.record_payment"
             | "credit.account.create"
             | "credit.account.adjust_limit"
+            | "credit.account.update"
+            | "credit.reservation.reserve"
+            | "credit.charge"
+            | "credit.payment.apply"
+            | "credit.hold.place"
+            | "credit.application.submit"
+            | "credit.application.review"
+            | "credit.transaction.record"
     )
 }
 
@@ -430,8 +452,22 @@ mod tests {
             "vendor_credits.create",
             "credit.account.create",
             "credit.account.adjust_limit",
+            "credit.account.update",
+            "credit.reservation.reserve",
+            "credit.charge",
+            "credit.payment.apply",
+            "credit.hold.place",
+            "credit.application.submit",
+            "credit.application.review",
+            "credit.transaction.record",
             "costs.item.set",
             "costs.item.average",
+            "costs.layer.create",
+            "costs.variance.record",
+            "costs.adjustment.create",
+            "costs.adjustment.approve",
+            "costs.adjustment.apply",
+            "costs.rollup.calculate",
         ] {
             assert!(
                 supports_observed_money_binding(command_type),
@@ -460,6 +496,14 @@ mod tests {
             "vendor_credits.create",
             "credit.account.create",
             "credit.account.adjust_limit",
+            "credit.account.update",
+            "credit.reservation.reserve",
+            "credit.charge",
+            "credit.payment.apply",
+            "credit.hold.place",
+            "credit.application.submit",
+            "credit.application.review",
+            "credit.transaction.record",
         ] {
             assert!(
                 supports_observed_counterparty_binding(command_type),
