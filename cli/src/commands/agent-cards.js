@@ -59,6 +59,35 @@ const ACTIONS = {
       return { params: { agentId } };
     },
   },
+  update: {
+    tool: 'update_agent_card',
+    description: 'Update an agent card',
+    args: ['<payloadJson>'],
+    parse: ([payloadJson]) => ({
+      params: parseJsonArg(payloadJson, 'payload'),
+    }),
+  },
+  suspend: {
+    tool: 'suspend_agent_card',
+    description: 'Suspend an agent card',
+    args: ['<agentId>', '<reason>'],
+    parse: ([agentId, ...reasonParts]) => {
+      const reason = reasonParts.join(' ').trim();
+      if (!agentId || !reason) {
+        throw new Error('Usage: agent-cards suspend <agentId> <reason>');
+      }
+      return { params: { agentId, reason } };
+    },
+  },
+  reactivate: {
+    tool: 'reactivate_agent_card',
+    description: 'Reactivate a suspended agent card',
+    args: ['<agentId>'],
+    parse: ([agentId]) => {
+      if (!agentId) throw new Error('Usage: agent-cards reactivate <agentId>');
+      return { params: { agentId } };
+    },
+  },
   list: {
     tool: 'list_agent_cards',
     description: 'List agent cards',

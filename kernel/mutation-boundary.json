@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:f1b4b651d962c673bc4391abb4348da19f533969c22d640f19c0aba4f9731e26",
+  "digest": "sha256:bce1432ca17a931df706fc876f76055e864f86438209618cd57592d665af9429",
   "counts": {
-    "total": 1214,
-    "readOnly": 562,
-    "mutations": 652,
-    "governed": 650,
+    "total": 1227,
+    "readOnly": 566,
+    "mutations": 661,
+    "governed": 659,
     "governedComposite": 2,
     "blocked": 0
   },
@@ -7012,6 +7012,13 @@
       "commandType": null
     },
     {
+      "name": "reactivate_agent_card",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "agent_cards.reactivate"
+    },
+    {
       "name": "reactivate_credit_account",
       "permission": "admin",
       "mutation": true,
@@ -7877,6 +7884,13 @@
       "commandType": "vendor_returns.submit"
     },
     {
+      "name": "suspend_agent_card",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "agent_cards.suspend"
+    },
+    {
       "name": "suspend_credit_account",
       "permission": "admin",
       "mutation": true,
@@ -8105,6 +8119,13 @@
       "commandType": "host.uninstall_wasm_connector",
       "execution": "host_effect",
       "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "update_agent_card",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "agent_cards.update"
     },
     {
       "name": "update_average_item_cost",
@@ -8759,11 +8780,39 @@
       "commandType": "invoices.write_off"
     },
     {
+      "name": "x402_cancel_intent",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "x402.intent.cancel"
+    },
+    {
+      "name": "x402_charge_credit_terms",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "a2a.credit_terms.charge"
+    },
+    {
       "name": "x402_circuit_status",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
       "commandType": null
+    },
+    {
+      "name": "x402_confirm_delivery",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "a2a.purchase.confirm_delivery"
+    },
+    {
+      "name": "x402_create_credit_terms",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "a2a.credit_terms.create"
     },
     {
       "name": "x402_create_payment_intent",
@@ -8816,7 +8865,21 @@
       "adapterDelivery": "endpoint"
     },
     {
+      "name": "x402_get_agent_message",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "x402_get_credit_account",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "x402_get_credit_terms",
       "permission": "read",
       "mutation": false,
       "disposition": "read_only",
@@ -8837,6 +8900,20 @@
       "commandType": null
     },
     {
+      "name": "x402_list_credit_terms",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
+      "name": "x402_list_credit_terms_entries",
+      "permission": "read",
+      "mutation": false,
+      "disposition": "read_only",
+      "commandType": null
+    },
+    {
       "name": "x402_list_intents",
       "permission": "read",
       "mutation": false,
@@ -8849,6 +8926,13 @@
       "mutation": true,
       "disposition": "governed",
       "commandType": "x402.settle"
+    },
+    {
+      "name": "x402_record_credit_terms_payment",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "a2a.credit_terms.payment.record"
     },
     {
       "name": "x402_record_incoming_settlement",
@@ -8876,6 +8960,13 @@
       "commandType": "host.x402_sign_intent",
       "execution": "host_effect",
       "adapterDelivery": "endpoint"
+    },
+    {
+      "name": "x402_update_purchase_status",
+      "permission": "write",
+      "mutation": true,
+      "disposition": "governed",
+      "commandType": "a2a.purchase.status.update"
     }
   ]
 }

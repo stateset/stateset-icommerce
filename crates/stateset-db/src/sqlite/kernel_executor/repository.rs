@@ -7592,4 +7592,252 @@ impl SqliteKernelExecutor {
             Ok((result.id.to_string(), result, amount, currency, counterparty))
         })
     }
+
+    /// Execute `x402.intent.cancel` under the configured kernel policy.
+    pub fn execute_cancel_x402_intent(
+        &self,
+        command: &CommandEnvelope<stateset_core::X402IntentTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::X402PaymentIntent>> {
+        self.repository_step(
+            command,
+            "x402.intent.cancel",
+            "x402_payment_intent",
+            "x402.intent.cancel.v1",
+            |tx| {
+                let result = db::SqliteX402PaymentIntentRepository::cancel_tx(
+                    tx,
+                    command.payload.intent_id,
+                )?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `a2a.credit_terms.create` under the configured kernel policy.
+    pub fn execute_create_a2a_credit_terms(
+        &self,
+        command: &CommandEnvelope<stateset_core::CreateA2ACreditTermsCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::A2ACreditTerms>> {
+        self.repository_step(
+            command,
+            "a2a.credit_terms.create",
+            "a2a_credit_terms",
+            "a2a.credit_terms.create.v1",
+            |tx| {
+                let tenant_id = command
+                    .principal
+                    .tenant_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| CommerceError::ValidationError("tenant_id is required".into()))?
+                    .to_string();
+                let p = &command.payload;
+                let result = db::SqliteA2ACreditTermsRepository::create_terms_tx(
+                    tx,
+                    stateset_core::CreateA2ACreditTerms {
+                        tenant_id,
+                        creditor_agent_id: p.creditor_agent_id.clone(),
+                        debtor_agent_id: p.debtor_agent_id.clone(),
+                        credit_limit: p.credit_limit,
+                        currency: p.currency.clone(),
+                        payment_terms: p.payment_terms,
+                        min_trust_tier: p.min_trust_tier.clone(),
+                    },
+                )?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `a2a.credit_terms.charge` under the configured kernel policy.
+    pub fn execute_charge_a2a_credit_terms(
+        &self,
+        command: &CommandEnvelope<stateset_core::A2ACreditMovementCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::A2ACreditTermsMovementResult>> {
+        self.repository_step(
+            command,
+            "a2a.credit_terms.charge",
+            "a2a_credit_terms",
+            "a2a.credit_terms.charge.v1",
+            |tx| {
+                let tenant_id = command
+                    .principal
+                    .tenant_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| CommerceError::ValidationError("tenant_id is required".into()))?
+                    .to_string();
+                let p = &command.payload;
+                let (terms, entry) = db::SqliteA2ACreditTermsRepository::apply_movement_tx(
+                    tx,
+                    stateset_core::A2ACreditMovement {
+                        tenant_id,
+                        terms_id: p.terms_id,
+                        amount: p.amount,
+                        reference_id: p.reference_id.clone(),
+                        notes: p.notes.clone(),
+                    },
+                    stateset_core::A2ACreditEntryType::Charge,
+                )?;
+                Ok((
+                    terms.id.to_string(),
+                    stateset_core::A2ACreditTermsMovementResult { terms, entry },
+                ))
+            },
+        )
+    }
+
+    /// Execute `a2a.credit_terms.payment.record` under the configured kernel policy.
+    pub fn execute_record_a2a_credit_terms_payment(
+        &self,
+        command: &CommandEnvelope<stateset_core::A2ACreditMovementCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::A2ACreditTermsMovementResult>> {
+        self.repository_step(
+            command,
+            "a2a.credit_terms.payment.record",
+            "a2a_credit_terms",
+            "a2a.credit_terms.payment.record.v1",
+            |tx| {
+                let tenant_id = command
+                    .principal
+                    .tenant_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| CommerceError::ValidationError("tenant_id is required".into()))?
+                    .to_string();
+                let p = &command.payload;
+                let (terms, entry) = db::SqliteA2ACreditTermsRepository::apply_movement_tx(
+                    tx,
+                    stateset_core::A2ACreditMovement {
+                        tenant_id,
+                        terms_id: p.terms_id,
+                        amount: p.amount,
+                        reference_id: p.reference_id.clone(),
+                        notes: p.notes.clone(),
+                    },
+                    stateset_core::A2ACreditEntryType::Payment,
+                )?;
+                Ok((
+                    terms.id.to_string(),
+                    stateset_core::A2ACreditTermsMovementResult { terms, entry },
+                ))
+            },
+        )
+    }
+
+    /// Execute `agent_cards.update` under the configured kernel policy.
+    pub fn execute_update_agent_card(
+        &self,
+        command: &CommandEnvelope<stateset_core::ChangeAgentCard>,
+    ) -> Result<ExecutionReceipt<stateset_core::AgentCard>> {
+        self.repository_step(
+            command,
+            "agent_cards.update",
+            "agent_card",
+            "agent_cards.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result =
+                    db::SqliteAgentCardRepository::update_tx(tx, p.agent_id, p.changes.clone())?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `agent_cards.suspend` under the configured kernel policy.
+    pub fn execute_suspend_agent_card(
+        &self,
+        command: &CommandEnvelope<stateset_core::SuspendAgentCard>,
+    ) -> Result<ExecutionReceipt<stateset_core::AgentCard>> {
+        self.repository_step(
+            command,
+            "agent_cards.suspend",
+            "agent_card",
+            "agent_cards.suspend.v1",
+            |tx| {
+                let p = &command.payload;
+                if p.reason.trim().is_empty() {
+                    return Err(CommerceError::ValidationError(
+                        "Suspension reason is required".into(),
+                    ));
+                }
+                let result = db::SqliteAgentCardRepository::suspend_tx(tx, p.agent_id, &p.reason)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `agent_cards.reactivate` under the configured kernel policy.
+    pub fn execute_reactivate_agent_card(
+        &self,
+        command: &CommandEnvelope<stateset_core::AgentCardTarget>,
+    ) -> Result<ExecutionReceipt<stateset_core::AgentCard>> {
+        self.repository_step(
+            command,
+            "agent_cards.reactivate",
+            "agent_card",
+            "agent_cards.reactivate.v1",
+            |tx| {
+                let result =
+                    db::SqliteAgentCardRepository::reactivate_tx(tx, command.payload.agent_id)?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `a2a.purchase.status.update` under the configured kernel policy.
+    pub fn execute_update_a2a_purchase_status(
+        &self,
+        command: &CommandEnvelope<stateset_core::UpdateA2APurchaseStatusCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::A2APurchase>> {
+        self.repository_step(
+            command,
+            "a2a.purchase.status.update",
+            "a2a_purchase",
+            "a2a.purchase.status.update.v1",
+            |tx| {
+                let p = &command.payload;
+                let result = db::SqliteA2ARepository::update_purchase_status_tx(
+                    tx,
+                    p.purchase_id,
+                    p.status,
+                )?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
+
+    /// Execute `a2a.purchase.confirm_delivery` under the configured kernel policy.
+    pub fn execute_confirm_a2a_delivery(
+        &self,
+        command: &CommandEnvelope<stateset_core::ConfirmA2ADeliveryCommand>,
+    ) -> Result<ExecutionReceipt<stateset_core::A2APurchase>> {
+        self.repository_step(
+            command,
+            "a2a.purchase.confirm_delivery",
+            "a2a_purchase",
+            "a2a.purchase.confirm_delivery.v1",
+            |tx| {
+                let p = &command.payload;
+                if let Some(rating) = p.rating
+                    && !(1..=5).contains(&rating)
+                {
+                    return Err(CommerceError::ValidationError(
+                        "Delivery rating must be between 1 and 5".into(),
+                    ));
+                }
+                let result = db::SqliteA2ARepository::confirm_delivery_tx(
+                    tx,
+                    p.purchase_id,
+                    &p.signature,
+                    p.rating,
+                    p.feedback.as_deref(),
+                )?;
+                Ok((result.id.to_string(), result))
+            },
+        )
+    }
 }

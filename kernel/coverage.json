@@ -3,6 +3,60 @@
   "contractVersion": "1.0",
   "commands": [
     {
+      "name": "a2a.credit_terms.charge",
+      "risk": "high",
+      "capability": "a2a.credit_terms.charge",
+      "sqliteExecutor": "execute_charge_a2a_credit_terms",
+      "postgresExecutor": "execute_charge_a2a_credit_terms_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "a2a.credit_terms.create",
+      "risk": "high",
+      "capability": "a2a.credit_terms.create",
+      "sqliteExecutor": "execute_create_a2a_credit_terms",
+      "postgresExecutor": "execute_create_a2a_credit_terms_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "a2a.credit_terms.payment.record",
+      "risk": "high",
+      "capability": "a2a.credit_terms.payment.record",
+      "sqliteExecutor": "execute_record_a2a_credit_terms_payment",
+      "postgresExecutor": "execute_record_a2a_credit_terms_payment_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "a2a.dispute.evidence.submit",
       "risk": "high",
       "capability": "a2a.dispute.evidence.submit",
@@ -161,11 +215,101 @@
       ]
     },
     {
+      "name": "a2a.purchase.confirm_delivery",
+      "risk": "high",
+      "capability": "a2a.purchase.confirm_delivery",
+      "sqliteExecutor": "execute_confirm_a2a_delivery",
+      "postgresExecutor": "execute_confirm_a2a_delivery_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "a2a.purchase.status.update",
+      "risk": "high",
+      "capability": "a2a.purchase.status.update",
+      "sqliteExecutor": "execute_update_a2a_purchase_status",
+      "postgresExecutor": "execute_update_a2a_purchase_status_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
       "name": "activity_logs.record",
       "risk": "high",
       "capability": "activity_logs.record",
       "sqliteExecutor": "execute_record_activity",
       "postgresExecutor": "execute_record_activity_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "agent_cards.reactivate",
+      "risk": "high",
+      "capability": "agent_cards.reactivate",
+      "sqliteExecutor": "execute_reactivate_agent_card",
+      "postgresExecutor": "execute_reactivate_agent_card_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "agent_cards.suspend",
+      "risk": "high",
+      "capability": "agent_cards.suspend",
+      "sqliteExecutor": "execute_suspend_agent_card",
+      "postgresExecutor": "execute_suspend_agent_card_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "agent_cards.update",
+      "risk": "high",
+      "capability": "agent_cards.update",
+      "sqliteExecutor": "execute_update_agent_card",
+      "postgresExecutor": "execute_update_agent_card_async",
       "guarantees": [
         "preview",
         "policy",
@@ -8795,6 +8939,24 @@
       "capability": "wishlists.remove_item",
       "sqliteExecutor": "execute_remove_from_wishlist",
       "postgresExecutor": "execute_remove_from_wishlist_async",
+      "guarantees": [
+        "preview",
+        "policy",
+        "tenant_scope",
+        "delegation",
+        "idempotency",
+        "atomic_receipt",
+        "atomic_events",
+        "audit_chain",
+        "external_checkpoint"
+      ]
+    },
+    {
+      "name": "x402.intent.cancel",
+      "risk": "high",
+      "capability": "x402.intent.cancel",
+      "sqliteExecutor": "execute_cancel_x402_intent",
+      "postgresExecutor": "execute_cancel_x402_intent_async",
       "guarantees": [
         "preview",
         "policy",

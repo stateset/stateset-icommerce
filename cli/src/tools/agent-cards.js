@@ -47,6 +47,8 @@ function agentCardView(card) {
       parseJsonObject(parseJsonObject(card?.metadata)?.paymentAddresses),
     skills: card?.a2ASkills ?? card?.a2aSkills ?? card?.a2a_skills,
     endpointUrl: read('endpointUrl', 'endpoint_url'),
+    suspendedAt: read('suspendedAt', 'suspended_at'),
+    suspensionReason: read('suspensionReason', 'suspension_reason'),
     createdAt: read('createdAt', 'created_at'),
   };
 }
@@ -274,6 +276,155 @@ export const agentCardTools = [
             'paymentAddresses',
           ]),
         ),
+      };
+    },
+  },
+
+  {
+    name: 'update_agent_card',
+    description: 'Update an existing AI agent card (capabilities, limits, endpoint, or metadata).',
+    inputSchema: {
+      agentId: z.string().uuid().describe('Agent card ID'),
+      name: z.string().min(1).optional().describe('Updated agent name'),
+      description: z.string().optional().describe('Updated description'),
+      supportedNetworks: z
+        .array(z.string())
+        .optional()
+        .describe('Supported networks: set_chain, base, ethereum, arbitrum, optimism'),
+      supportedAssets: z
+        .array(z.string())
+        .optional()
+        .describe('Supported assets: usdc, ssusd, wssusd, usdt, dai, eth'),
+      skills: z
+        .array(z.string())
+        .optional()
+        .describe('A2A skills (pass empty array to clear skills)'),
+      trustLevel: z
+        .string()
+        .optional()
+        .describe('Trust level: sandbox, standard, verified, enterprise'),
+      endpointUrl: z.string().url().optional().describe('A2A endpoint URL (http or https)'),
+      endpointProtocol: z
+        .string()
+        .optional()
+        .describe('Endpoint protocol (https, grpc, websocket)'),
+      merchantId: z.string().optional().describe('Associated merchant ID'),
+      merchantName: z.string().optional().describe('Merchant/business name'),
+      businessCategory: z.string().optional().describe('Business category'),
+      maxTransactionAmount: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('Maximum single transaction amount (in smallest unit)'),
+      dailyVolumeLimit: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('Daily volume limit (in smallest unit)'),
+      requiresKyc: z.boolean().optional().describe('Whether KYC is required for transactions'),
+      active: z.boolean().optional().describe('Whether the agent card is active'),
+      metadata: z.string().optional().describe('Additional metadata (JSON string)'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Updating agent card requires --apply flag.',
+          wouldUpdate: { agentId: params.agentId, name: params.name },
+        };
+      }
+
+      if (params.endpointUrl) {
+        try {
+          const parsed = new URL(params.endpointUrl);
+          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            return { success: false, error: 'endpointUrl must use http or https protocol.' };
+          }
+        } catch (err) {
+          console.debug('[agent-cards] Endpoint URL validation failed:', err.message || err);
+          return { success: false, error: 'endpointUrl is not a valid URL.' };
+        }
+      }
+
+      const x402 = resolveCommerceApi(commerce, 'x402');
+      const updated = await x402.updateAgent(params.agentId, {
+        name: params.name,
+        description: params.description,
+        supportedNetworks: params.supportedNetworks,
+        supportedAssets: params.supportedAssets,
+        a2ASkills: params.skills,
+        trustLevel: params.trustLevel,
+        endpointUrl: params.endpointUrl,
+        endpointProtocol: params.endpointProtocol,
+        merchantId: params.merchantId,
+        merchantName: params.merchantName,
+        businessCategory: params.businessCategory,
+        maxTransactionAmount: params.maxTransactionAmount,
+        dailyVolumeLimit: params.dailyVolumeLimit,
+        requiresKyc: params.requiresKyc,
+        active: params.active,
+        metadata: params.metadata,
+      });
+      return {
+        success: true,
+        message: 'Agent card updated.',
+        agent: agentCardView(updated),
+      };
+    },
+  },
+
+  {
+    name: 'suspend_agent_card',
+    description: 'Suspend an active AI agent card with a recorded reason.',
+    inputSchema: {
+      agentId: z.string().uuid().describe('Agent card ID'),
+      reason: z.string().min(1).describe('Reason for suspension'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Suspending agent card requires --apply flag.',
+          wouldSuspend: { agentId: params.agentId, reason: params.reason },
+        };
+      }
+
+      const x402 = resolveCommerceApi(commerce, 'x402');
+      const suspended = await x402.suspendAgent(params.agentId, params.reason);
+      return {
+        success: true,
+        message: 'Agent card suspended.',
+        agent: agentCardView(suspended),
+      };
+    },
+  },
+
+  {
+    name: 'reactivate_agent_card',
+    description: 'Reactivate a suspended AI agent card.',
+    inputSchema: {
+      agentId: z.string().uuid().describe('Agent card ID'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Reactivating agent card requires --apply flag.',
+          wouldReactivate: { agentId: params.agentId },
+        };
+      }
+
+      const x402 = resolveCommerceApi(commerce, 'x402');
+      const reactivated = await x402.reactivateAgent(params.agentId);
+      return {
+        success: true,
+        message: 'Agent card reactivated.',
+        agent: agentCardView(reactivated),
       };
     },
   },

@@ -303,7 +303,11 @@ impl PgAgentCardRepository {
     /// back, so two agents editing different fields at once each rewrote the
     /// other's column with the value they had read and the later commit
     /// silently reverted its neighbour's edit.
-    pub async fn update_async(&self, id: Uuid, input: UpdateAgentCard) -> Result<AgentCard> {
+    pub(super) async fn update_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: UpdateAgentCard,
+    ) -> Result<AgentCard> {
         let networks_json = input
             .supported_networks
             .as_ref()
@@ -326,7 +330,6 @@ impl PgAgentCardRepository {
             _ => None,
         };
 
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let updated = sqlx::query(
             r#"UPDATE agent_cards SET
                 name = COALESCE($1, name),
@@ -398,8 +401,13 @@ impl PgAgentCardRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
+        Ok(card)
+    }
 
+    pub async fn update_async(&self, id: Uuid, input: UpdateAgentCard) -> Result<AgentCard> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let card = Self::update_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(card)
     }
 
@@ -567,9 +575,12 @@ impl PgAgentCardRepository {
         Ok(card)
     }
 
-    pub async fn suspend_async(&self, id: Uuid, reason: &str) -> Result<AgentCard> {
+    pub(super) async fn suspend_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        reason: &str,
+    ) -> Result<AgentCard> {
         let now = Utc::now();
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let rows = sqlx::query(
             "UPDATE agent_cards SET active = false, suspended_at = $1, suspension_reason = $2, updated_at = $3 WHERE id = $4",
         )
@@ -606,14 +617,21 @@ impl PgAgentCardRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
-
         Ok(card)
     }
 
-    pub async fn reactivate_async(&self, id: Uuid) -> Result<AgentCard> {
-        let now = Utc::now();
+    pub async fn suspend_async(&self, id: Uuid, reason: &str) -> Result<AgentCard> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let card = Self::suspend_tx(&mut tx, id, reason).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(card)
+    }
+
+    pub(super) async fn reactivate_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<AgentCard> {
+        let now = Utc::now();
         let rows = sqlx::query(
             "UPDATE agent_cards SET active = true, suspended_at = NULL, suspension_reason = NULL, updated_at = $1 WHERE id = $2",
         )
@@ -648,8 +666,13 @@ impl PgAgentCardRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
+        Ok(card)
+    }
 
+    pub async fn reactivate_async(&self, id: Uuid) -> Result<AgentCard> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let card = Self::reactivate_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
         Ok(card)
     }
 

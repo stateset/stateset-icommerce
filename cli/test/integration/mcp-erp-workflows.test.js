@@ -2697,3 +2697,199 @@ test('strict fulfillment lifecycle: pick creation, completion, shortage, pack, c
   assert.equal(cancelledShip.status, 'cancelled');
   assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
 });
+
+test('strict x402 intents, A2A credit terms, agent cards, messaging, and purchase delivery lifecycle', async (t) => {
+  const commands = [
+    'x402.intent.cancel',
+    'a2a.credit_terms.create',
+    'a2a.credit_terms.charge',
+    'a2a.credit_terms.payment.record',
+    'agent_cards.update',
+    'agent_cards.suspend',
+    'agent_cards.reactivate',
+    'a2a.purchase.status.update',
+    'a2a.purchase.confirm_delivery',
+  ];
+  const { checker, commerce } = await fixture(t, 'all', commands);
+
+  // 1. x402 payment intent cancellation
+  const seededIntent = await commerce.x402.createIntent({
+    payerAddress: '0x1111111111111111111111111111111111111111',
+    payeeAddress: '0x2222222222222222222222222222222222222222',
+    amount: 5_000_000,
+    asset: 'usdc',
+    network: 'set_chain',
+  });
+  const { intent: cancelledIntent } = await call(checker, 'x402_cancel_intent', {
+    intentId: seededIntent.id,
+  });
+  assert.equal(cancelledIntent.id, seededIntent.id);
+  assert.equal(cancelledIntent.status, 'cancelled');
+
+  // 2. Agent card update, suspend, and reactivate
+  const buyer = await commerce.x402.registerAgent({
+    name: 'Buyer Agent',
+    walletAddress: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    publicKey: '0x' + '11'.repeat(32),
+    supportedNetworks: ['set_chain'],
+    supportedAssets: ['usdc'],
+    a2ASkills: ['buy'],
+  });
+  const seller = await commerce.x402.registerAgent({
+    name: 'Seller Agent',
+    walletAddress: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    publicKey: '0x' + '22'.repeat(32),
+    supportedNetworks: ['set_chain'],
+    supportedAssets: ['usdc'],
+    a2ASkills: ['sell'],
+  });
+
+  const { agent: updatedSeller } = await call(checker, 'update_agent_card', {
+    agentId: seller.id,
+    name: 'Seller Agent Pro',
+    description: 'Verified A2A supplier',
+    supportedNetworks: ['set_chain', 'base'],
+    supportedAssets: ['usdc', 'ssusd'],
+    skills: ['sell', 'quote', 'fulfill'],
+    maxTransactionAmount: 100_000_000,
+  });
+  assert.equal(updatedSeller.name, 'Seller Agent Pro');
+  assert.equal(updatedSeller.description, 'Verified A2A supplier');
+  assert.deepEqual(updatedSeller.a2a_skills, ['sell', 'quote', 'fulfill']);
+
+  const { agent: suspendedSeller } = await call(checker, 'suspend_agent_card', {
+    agentId: seller.id,
+    reason: 'Routine compliance audit',
+  });
+  assert.equal(suspendedSeller.active, false);
+  assert.equal(suspendedSeller.suspension_reason, 'Routine compliance audit');
+
+  const { agent: reactivatedSeller } = await call(checker, 'reactivate_agent_card', {
+    agentId: seller.id,
+  });
+  assert.equal(reactivatedSeller.active, true);
+  assert.equal(reactivatedSeller.suspension_reason, null);
+
+  // 3. A2A bilateral credit terms create, read, list, charge, payment, entries + strict tenant isolation
+  const { terms: createdTerms } = await call(checker, 'x402_create_credit_terms', {
+    creditorAgentId: seller.id,
+    debtorAgentId: buyer.id,
+    creditLimit: '500.00',
+    currency: 'USD',
+    paymentTerms: 'net_30',
+    minTrustTier: 'standard',
+  });
+  assert.equal(createdTerms.tenant_id, 'tenant:erp');
+  assert.match(String(createdTerms.credit_limit), /^500(?:\.0+)?$/);
+
+  const fetchedTerms = await call(checker, 'x402_get_credit_terms', {
+    termsId: createdTerms.id,
+  });
+  assert.equal(fetchedTerms.terms.id, createdTerms.id);
+
+  const crossTenantRead = await checker.executeTool('x402_get_credit_terms', {
+    termsId: createdTerms.id,
+    tenantId: 'tenant:other',
+  });
+  assert.equal(crossTenantRead.ok, false);
+
+  const listedTerms = await call(checker, 'x402_list_credit_terms', {
+    creditorAgentId: seller.id,
+    status: 'active',
+  });
+  assert.equal(listedTerms.count, 1);
+  assert.equal(listedTerms.terms[0].id, createdTerms.id);
+
+  const { movement: chargeMovement } = await call(checker, 'x402_charge_credit_terms', {
+    termsId: createdTerms.id,
+    amount: '125.50',
+    referenceId: 'INV-A2A-1001',
+    notes: 'Initial draw',
+  });
+  assert.match(String(chargeMovement.terms.outstanding_balance), /^125\.50?$/);
+  assert.equal(chargeMovement.entry.entry_type, 'charge');
+
+  const { movement: paymentMovement } = await call(checker, 'x402_record_credit_terms_payment', {
+    termsId: createdTerms.id,
+    amount: '25.50',
+    referenceId: 'PAY-A2A-2001',
+    notes: 'Partial settlement',
+  });
+  assert.match(String(paymentMovement.terms.outstanding_balance), /^100(?:\.0+)?$/);
+  assert.equal(paymentMovement.entry.entry_type, 'payment');
+
+  const entriesRes = await call(checker, 'x402_list_credit_terms_entries', {
+    termsId: createdTerms.id,
+  });
+  assert.equal(entriesRes.count, 2);
+  assert.equal(entriesRes.entries[0].entryType, 'charge');
+  assert.equal(entriesRes.entries[1].entryType, 'payment');
+
+  // 4. Tenant-scoped durable A2A agent message read
+  const seededMsg = await commerce.x402.sendAgentMessage({
+    tenantId: 'tenant:erp',
+    fromAgentId: buyer.id,
+    toAgentId: seller.id,
+    messageType: 'order.ping',
+    payload: JSON.stringify({ orderRef: 'A2A-77' }),
+  });
+  const fetchedMsg = await call(checker, 'x402_get_agent_message', {
+    messageId: seededMsg.id,
+  });
+  assert.equal(fetchedMsg.message.id, seededMsg.id);
+  assert.equal(fetchedMsg.message.messageType, 'order.ping');
+
+  const crossTenantMsg = await checker.executeTool('x402_get_agent_message', {
+    messageId: seededMsg.id,
+    tenantId: 'tenant:other',
+  });
+  assert.equal(crossTenantMsg.ok, false);
+
+  // 5. A2A purchase status progression & one-shot delivery confirmation
+  const purchase = await commerce.x402.createPurchase({
+    buyerAgentId: buyer.id,
+    sellerAgentId: seller.id,
+    items: [
+      {
+        lineNumber: 1,
+        sku: 'A2A-ITEM-1',
+        name: 'Autonomous Widget',
+        quantity: 2,
+        unitPrice: '50.00',
+        total: '100.00',
+      },
+    ],
+    total: '100.00',
+    currency: 'USD',
+  });
+
+  const { purchase: paymentPending } = await call(checker, 'x402_update_purchase_status', {
+    purchaseId: purchase.id,
+    status: 'payment_pending',
+  });
+  assert.equal(paymentPending.status, 'payment_pending');
+
+  const { purchase: paid } = await call(checker, 'x402_update_purchase_status', {
+    purchaseId: purchase.id,
+    status: 'paid',
+  });
+  assert.equal(paid.status, 'paid');
+
+  const { purchase: shipped } = await call(checker, 'x402_update_purchase_status', {
+    purchaseId: purchase.id,
+    status: 'shipped',
+  });
+  assert.equal(shipped.status, 'shipped');
+
+  const { purchase: confirmed } = await call(checker, 'x402_confirm_delivery', {
+    purchaseId: purchase.id,
+    signature: 'ed25519-delivery-proof-001',
+    rating: 5,
+    feedback: 'Delivered ahead of schedule',
+  });
+  assert.equal(confirmed.status, 'completed');
+  assert.equal(confirmed.buyer_rating, 5);
+  assert.equal(confirmed.buyer_feedback, 'Delivered ahead of schedule');
+
+  assert.equal(JSON.parse(await commerce.kernelAudit.verifyChain()).valid, true);
+});

@@ -269,6 +269,51 @@ impl SqliteX402PaymentIntentRepository {
         Ok(updated)
     }
 
+    pub(super) fn cancel_tx(tx: &rusqlite::Transaction<'_>, id: Uuid) -> Result<X402PaymentIntent> {
+        let intent = Self::load_for_transition(
+            tx,
+            id,
+            &[X402IntentStatus::Created, X402IntentStatus::Signed],
+            "cancel",
+        )?;
+
+        let affected = tx
+            .execute(
+                "UPDATE x402_payment_intents SET status = ?, updated_at = ?,
+                cart_claim_key = NULL, order_claim_key = NULL
+             WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    X402IntentStatus::Cancelled.to_string(),
+                    Utc::now().to_rfc3339(),
+                    id.to_string(),
+                    intent.status.to_string(),
+                ],
+            )
+            .map_err(map_db_error)?;
+
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "x402 payment intent {id} changed status concurrently; cannot cancel"
+            )));
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "x402_intent.cancelled",
+                aggregate_type: "x402_payment_intent",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": intent.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+
+        Self::get_in_tx(tx, id)?.ok_or(CommerceError::NotFound)
+    }
+
     /// Build the row for a new `Created` intent exactly the way `create`
     /// persists it — including `signing_hash` and `payer_signature_scheme`.
     /// Shared by `create` and `create_batch_atomic` so batch-created intents
@@ -926,48 +971,9 @@ impl X402PaymentIntentRepository for SqliteX402PaymentIntentRepository {
     fn cancel(&self, id: Uuid) -> Result<X402PaymentIntent> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let intent = Self::load_for_transition(
-            &tx,
-            id,
-            &[X402IntentStatus::Created, X402IntentStatus::Signed],
-            "cancel",
-        )?;
-
-        let affected = tx
-            .execute(
-                "UPDATE x402_payment_intents SET status = ?, updated_at = ?,
-                cart_claim_key = NULL, order_claim_key = NULL
-             WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    X402IntentStatus::Cancelled.to_string(),
-                    Utc::now().to_rfc3339(),
-                    id.to_string(),
-                    intent.status.to_string(),
-                ],
-            )
-            .map_err(map_db_error)?;
-
-        if affected != 1 {
-            return Err(CommerceError::Conflict(format!(
-                "x402 payment intent {id} changed status concurrently; cannot cancel"
-            )));
-        }
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "x402_intent.cancelled",
-                aggregate_type: "x402_payment_intent",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "previous_status": intent.status.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
-
-        Self::finish_transition(tx, id, affected, "cancel")
+        let updated = Self::cancel_tx(&tx, id)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(updated)
     }
 
     fn for_cart(&self, cart_id: Uuid) -> Result<Vec<X402PaymentIntent>> {

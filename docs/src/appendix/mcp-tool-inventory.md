@@ -13,11 +13,11 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | Metric | Value |
 | --- | --- |
-| Total tools | 1232 |
+| Total tools | 1245 |
 | MCP servers | 3 |
 | Policy domains | 91 |
-| Read tools | 571 |
-| Write tools | 509 |
+| Read tools | 575 |
+| Write tools | 518 |
 | Delete tools | 24 |
 | Admin tools | 128 |
 | Unknown permission | 0 |
@@ -26,7 +26,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 
 | MCP server | Tools | Source |
 | --- | --- | --- |
-| stateset-commerce | 1214 | `cli/src/mcp-server.js` |
+| stateset-commerce | 1227 | `cli/src/mcp-server.js` |
 | stateset-scaffold | 13 | `cli/src/scaffold-server.js` |
 | stateset-x402 | 5 | `cli/src/x402-mcp-server.js` |
 
@@ -42,7 +42,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | accounts_payable | 31 |
 | accounts_receivable | 22 |
 | activity_logs | 5 |
-| agent_cards | 5 |
+| agent_cards | 8 |
 | agent_receipt | 11 |
 | agent_runtime | 29 |
 | agentic | 15 |
@@ -124,7 +124,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | warehouse | 31 |
 | warranties | 16 |
 | wishlists | 6 |
-| x402 | 19 |
+| x402 | 29 |
 
 ## Permission Counts
 
@@ -132,8 +132,8 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | --- | --- |
 | admin | 128 |
 | delete | 24 |
-| read | 571 |
-| write | 509 |
+| read | 575 |
+| write | 518 |
 
 ## Tool Registry
 
@@ -1100,6 +1100,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `query_agent_catalog` | `stateset-commerce` | `catalog` | `read` |
 | `quote_promotions` | `stateset-commerce` | `promotions` | `read` |
 | `quote_shipping_rates` | `stateset-commerce` | `shipments` | `read` |
+| `reactivate_agent_card` | `stateset-commerce` | `agent_cards` | `write` |
 | `reactivate_credit_account` | `stateset-commerce` | `credit` | `admin` |
 | `recalculate_cart` | `stateset-commerce` | `carts` | `write` |
 | `recalculate_invoice` | `stateset-commerce` | `invoices` | `write` |
@@ -1221,6 +1222,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `submit_credit_application` | `stateset-commerce` | `credit` | `admin` |
 | `submit_purchase_order` | `stateset-commerce` | `suppliers` | `write` |
 | `submit_vendor_return` | `stateset-commerce` | `vendor-returns` | `write` |
+| `suspend_agent_card` | `stateset-commerce` | `agent_cards` | `write` |
 | `suspend_credit_account` | `stateset-commerce` | `credit` | `admin` |
 | `sync_conflicts` | `stateset-commerce` | `sync` | `read` |
 | `sync_decrypt_event` | `stateset-commerce` | `sync` | `read` |
@@ -1251,6 +1253,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `treasury_register_token` | `stateset-commerce` | `treasury` | `admin` |
 | `unapply_invoice_payment` | `stateset-commerce` | `accounts_receivable` | `admin` |
 | `uninstall_wasm_connector` | `stateset-commerce` | `connectors` | `delete` |
+| `update_agent_card` | `stateset-commerce` | `agent_cards` | `write` |
 | `update_average_item_cost` | `stateset-commerce` | `cost_accounting` | `admin` |
 | `update_backorder` | `stateset-commerce` | `backorders` | `write` |
 | `update_bill` | `stateset-commerce` | `accounts_payable` | `write` |
@@ -1338,21 +1341,31 @@ Machine-readable output lives at `artifacts/compatibility/mcp-tool-inventory.jso
 | `withdraw_credit_application` | `stateset-commerce` | `credit` | `admin` |
 | `write_off_fixed_asset` | `stateset-commerce` | `fixed_assets` | `admin` |
 | `write_off_invoice` | `stateset-commerce` | `invoices` | `admin` |
+| `x402_cancel_intent` | `stateset-commerce` | `x402` | `write` |
+| `x402_charge_credit_terms` | `stateset-commerce` | `x402` | `write` |
 | `x402_circuit_status` | `stateset-commerce` | `a2a_automation` | `read` |
+| `x402_confirm_delivery` | `stateset-commerce` | `x402` | `write` |
+| `x402_create_credit_terms` | `stateset-commerce` | `x402` | `write` |
 | `x402_create_payment_intent` | `stateset-commerce` | `x402` | `write` |
 | `x402_credit_balance` | `stateset-commerce` | `x402` | `read` |
 | `x402_credit_debit` | `stateset-commerce` | `x402` | `write` |
 | `x402_credit_deposit` | `stateset-commerce` | `x402` | `write` |
 | `x402_credit_transactions` | `stateset-commerce` | `x402` | `read` |
 | `x402_execute_agent_payment` | `stateset-commerce` | `x402` | `write` |
+| `x402_get_agent_message` | `stateset-commerce` | `x402` | `read` |
 | `x402_get_credit_account` | `stateset-commerce` | `x402` | `read` |
+| `x402_get_credit_terms` | `stateset-commerce` | `x402` | `read` |
 | `x402_get_intent` | `stateset-commerce` | `x402` | `read` |
 | `x402_get_next_nonce` | `stateset-commerce` | `x402` | `read` |
+| `x402_list_credit_terms` | `stateset-commerce` | `x402` | `read` |
+| `x402_list_credit_terms_entries` | `stateset-commerce` | `x402` | `read` |
 | `x402_list_intents` | `stateset-commerce` | `x402` | `read` |
 | `x402_mark_settled` | `stateset-commerce` | `x402` | `write` |
+| `x402_record_credit_terms_payment` | `stateset-commerce` | `x402` | `write` |
 | `x402_record_incoming_settlement` | `stateset-commerce` | `x402` | `write` |
 | `x402_settle_intent_onchain` | `stateset-commerce` | `x402` | `write` |
 | `x402_sign_intent` | `stateset-commerce` | `x402` | `write` |
+| `x402_update_purchase_status` | `stateset-commerce` | `x402` | `write` |
 | `add_api_route` | `stateset-scaffold` | `scaffold` | `write` |
 | `add_component` | `stateset-scaffold` | `scaffold` | `write` |
 | `add_hook` | `stateset-scaffold` | `scaffold` | `write` |

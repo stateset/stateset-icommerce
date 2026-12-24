@@ -12754,6 +12754,9 @@ export interface EconomicIntent {
 }
 
 export type KernelNativeCommandType =
+  | 'a2a.credit_terms.charge'
+  | 'a2a.credit_terms.create'
+  | 'a2a.credit_terms.payment.record'
   | 'a2a.dispute.evidence.submit'
   | 'a2a.dispute.file'
   | 'a2a.dispute.resolve'
@@ -12762,7 +12765,12 @@ export type KernelNativeCommandType =
   | 'a2a.escrow.fund'
   | 'a2a.escrow.refund'
   | 'a2a.escrow.release'
+  | 'a2a.purchase.confirm_delivery'
+  | 'a2a.purchase.status.update'
   | 'activity_logs.record'
+  | 'agent_cards.reactivate'
+  | 'agent_cards.suspend'
+  | 'agent_cards.update'
   | 'ap.bill.approve'
   | 'ap.bill.cancel'
   | 'ap.bill.create'
@@ -13228,6 +13236,7 @@ export type KernelNativeCommandType =
   | 'wishlists.convert_and_clear'
   | 'wishlists.create'
   | 'wishlists.remove_item'
+  | 'x402.intent.cancel'
   | 'x402.settle'
   | 'zone_shipping_methods.create'
 

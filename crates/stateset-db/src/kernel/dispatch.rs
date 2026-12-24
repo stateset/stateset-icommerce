@@ -427,6 +427,21 @@ macro_rules! dispatch {
             "print.job.complete" => {
                 $run!(ConfirmPrintJob, execute_complete_print_job, execute_complete_print_job_async)
             }
+            "a2a.credit_terms.charge" => $run!(
+                A2ACreditMovementCommand,
+                execute_charge_a2a_credit_terms,
+                execute_charge_a2a_credit_terms_async
+            ),
+            "a2a.credit_terms.create" => $run!(
+                CreateA2ACreditTermsCommand,
+                execute_create_a2a_credit_terms,
+                execute_create_a2a_credit_terms_async
+            ),
+            "a2a.credit_terms.payment.record" => $run!(
+                A2ACreditMovementCommand,
+                execute_record_a2a_credit_terms_payment,
+                execute_record_a2a_credit_terms_payment_async
+            ),
             "a2a.dispute.evidence.submit" => $run!(
                 SubmitA2ADisputeEvidence,
                 execute_submit_a2a_dispute_evidence,
@@ -459,8 +474,31 @@ macro_rules! dispatch {
                 execute_release_a2a_escrow,
                 execute_release_a2a_escrow_async
             ),
+            "a2a.purchase.confirm_delivery" => $run!(
+                ConfirmA2ADeliveryCommand,
+                execute_confirm_a2a_delivery,
+                execute_confirm_a2a_delivery_async
+            ),
+            "a2a.purchase.status.update" => $run!(
+                UpdateA2APurchaseStatusCommand,
+                execute_update_a2a_purchase_status,
+                execute_update_a2a_purchase_status_async
+            ),
             "activity_logs.record" => {
                 $run!(RecordSubjectActivity, execute_record_activity, execute_record_activity_async)
+            }
+            "agent_cards.reactivate" => $run!(
+                AgentCardTarget,
+                execute_reactivate_agent_card,
+                execute_reactivate_agent_card_async
+            ),
+            "agent_cards.suspend" => $run!(
+                SuspendAgentCard,
+                execute_suspend_agent_card,
+                execute_suspend_agent_card_async
+            ),
+            "agent_cards.update" => {
+                $run!(ChangeAgentCard, execute_update_agent_card, execute_update_agent_card_async)
             }
             "ap.bill.approve" => {
                 $run!(ApproveBill, execute_approve_bill, execute_approve_bill_async)
@@ -2024,6 +2062,11 @@ macro_rules! dispatch {
                 RemoveSavedProduct,
                 execute_remove_from_wishlist,
                 execute_remove_from_wishlist_async
+            ),
+            "x402.intent.cancel" => $run!(
+                X402IntentTarget,
+                execute_cancel_x402_intent,
+                execute_cancel_x402_intent_async
             ),
             "x402.settle" => $run!(
                 SettleX402Intent,

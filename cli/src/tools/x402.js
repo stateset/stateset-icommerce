@@ -127,12 +127,27 @@ const TREASURY_MODULE = ['..', 'treasury', 'index.js'].join('/');
  *   getIntent: (intentId: string) => Promise<JsonRecord | null>,
  *   listIntents: (params: JsonRecord) => Promise<JsonRecord[]>,
  *   markSettled: (intentId: string, txHash: string, blockNumber: number) => Promise<JsonRecord>,
+ *   cancelIntent: (intentId: string) => Promise<JsonRecord>,
  *   getNextNonce: (payerAddress: string) => Promise<unknown>,
  *   getCreditBalance: (params: JsonRecord) => Promise<unknown>,
  *   getCreditAccount: (params: JsonRecord) => Promise<JsonRecord | null>,
  *   creditAccount: (params: JsonRecord) => Promise<JsonRecord>,
  *   debitAccount: (params: JsonRecord) => Promise<JsonRecord>,
  *   listCreditTransactions: (params: JsonRecord) => Promise<JsonRecord[]>,
+ *   createCreditTerms: (params: JsonRecord) => Promise<JsonRecord>,
+ *   getCreditTerms: (tenantId: string, id: string) => Promise<JsonRecord | null>,
+ *   listCreditTerms: (filter: JsonRecord) => Promise<JsonRecord[]>,
+ *   chargeCreditTerms: (params: JsonRecord) => Promise<JsonRecord>,
+ *   recordCreditTermsPayment: (params: JsonRecord) => Promise<JsonRecord>,
+ *   listCreditTermsEntries: (tenantId: string, termsId: string) => Promise<JsonRecord[]>,
+ *   getAgentMessage: (tenantId: string, id: string) => Promise<JsonRecord | null>,
+ *   updatePurchaseStatus: (id: string, status: string) => Promise<JsonRecord>,
+ *   confirmDelivery: (
+ *     purchaseId: string,
+ *     signature: string,
+ *     rating?: number,
+ *     feedback?: string,
+ *   ) => Promise<JsonRecord>,
  * }} CommerceX402ApiLike
  * @typedef {{ x402?: CommerceX402ApiLike | (() => CommerceX402ApiLike) }} CommerceLike
  * @typedef {{
@@ -2055,6 +2070,350 @@ export const x402Tools = [
         success: true,
         count: txns.length,
         transactions: txns.map((txn) => normalizeCreditTransaction(txn)),
+      };
+    },
+  },
+
+  {
+    name: 'x402_cancel_intent',
+    description:
+      'Cancel a created or signed x402 payment intent and release any cart/order claims.',
+    inputSchema: {
+      intentId: z.string().uuid().describe('Payment intent ID to cancel'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Cancelling x402 intent requires --apply flag.',
+          wouldCancel: { intentId: params.intentId },
+        };
+      }
+      const x402 = getX402Api(commerce);
+      const cancelled = normalizeIntent(await x402.cancelIntent(params.intentId));
+      return {
+        success: true,
+        message: 'x402 payment intent cancelled.',
+        intent: cancelled,
+      };
+    },
+  },
+
+  // A2A Credit Terms (Net-15/30/60/90 bilateral agent credit lines)
+  {
+    name: 'x402_create_credit_terms',
+    description: 'Create bilateral A2A credit terms (Net-15/30/60/90) between two agents.',
+    inputSchema: {
+      tenantId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Tenant ID (derived from kernel principal in strict mode; default: "default")'),
+      creditorAgentId: z.string().min(1).describe('Creditor agent identifier'),
+      debtorAgentId: z.string().min(1).describe('Debtor agent identifier'),
+      creditLimit: z
+        .union([z.string().min(1), z.number().positive()])
+        .describe('Exact decimal credit limit (e.g., "1000.00")'),
+      currency: z.string().min(1).optional().describe('ISO currency code (default: USD)'),
+      paymentTerms: z
+        .enum(['prepaid', 'net_15', 'net_30', 'net_60', 'net_90'])
+        .optional()
+        .describe('Payment terms schedule (default: net_30)'),
+      minTrustTier: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Minimum trust tier required (default: standard)'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Creating A2A credit terms requires --apply flag.',
+          wouldCreate: {
+            creditorAgentId: params.creditorAgentId,
+            debtorAgentId: params.debtorAgentId,
+            creditLimit: String(params.creditLimit),
+          },
+        };
+      }
+      const x402 = getX402Api(commerce);
+      const terms = await x402.createCreditTerms({
+        tenantId: params.tenantId || 'default',
+        creditorAgentId: params.creditorAgentId,
+        debtorAgentId: params.debtorAgentId,
+        creditLimit: String(params.creditLimit),
+        currency: params.currency,
+        paymentTerms: params.paymentTerms,
+        minTrustTier: params.minTrustTier,
+      });
+      return {
+        success: true,
+        message: 'A2A credit terms created.',
+        terms,
+      };
+    },
+  },
+
+  {
+    name: 'x402_get_credit_terms',
+    description: 'Get bilateral A2A credit terms by ID.',
+    inputSchema: {
+      termsId: z.string().uuid().describe('Credit terms ID'),
+      tenantId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Tenant ID (scoped to kernel principal in strict mode; default: "default")'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const x402 = getX402Api(commerce);
+      const terms = await x402.getCreditTerms(params.tenantId || 'default', params.termsId);
+      if (!terms) {
+        return { success: false, error: 'Credit terms not found' };
+      }
+      return { success: true, terms };
+    },
+  },
+
+  {
+    name: 'x402_list_credit_terms',
+    description: 'List bilateral A2A credit terms for a tenant.',
+    inputSchema: {
+      tenantId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Tenant ID (scoped to kernel principal in strict mode; default: "default")'),
+      creditorAgentId: z.string().optional().describe('Filter by creditor agent ID'),
+      debtorAgentId: z.string().optional().describe('Filter by debtor agent ID'),
+      status: z
+        .enum(['active', 'suspended', 'closed', 'defaulted'])
+        .optional()
+        .describe('Filter by credit terms status'),
+      limit: z.number().int().min(1).max(1000).optional().describe('Maximum results (default: 50)'),
+      offset: z.number().int().min(0).optional().describe('Pagination offset (default: 0)'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const x402 = getX402Api(commerce);
+      const terms = await x402.listCreditTerms({
+        tenantId: params.tenantId || 'default',
+        creditorAgentId: params.creditorAgentId,
+        debtorAgentId: params.debtorAgentId,
+        status: params.status,
+        limit: params.limit ?? 50,
+        offset: params.offset ?? 0,
+      });
+      return {
+        success: true,
+        count: terms.length,
+        terms,
+      };
+    },
+  },
+
+  {
+    name: 'x402_charge_credit_terms',
+    description: 'Draw a charge against an active A2A credit terms line.',
+    inputSchema: {
+      termsId: z.string().uuid().describe('Credit terms ID'),
+      amount: z
+        .union([z.string().min(1), z.number().positive()])
+        .describe('Exact decimal charge amount'),
+      tenantId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Tenant ID (derived from kernel principal in strict mode; default: "default")'),
+      referenceId: z.string().optional().describe('Optional external reference ID'),
+      notes: z.string().optional().describe('Optional ledger entry notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Charging A2A credit terms requires --apply flag.',
+          wouldCharge: { termsId: params.termsId, amount: String(params.amount) },
+        };
+      }
+      const x402 = getX402Api(commerce);
+      const movement = await x402.chargeCreditTerms({
+        tenantId: params.tenantId || 'default',
+        termsId: params.termsId,
+        amount: String(params.amount),
+        referenceId: params.referenceId,
+        notes: params.notes,
+      });
+      return {
+        success: true,
+        message: 'A2A credit terms charged.',
+        movement,
+      };
+    },
+  },
+
+  {
+    name: 'x402_record_credit_terms_payment',
+    description: 'Record a payment reducing the outstanding balance on an A2A credit terms line.',
+    inputSchema: {
+      termsId: z.string().uuid().describe('Credit terms ID'),
+      amount: z
+        .union([z.string().min(1), z.number().positive()])
+        .describe('Exact decimal payment amount'),
+      tenantId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Tenant ID (derived from kernel principal in strict mode; default: "default")'),
+      referenceId: z.string().optional().describe('Optional external payment reference ID'),
+      notes: z.string().optional().describe('Optional payment notes'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Recording A2A credit terms payment requires --apply flag.',
+          wouldPay: { termsId: params.termsId, amount: String(params.amount) },
+        };
+      }
+      const x402 = getX402Api(commerce);
+      const movement = await x402.recordCreditTermsPayment({
+        tenantId: params.tenantId || 'default',
+        termsId: params.termsId,
+        amount: String(params.amount),
+        referenceId: params.referenceId,
+        notes: params.notes,
+      });
+      return {
+        success: true,
+        message: 'A2A credit terms payment recorded.',
+        movement,
+      };
+    },
+  },
+
+  {
+    name: 'x402_list_credit_terms_entries',
+    description: 'List journal ledger entries for an A2A credit terms line.',
+    inputSchema: {
+      termsId: z.string().uuid().describe('Credit terms ID'),
+      tenantId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Tenant ID (scoped to kernel principal in strict mode; default: "default")'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const x402 = getX402Api(commerce);
+      const entries = await x402.listCreditTermsEntries(
+        params.tenantId || 'default',
+        params.termsId,
+      );
+      return {
+        success: true,
+        count: entries.length,
+        entries,
+      };
+    },
+  },
+
+  {
+    name: 'x402_get_agent_message',
+    description: 'Get a durable A2A agent message by ID.',
+    inputSchema: {
+      messageId: z.string().uuid().describe('Agent message ID'),
+      tenantId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Tenant ID (scoped to kernel principal in strict mode; default: "default")'),
+    },
+    permission: 'read',
+    handler: async ({ commerce, params }) => {
+      const x402 = getX402Api(commerce);
+      const message = await x402.getAgentMessage(params.tenantId || 'default', params.messageId);
+      if (!message) {
+        return { success: false, error: 'Agent message not found' };
+      }
+      return { success: true, message };
+    },
+  },
+
+  {
+    name: 'x402_update_purchase_status',
+    description: 'Transition the fulfillment lifecycle status of an A2A purchase.',
+    inputSchema: {
+      purchaseId: z.string().uuid().describe('A2A purchase ID'),
+      status: z
+        .enum([
+          'initiated',
+          'payment_pending',
+          'paid',
+          'fulfilling',
+          'shipped',
+          'delivered',
+          'completed',
+          'cancelled',
+          'disputed',
+        ])
+        .describe('Target purchase status'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Updating A2A purchase status requires --apply flag.',
+          wouldUpdate: { purchaseId: params.purchaseId, status: params.status },
+        };
+      }
+      const x402 = getX402Api(commerce);
+      const purchase = await x402.updatePurchaseStatus(params.purchaseId, params.status);
+      return {
+        success: true,
+        message: 'A2A purchase status updated.',
+        purchase,
+      };
+    },
+  },
+
+  {
+    name: 'x402_confirm_delivery',
+    description:
+      'Confirm delivery of a shipped or delivered A2A purchase with buyer signature and optional rating/feedback.',
+    inputSchema: {
+      purchaseId: z.string().uuid().describe('A2A purchase ID'),
+      signature: z.string().min(1).describe('Buyer delivery confirmation signature'),
+      rating: z.number().int().min(1).max(5).optional().describe('Optional seller rating (1-5)'),
+      feedback: z.string().optional().describe('Optional delivery feedback'),
+    },
+    permission: 'write',
+    handler: async ({ commerce, params, allowApply }) => {
+      if (!allowApply) {
+        return {
+          success: false,
+          error: 'Confirming A2A purchase delivery requires --apply flag.',
+          wouldConfirm: { purchaseId: params.purchaseId, rating: params.rating ?? null },
+        };
+      }
+      const x402 = getX402Api(commerce);
+      const purchase = await x402.confirmDelivery(
+        params.purchaseId,
+        params.signature,
+        params.rating,
+        params.feedback,
+      );
+      return {
+        success: true,
+        message: 'A2A purchase delivery confirmed.',
+        purchase,
       };
     },
   },

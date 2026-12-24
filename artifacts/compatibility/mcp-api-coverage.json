@@ -4,7 +4,7 @@
     "coverageModel": "cli/src/coverage/mcp-api-coverage.js"
   },
   "totalDomainModules": 89,
-  "totalDomainTools": 1199,
+  "totalDomainTools": 1212,
   "totalCommerceGetters": 70,
   "mappedCommerceGetters": 70,
   "uncoveredCommerceGetters": [],
@@ -358,27 +358,13 @@
     {
       "getter": "x402",
       "module": "x402",
-      "toolCount": 14
+      "toolCount": 24
     }
   ],
   "totalAuditedClasses": 32,
   "totalAuditedMethods": 809,
-  "mappedAuditedMethods": 796,
-  "uncoveredAuditedMethods": [
-    "X402.cancelIntent",
-    "X402.chargeCreditTerms",
-    "X402.confirmDelivery",
-    "X402.createCreditTerms",
-    "X402.getAgentMessage",
-    "X402.getCreditTerms",
-    "X402.listCreditTerms",
-    "X402.listCreditTermsEntries",
-    "X402.reactivateAgent",
-    "X402.recordCreditTermsPayment",
-    "X402.suspendAgent",
-    "X402.updateAgent",
-    "X402.updatePurchaseStatus"
-  ],
+  "mappedAuditedMethods": 809,
+  "uncoveredAuditedMethods": [],
   "staleAuditedMethodMappings": [],
   "invalidAuditedToolReferences": [],
   "auditedClasses": [
@@ -633,25 +619,11 @@
     {
       "className": "X402",
       "methodCount": 60,
-      "mappedMethodCount": 47,
-      "uncoveredMethods": [
-        "cancelIntent",
-        "chargeCreditTerms",
-        "confirmDelivery",
-        "createCreditTerms",
-        "getAgentMessage",
-        "getCreditTerms",
-        "listCreditTerms",
-        "listCreditTermsEntries",
-        "reactivateAgent",
-        "recordCreditTermsPayment",
-        "suspendAgent",
-        "updateAgent",
-        "updatePurchaseStatus"
-      ],
+      "mappedMethodCount": 60,
+      "uncoveredMethods": [],
       "staleMappedMethods": [],
       "invalidToolReferences": []
     }
   ],
-  "fullyCovered": false
+  "fullyCovered": true
 }

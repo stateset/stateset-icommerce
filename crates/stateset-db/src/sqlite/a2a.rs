@@ -667,6 +667,145 @@ impl SqliteA2ARepository {
             None => Ok(None),
         }
     }
+
+    pub(super) fn update_purchase_status_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        status: PurchaseStatus,
+    ) -> Result<A2APurchase> {
+        let existing = Self::get_purchase_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+
+        if !Self::is_valid_purchase_status_transition(existing.status, status) {
+            return Err(CommerceError::ValidationError(format!(
+                "invalid purchase status transition: {:?} -> {:?}",
+                existing.status, status
+            )));
+        }
+
+        if existing.status == status {
+            return Ok(existing);
+        }
+
+        let affected = tx
+            .execute(
+                "UPDATE a2a_purchases SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    status.to_string(),
+                    Utc::now().to_rfc3339(),
+                    id.to_string(),
+                    existing.status.to_string(),
+                ],
+            )
+            .map_err(map_db_error)?;
+
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "a2a purchase {id} changed status concurrently; cannot move to {status:?}"
+            )));
+        }
+
+        let updated = Self::get_purchase_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_purchase.status_changed",
+                aggregate_type: "a2a_purchase",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
+
+    pub(super) fn confirm_delivery_tx(
+        tx: &rusqlite::Transaction<'_>,
+        purchase_id: Uuid,
+        signature: &str,
+        rating: Option<u8>,
+        feedback: Option<&str>,
+    ) -> Result<A2APurchase> {
+        if signature.trim().is_empty() {
+            return Err(CommerceError::InvalidInput {
+                field: "signature".to_string(),
+                message: "signature cannot be empty".to_string(),
+            });
+        }
+
+        let existing = Self::get_purchase_on(tx, purchase_id)?.ok_or(CommerceError::NotFound)?;
+        match existing.status {
+            PurchaseStatus::Shipped | PurchaseStatus::Delivered => {}
+            PurchaseStatus::Completed => {
+                return Err(CommerceError::Conflict(format!(
+                    "delivery already confirmed for purchase {purchase_id}"
+                )));
+            }
+            PurchaseStatus::Cancelled | PurchaseStatus::Disputed => {
+                return Err(CommerceError::ValidationError(
+                    "cannot confirm delivery for cancelled purchase".to_string(),
+                ));
+            }
+            _ => {
+                return Err(CommerceError::ValidationError(
+                    "purchase must be shipped before confirming delivery".to_string(),
+                ));
+            }
+        }
+
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let delivered_at = existing.delivered_at.unwrap_or(now);
+
+        let affected = tx
+            .execute(
+                "UPDATE a2a_purchases
+                 SET status = ?, delivered_at = ?, delivery_confirmed_at = ?, delivery_confirmation_signature = ?,
+                     buyer_rating = COALESCE(?, buyer_rating), buyer_feedback = COALESCE(?, buyer_feedback), updated_at = ?
+                 WHERE id = ? AND status = ?",
+                rusqlite::params![
+                    PurchaseStatus::Completed.to_string(),
+                    delivered_at.to_rfc3339(),
+                    now_str,
+                    signature,
+                    rating.map(i64::from),
+                    feedback,
+                    now_str,
+                    purchase_id.to_string(),
+                    existing.status.to_string(),
+                ],
+            )
+            .map_err(map_db_error)?;
+
+        if affected != 1 {
+            return Err(CommerceError::Conflict(format!(
+                "a2a purchase {purchase_id} changed status concurrently; cannot confirm delivery"
+            )));
+        }
+
+        let updated = Self::get_purchase_on(tx, purchase_id)?.ok_or(CommerceError::NotFound)?;
+        let id_str = purchase_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_purchase.delivery_confirmed",
+                aggregate_type: "a2a_purchase",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "purchase_id": id_str,
+                    "previous_status": existing.status.to_string(),
+                    "status": updated.status.to_string(),
+                    "buyer_rating": updated.buyer_rating,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
 }
 
 impl A2ACommerceRepository for SqliteA2ARepository {
@@ -1051,53 +1190,7 @@ impl A2ACommerceRepository for SqliteA2ARepository {
         // `Cancelled` from the same `Shipped` snapshot has exactly one winner.
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let existing = Self::get_purchase_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-
-        if !Self::is_valid_purchase_status_transition(existing.status, status) {
-            return Err(CommerceError::ValidationError(format!(
-                "invalid purchase status transition: {:?} -> {:?}",
-                existing.status, status
-            )));
-        }
-
-        if existing.status == status {
-            return Ok(existing);
-        }
-
-        let affected = tx
-            .execute(
-                "UPDATE a2a_purchases SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    status.to_string(),
-                    Utc::now().to_rfc3339(),
-                    id.to_string(),
-                    existing.status.to_string(),
-                ],
-            )
-            .map_err(map_db_error)?;
-
-        if affected != 1 {
-            return Err(CommerceError::Conflict(format!(
-                "a2a purchase {id} changed status concurrently; cannot move to {status:?}"
-            )));
-        }
-
-        let updated = Self::get_purchase_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        let id_str = id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "a2a_purchase.status_changed",
-                aggregate_type: "a2a_purchase",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "previous_status": existing.status.to_string(),
-                    "status": updated.status.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let updated = Self::update_purchase_status_tx(&tx, id, status)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -1181,88 +1274,9 @@ impl A2ACommerceRepository for SqliteA2ARepository {
         rating: Option<u8>,
         feedback: Option<&str>,
     ) -> Result<A2APurchase> {
-        if signature.trim().is_empty() {
-            return Err(CommerceError::InvalidInput {
-                field: "signature".to_string(),
-                message: "signature cannot be empty".to_string(),
-            });
-        }
-
-        // Confirming delivery is a ONE-SHOT `Shipped | Delivered -> Completed`
-        // transition. It used to be repeatable from `Completed` (rewriting the
-        // delivery signature and rating each time) and its UPDATE carried no
-        // status predicate, so a confirm racing a cancel could resurrect a
-        // cancelled purchase to `Completed`. The rating/feedback are recorded
-        // with the confirmation and cannot be revised through this path.
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let existing = Self::get_purchase_on(&tx, purchase_id)?.ok_or(CommerceError::NotFound)?;
-        match existing.status {
-            PurchaseStatus::Shipped | PurchaseStatus::Delivered => {}
-            PurchaseStatus::Completed => {
-                return Err(CommerceError::Conflict(format!(
-                    "delivery already confirmed for purchase {purchase_id}"
-                )));
-            }
-            PurchaseStatus::Cancelled | PurchaseStatus::Disputed => {
-                return Err(CommerceError::ValidationError(
-                    "cannot confirm delivery for cancelled purchase".to_string(),
-                ));
-            }
-            _ => {
-                return Err(CommerceError::ValidationError(
-                    "purchase must be shipped before confirming delivery".to_string(),
-                ));
-            }
-        }
-
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let delivered_at = existing.delivered_at.unwrap_or(now);
-
-        let affected = tx
-            .execute(
-                "UPDATE a2a_purchases
-                 SET status = ?, delivered_at = ?, delivery_confirmed_at = ?, delivery_confirmation_signature = ?,
-                     buyer_rating = COALESCE(?, buyer_rating), buyer_feedback = COALESCE(?, buyer_feedback), updated_at = ?
-                 WHERE id = ? AND status = ?",
-                rusqlite::params![
-                    PurchaseStatus::Completed.to_string(),
-                    delivered_at.to_rfc3339(),
-                    now_str,
-                    signature,
-                    rating.map(i64::from),
-                    feedback,
-                    now_str,
-                    purchase_id.to_string(),
-                    existing.status.to_string(),
-                ],
-            )
-            .map_err(map_db_error)?;
-
-        if affected != 1 {
-            return Err(CommerceError::Conflict(format!(
-                "a2a purchase {purchase_id} changed status concurrently; cannot confirm delivery"
-            )));
-        }
-
-        let updated = Self::get_purchase_on(&tx, purchase_id)?.ok_or(CommerceError::NotFound)?;
-        let id_str = purchase_id.to_string();
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "a2a_purchase.delivery_confirmed",
-                aggregate_type: "a2a_purchase",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "purchase_id": id_str,
-                    "previous_status": existing.status.to_string(),
-                    "status": updated.status.to_string(),
-                    "buyer_rating": updated.buyer_rating,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let updated = Self::confirm_delivery_tx(&tx, purchase_id, signature, rating, feedback)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }

@@ -129,13 +129,12 @@ impl PgA2ACreditTermsRepository {
         Ok(())
     }
 
-    async fn apply_movement(
-        &self,
+    pub(super) async fn apply_movement_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
         input: A2ACreditMovement,
         entry_type: A2ACreditEntryType,
     ) -> Result<(A2ACreditTerms, A2ACreditEntry)> {
         Self::validate_amount(input.amount)?;
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let terms = Self::fetch_terms(tx.as_mut(), &input.tenant_id, input.terms_id, true)
             .await?
             .ok_or(CommerceError::NotFound)?;
@@ -255,11 +254,24 @@ impl PgA2ACreditTermsRepository {
             },
         )
         .await?;
-        tx.commit().await.map_err(map_db_error)?;
         Ok((updated, entry))
     }
 
-    pub async fn create_terms_async(&self, input: CreateA2ACreditTerms) -> Result<A2ACreditTerms> {
+    async fn apply_movement(
+        &self,
+        input: A2ACreditMovement,
+        entry_type: A2ACreditEntryType,
+    ) -> Result<(A2ACreditTerms, A2ACreditEntry)> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = Self::apply_movement_tx(&mut tx, input, entry_type).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn create_terms_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        input: CreateA2ACreditTerms,
+    ) -> Result<A2ACreditTerms> {
         if input.tenant_id.trim().is_empty() {
             return Err(CommerceError::ValidationError("tenant_id is required".to_string()));
         }
@@ -293,7 +305,6 @@ impl PgA2ACreditTermsRepository {
             created_at: now,
             updated_at: now,
         };
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let rows = sqlx::query(
             "INSERT INTO a2a_credit_terms (
                 id, tenant_id, creditor_agent_id, debtor_agent_id, credit_limit,
@@ -342,6 +353,12 @@ impl PgA2ACreditTermsRepository {
             },
         )
         .await?;
+        Ok(terms)
+    }
+
+    pub async fn create_terms_async(&self, input: CreateA2ACreditTerms) -> Result<A2ACreditTerms> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let terms = Self::create_terms_tx(&mut tx, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(terms)
     }

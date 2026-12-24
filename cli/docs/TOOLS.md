@@ -5,26 +5,26 @@
 
 Source of truth: `cli/src/tools/domain-registry.js` (tools) and `cli/src/tools/tool-tiers.js` (tiers).
 
-**1199 tools** across **89 domains**, plus 15 agentic runtime tools.
+**1212 tools** across **89 domains**, plus 15 agentic runtime tools.
 
 ## Stability tiers
 
 | Tier | Tools | Meaning |
 | --- | ---: | --- |
 | core | 225 | The default MCP surface (no `--profile`). Smoke-gated: every tool works or refuses cleanly on a fresh store, with no backlog. |
-| extended | 723 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
-| experimental | 266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
+| extended | 733 | Real, specialised domains (finance, manufacturing, WMS, B2B, engagement). Opt in with `--profile` or `--domains`. |
+| experimental | 269 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete. Only `--profile all`, a curated profile naming the domain, or `--domains`. |
 
 ## Profiles
 
 | Profile | Tools | Domains |
 | --- | ---: | --- |
-| all | 1214 | every domain |
+| all | 1227 | every domain |
 | checkout | 177 | products, customers, carts, orders, payments, inventory, shipments, returns, tax |
 | core (default) | 225 | customers, orders, products, inventory, returns, carts, analytics, tax, promotions, payments, shipments, gift-cards, store-credits, explain, simulations |
 | operations | 339 | inventory, simulations, manufacturing, shipments, suppliers, warranties, warehouse, receiving, fulfillment, quality, lots, serials, cycle-counts, transfer-orders, production-batches, supplier-skus, inbound-shipments, backorders, vendor-returns |
 | finance | 226 | payments, invoices, treasury, accounts-payable, accounts-receivable, cost-accounting, credit, general-ledger, fixed-assets, revenue-recognition, prepayments, vendor-credits, payment-obligations |
-| agents | 269 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
+| agents | 282 | simulations, agent-runtime, agent-cards, agent-receipt, a2a, a2a-platform, a2a-automation, a2a-observability, a2a-intelligence, x402, stablecoin, erc8004, treasury, payment-obligations, proofs, audit, policies |
 
 `core` is exactly the core tier, agentic runtime tools included. The curated profiles
 expose every tool in their domains, whatever its tier, plus the agentic runtime tools.
@@ -51,8 +51,8 @@ expose every tool in their domains, whatever its tier, plus the agentic runtime 
 | [stablecoin](#stablecoin) | experimental | 4 |
 | [treasury](#treasury) | experimental | 6 |
 | [erc8004](#erc8004) | experimental | 5 |
-| [x402](#x402) | experimental + extended | 14 |
-| [agent-cards](#agent-cards) | experimental | 5 |
+| [x402](#x402) | experimental + extended | 24 |
+| [agent-cards](#agent-cards) | experimental | 8 |
 | [a2a](#a2a) | experimental | 59 |
 | [agent-runtime](#agent-runtime) | experimental | 29 |
 | [shipments](#shipments) | core | 21 |
@@ -547,6 +547,16 @@ Tier: **experimental + extended**
 | `x402_credit_deposit` | extended | write | Credit (deposit) x402 balance for metered usage. Requires --apply. |
 | `x402_credit_debit` | extended | write | Debit x402 balance for metered usage. Requires --apply. |
 | `x402_credit_transactions` | extended | read | List x402 credit ledger transactions. |
+| `x402_cancel_intent` | extended | write | Cancel a created or signed x402 payment intent and release any cart/order claims. |
+| `x402_create_credit_terms` | extended | write | Create bilateral A2A credit terms (Net-15/30/60/90) between two agents. |
+| `x402_get_credit_terms` | extended | read | Get bilateral A2A credit terms by ID. |
+| `x402_list_credit_terms` | extended | read | List bilateral A2A credit terms for a tenant. |
+| `x402_charge_credit_terms` | extended | write | Draw a charge against an active A2A credit terms line. |
+| `x402_record_credit_terms_payment` | extended | write | Record a payment reducing the outstanding balance on an A2A credit terms line. |
+| `x402_list_credit_terms_entries` | extended | read | List journal ledger entries for an A2A credit terms line. |
+| `x402_get_agent_message` | extended | read | Get a durable A2A agent message by ID. |
+| `x402_update_purchase_status` | extended | write | Transition the fulfillment lifecycle status of an A2A purchase. |
+| `x402_confirm_delivery` | extended | write | Confirm delivery of a shipped or delivered A2A purchase with buyer signature and optional rating/feedback. |
 
 ## agent-cards
 
@@ -559,6 +569,9 @@ Tier: **experimental** — agent-to-agent discovery; depends on the A2A wallet i
 | `get_agent_card` | experimental | read | Get details of a registered AI agent card. |
 | `verify_agent` | experimental | write | Verify an AI agent card (admin operation). Upgrades trust level to Verified. |
 | `list_agent_cards` | experimental | read | List all registered AI agent cards. |
+| `update_agent_card` | experimental | write | Update an existing AI agent card (capabilities, limits, endpoint, or metadata). |
+| `suspend_agent_card` | experimental | write | Suspend an active AI agent card with a recorded reason. |
+| `reactivate_agent_card` | experimental | write | Reactivate a suspended AI agent card. |
 
 ## a2a
 

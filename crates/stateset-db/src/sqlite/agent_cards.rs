@@ -122,6 +122,173 @@ impl SqliteAgentCardRepository {
             )?,
         })
     }
+
+    pub(super) fn update_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        input: UpdateAgentCard,
+    ) -> Result<AgentCard> {
+        let id_str = id.to_string();
+
+        let networks_json = input
+            .supported_networks
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| CommerceError::Internal(e.to_string()))?;
+        let assets_json = input
+            .supported_assets
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| CommerceError::Internal(e.to_string()))?;
+        // `Some(vec![])` still means "clear the column", so the skills write is
+        // driven by an explicit "was it named" flag rather than COALESCE.
+        let skills_named = input.a2a_skills.is_some();
+        let skills_json = match input.a2a_skills.as_ref() {
+            Some(skills) if !skills.is_empty() => Some(
+                serde_json::to_string(skills)
+                    .map_err(|e| CommerceError::Internal(e.to_string()))?,
+            ),
+            _ => None,
+        };
+
+        let rows = tx
+            .execute(
+                "UPDATE agent_cards SET
+                name = COALESCE(?1, name),
+                description = COALESCE(?2, description),
+                supported_networks = COALESCE(?3, supported_networks),
+                supported_assets = COALESCE(?4, supported_assets),
+                a2a_skills = CASE WHEN ?5 THEN ?6 ELSE a2a_skills END,
+                trust_level = COALESCE(?7, trust_level),
+                endpoint_url = COALESCE(?8, endpoint_url),
+                endpoint_protocol = COALESCE(?9, endpoint_protocol),
+                merchant_id = COALESCE(?10, merchant_id),
+                merchant_name = COALESCE(?11, merchant_name),
+                business_category = COALESCE(?12, business_category),
+                max_transaction_amount = COALESCE(?13, max_transaction_amount),
+                daily_volume_limit = COALESCE(?14, daily_volume_limit),
+                requires_kyc = COALESCE(?15, requires_kyc),
+                active = COALESCE(?16, active),
+                metadata = COALESCE(?17, metadata),
+                updated_at = ?18
+             WHERE id = ?19",
+                rusqlite::params![
+                    input.name,
+                    input.description,
+                    networks_json,
+                    assets_json,
+                    i32::from(skills_named),
+                    skills_json,
+                    input.trust_level.map(|level| level.to_string()),
+                    input.endpoint_url,
+                    input.endpoint_protocol,
+                    input.merchant_id,
+                    input.merchant_name,
+                    input.business_category,
+                    input.max_transaction_amount.map(|n| n as i64),
+                    input.daily_volume_limit.map(|n| n as i64),
+                    input.requires_kyc.map(i32::from),
+                    input.active.map(i32::from),
+                    input.metadata,
+                    Utc::now().to_rfc3339(),
+                    &id_str,
+                ],
+            )
+            .map_err(map_db_error)?;
+
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let updated = Self::get_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.updated",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "name": updated.name,
+                    "trust_level": updated.trust_level.to_string(),
+                    "active": updated.active,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
+
+    pub(super) fn suspend_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        reason: &str,
+    ) -> Result<AgentCard> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+
+        let rows = tx
+            .execute(
+                "UPDATE agent_cards SET
+                    active = 0, suspended_at = ?, suspension_reason = ?, updated_at = ?
+                 WHERE id = ?",
+                rusqlite::params![&now, reason, &now, &id_str],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let updated = Self::get_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.suspended",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "active": false,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
+
+    pub(super) fn reactivate_tx(tx: &rusqlite::Transaction<'_>, id: Uuid) -> Result<AgentCard> {
+        let id_str = id.to_string();
+
+        let rows = tx
+            .execute(
+                "UPDATE agent_cards SET
+                    active = 1, suspended_at = NULL, suspension_reason = NULL, updated_at = ?
+                 WHERE id = ?",
+                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::NotFound);
+        }
+
+        let updated = Self::get_on(tx, id)?.ok_or(CommerceError::NotFound)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "agent_card.reactivated",
+                aggregate_type: "agent_card",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "active": true,
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(updated)
+    }
 }
 
 impl AgentCardRepository for SqliteAgentCardRepository {
@@ -242,96 +409,7 @@ impl AgentCardRepository for SqliteAgentCardRepository {
     fn update(&self, id: Uuid, input: UpdateAgentCard) -> Result<AgentCard> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id_str = id.to_string();
-
-        let networks_json = input
-            .supported_networks
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| CommerceError::Internal(e.to_string()))?;
-        let assets_json = input
-            .supported_assets
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| CommerceError::Internal(e.to_string()))?;
-        // `Some(vec![])` still means "clear the column", so the skills write is
-        // driven by an explicit "was it named" flag rather than COALESCE.
-        let skills_named = input.a2a_skills.is_some();
-        let skills_json = match input.a2a_skills.as_ref() {
-            Some(skills) if !skills.is_empty() => Some(
-                serde_json::to_string(skills)
-                    .map_err(|e| CommerceError::Internal(e.to_string()))?,
-            ),
-            _ => None,
-        };
-
-        let rows = tx
-            .execute(
-                "UPDATE agent_cards SET
-                name = COALESCE(?1, name),
-                description = COALESCE(?2, description),
-                supported_networks = COALESCE(?3, supported_networks),
-                supported_assets = COALESCE(?4, supported_assets),
-                a2a_skills = CASE WHEN ?5 THEN ?6 ELSE a2a_skills END,
-                trust_level = COALESCE(?7, trust_level),
-                endpoint_url = COALESCE(?8, endpoint_url),
-                endpoint_protocol = COALESCE(?9, endpoint_protocol),
-                merchant_id = COALESCE(?10, merchant_id),
-                merchant_name = COALESCE(?11, merchant_name),
-                business_category = COALESCE(?12, business_category),
-                max_transaction_amount = COALESCE(?13, max_transaction_amount),
-                daily_volume_limit = COALESCE(?14, daily_volume_limit),
-                requires_kyc = COALESCE(?15, requires_kyc),
-                active = COALESCE(?16, active),
-                metadata = COALESCE(?17, metadata),
-                updated_at = ?18
-             WHERE id = ?19",
-                rusqlite::params![
-                    input.name,
-                    input.description,
-                    networks_json,
-                    assets_json,
-                    i32::from(skills_named),
-                    skills_json,
-                    input.trust_level.map(|level| level.to_string()),
-                    input.endpoint_url,
-                    input.endpoint_protocol,
-                    input.merchant_id,
-                    input.merchant_name,
-                    input.business_category,
-                    input.max_transaction_amount.map(|n| n as i64),
-                    input.daily_volume_limit.map(|n| n as i64),
-                    input.requires_kyc.map(i32::from),
-                    input.active.map(i32::from),
-                    input.metadata,
-                    Utc::now().to_rfc3339(),
-                    &id_str,
-                ],
-            )
-            .map_err(map_db_error)?;
-
-        if rows != 1 {
-            return Err(CommerceError::NotFound);
-        }
-
-        let updated = Self::get_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "agent_card.updated",
-                aggregate_type: "agent_card",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "name": updated.name,
-                    "trust_level": updated.trust_level.to_string(),
-                    "active": updated.active,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let updated = Self::update_tx(&tx, id, input)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -536,35 +614,7 @@ impl AgentCardRepository for SqliteAgentCardRepository {
     fn suspend(&self, id: Uuid, reason: &str) -> Result<AgentCard> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id_str = id.to_string();
-        let now = Utc::now().to_rfc3339();
-
-        let rows = tx
-            .execute(
-                "UPDATE agent_cards SET
-                    active = 0, suspended_at = ?, suspension_reason = ?, updated_at = ?
-                 WHERE id = ?",
-                rusqlite::params![&now, reason, &now, &id_str],
-            )
-            .map_err(map_db_error)?;
-        if rows != 1 {
-            return Err(CommerceError::NotFound);
-        }
-
-        let updated = Self::get_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "agent_card.suspended",
-                aggregate_type: "agent_card",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "active": false,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let updated = Self::suspend_tx(&tx, id, reason)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }
@@ -572,34 +622,7 @@ impl AgentCardRepository for SqliteAgentCardRepository {
     fn reactivate(&self, id: Uuid) -> Result<AgentCard> {
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let id_str = id.to_string();
-
-        let rows = tx
-            .execute(
-                "UPDATE agent_cards SET
-                    active = 1, suspended_at = NULL, suspension_reason = NULL, updated_at = ?
-                 WHERE id = ?",
-                rusqlite::params![Utc::now().to_rfc3339(), &id_str],
-            )
-            .map_err(map_db_error)?;
-        if rows != 1 {
-            return Err(CommerceError::NotFound);
-        }
-
-        let updated = Self::get_on(&tx, id)?.ok_or(CommerceError::NotFound)?;
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "agent_card.reactivated",
-                aggregate_type: "agent_card",
-                aggregate_id: &id_str,
-                payload: serde_json::json!({
-                    "id": id_str,
-                    "active": true,
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let updated = Self::reactivate_tx(&tx, id)?;
         tx.commit().map_err(map_db_error)?;
         Ok(updated)
     }

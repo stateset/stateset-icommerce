@@ -146,14 +146,14 @@ const SAFE_EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "credit.rs",
-        "charge_credit",
+        "charge_credit_in_tx",
         "emits `credit_account.transaction_recorded` (transaction_type `charge`) \
          via `insert_transaction_with_conn` and `credit_reservation.released` via \
          `release_reservation_with_conn` in this same transaction",
     ),
     (
         "credit.rs",
-        "apply_payment",
+        "apply_payment_in_tx",
         "emits `credit_account.transaction_recorded` (transaction_type `payment`) \
          via `insert_transaction_with_conn` in this same transaction",
     ),

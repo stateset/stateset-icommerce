@@ -986,15 +986,11 @@ impl PgA2ARepository {
         row.map(Self::row_to_purchase).transpose()
     }
 
-    pub async fn update_purchase_status_async(
-        &self,
+    pub(super) async fn update_purchase_status_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
         id: Uuid,
         status: PurchaseStatus,
     ) -> Result<A2APurchase> {
-        // Same shape as `update_quote_status_async`: row lock + conditional
-        // UPDATE, so a seller's `Completed` racing a buyer's `Cancelled` from
-        // the same `Shipped` snapshot has exactly one winner.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing =
             Self::get_purchase_for_update(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)?;
 
@@ -1048,8 +1044,21 @@ impl PgA2ARepository {
                 .await
                 .map_err(map_db_error)?
                 .ok_or(CommerceError::NotFound)?;
-        tx.commit().await.map_err(map_db_error)?;
         Self::row_to_purchase(updated_row)
+    }
+
+    pub async fn update_purchase_status_async(
+        &self,
+        id: Uuid,
+        status: PurchaseStatus,
+    ) -> Result<A2APurchase> {
+        // Same shape as `update_quote_status_async`: row lock + conditional
+        // UPDATE, so a seller's `Completed` racing a buyer's `Cancelled` from
+        // the same `Shipped` snapshot has exactly one winner.
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::update_purchase_status_tx(&mut tx, id, status).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn link_purchase_to_order_async(
@@ -1124,8 +1133,8 @@ impl PgA2ARepository {
         Self::row_to_purchase(updated_row)
     }
 
-    pub async fn confirm_delivery_async(
-        &self,
+    pub(super) async fn confirm_delivery_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
         purchase_id: Uuid,
         signature: &str,
         rating: Option<u8>,
@@ -1138,13 +1147,6 @@ impl PgA2ARepository {
             });
         }
 
-        // Confirming delivery is a ONE-SHOT `Shipped | Delivered -> Completed`
-        // transition. It used to be repeatable from `Completed` (rewriting the
-        // delivery signature and rating each time) and its UPDATE carried no
-        // status predicate, so a confirm racing a cancel could resurrect a
-        // cancelled purchase to `Completed`. The rating/feedback are recorded
-        // with the confirmation and cannot be revised through this path.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
         let existing = Self::get_purchase_for_update(tx.as_mut(), purchase_id)
             .await?
             .ok_or(CommerceError::NotFound)?;
@@ -1220,6 +1222,19 @@ impl PgA2ARepository {
             },
         )
         .await?;
+        Ok(updated)
+    }
+
+    pub async fn confirm_delivery_async(
+        &self,
+        purchase_id: Uuid,
+        signature: &str,
+        rating: Option<u8>,
+        feedback: Option<&str>,
+    ) -> Result<A2APurchase> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated =
+            Self::confirm_delivery_tx(&mut tx, purchase_id, signature, rating, feedback).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(updated)
     }

@@ -1,12 +1,12 @@
 {
   "source": "cli/src/mcp-server-registry.js",
-  "totalTools": 1232,
+  "totalTools": 1245,
   "serverCount": 3,
   "servers": [
     {
       "name": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
-      "count": 1214
+      "count": 1227
     },
     {
       "name": "stateset-scaffold",
@@ -55,7 +55,7 @@
     },
     {
       "name": "agent_cards",
-      "count": 5
+      "count": 8
     },
     {
       "name": "agent_receipt",
@@ -383,7 +383,7 @@
     },
     {
       "name": "x402",
-      "count": 19
+      "count": 29
     }
   ],
   "permissions": [
@@ -397,18 +397,18 @@
     },
     {
       "name": "read",
-      "count": 571
+      "count": 575
     },
     {
       "name": "write",
-      "count": 509
+      "count": 518
     }
   ],
   "permissionCounts": {
     "admin": 128,
     "delete": 24,
-    "read": 571,
-    "write": 509
+    "read": 575,
+    "write": 518
   },
   "tools": [
     {
@@ -9061,6 +9061,15 @@
       "permission": "read"
     },
     {
+      "name": "reactivate_agent_card",
+      "description": "Reactivate a suspended AI agent card.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__reactivate_agent_card",
+      "policyDomain": "agent_cards",
+      "permission": "write"
+    },
+    {
       "name": "reactivate_credit_account",
       "description": "Reactivate a customer credit account.",
       "serverName": "stateset-commerce",
@@ -10150,6 +10159,15 @@
       "permission": "write"
     },
     {
+      "name": "suspend_agent_card",
+      "description": "Suspend an active AI agent card with a recorded reason.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__suspend_agent_card",
+      "policyDomain": "agent_cards",
+      "permission": "write"
+    },
+    {
       "name": "suspend_credit_account",
       "description": "Suspend a customer credit account.",
       "serverName": "stateset-commerce",
@@ -10418,6 +10436,15 @@
       "qualifiedName": "mcp__stateset-commerce__uninstall_wasm_connector",
       "policyDomain": "connectors",
       "permission": "delete"
+    },
+    {
+      "name": "update_agent_card",
+      "description": "Update an existing AI agent card (capabilities, limits, endpoint, or metadata).",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__update_agent_card",
+      "policyDomain": "agent_cards",
+      "permission": "write"
     },
     {
       "name": "update_average_item_cost",
@@ -11203,6 +11230,24 @@
       "permission": "admin"
     },
     {
+      "name": "x402_cancel_intent",
+      "description": "Cancel a created or signed x402 payment intent and release any cart/order claims.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_cancel_intent",
+      "policyDomain": "x402",
+      "permission": "write"
+    },
+    {
+      "name": "x402_charge_credit_terms",
+      "description": "Draw a charge against an active A2A credit terms line.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_charge_credit_terms",
+      "policyDomain": "x402",
+      "permission": "write"
+    },
+    {
       "name": "x402_circuit_status",
       "description": "Get x402 sequencer circuit breaker status: state (closed/open/half_open), failures, queue depth.",
       "serverName": "stateset-commerce",
@@ -11210,6 +11255,24 @@
       "qualifiedName": "mcp__stateset-commerce__x402_circuit_status",
       "policyDomain": "a2a_automation",
       "permission": "read"
+    },
+    {
+      "name": "x402_confirm_delivery",
+      "description": "Confirm delivery of a shipped or delivered A2A purchase with buyer signature and optional rating/feedback.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_confirm_delivery",
+      "policyDomain": "x402",
+      "permission": "write"
+    },
+    {
+      "name": "x402_create_credit_terms",
+      "description": "Create bilateral A2A credit terms (Net-15/30/60/90) between two agents.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_create_credit_terms",
+      "policyDomain": "x402",
+      "permission": "write"
     },
     {
       "name": "x402_create_payment_intent",
@@ -11266,11 +11329,29 @@
       "permission": "write"
     },
     {
+      "name": "x402_get_agent_message",
+      "description": "Get a durable A2A agent message by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_get_agent_message",
+      "policyDomain": "x402",
+      "permission": "read"
+    },
+    {
       "name": "x402_get_credit_account",
       "description": "Get the x402 credit account record for a payer address.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__x402_get_credit_account",
+      "policyDomain": "x402",
+      "permission": "read"
+    },
+    {
+      "name": "x402_get_credit_terms",
+      "description": "Get bilateral A2A credit terms by ID.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_get_credit_terms",
       "policyDomain": "x402",
       "permission": "read"
     },
@@ -11293,6 +11374,24 @@
       "permission": "read"
     },
     {
+      "name": "x402_list_credit_terms",
+      "description": "List bilateral A2A credit terms for a tenant.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_list_credit_terms",
+      "policyDomain": "x402",
+      "permission": "read"
+    },
+    {
+      "name": "x402_list_credit_terms_entries",
+      "description": "List journal ledger entries for an A2A credit terms line.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_list_credit_terms_entries",
+      "policyDomain": "x402",
+      "permission": "read"
+    },
+    {
       "name": "x402_list_intents",
       "description": "List x402 payment intents with optional filtering.",
       "serverName": "stateset-commerce",
@@ -11307,6 +11406,15 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__x402_mark_settled",
+      "policyDomain": "x402",
+      "permission": "write"
+    },
+    {
+      "name": "x402_record_credit_terms_payment",
+      "description": "Record a payment reducing the outstanding balance on an A2A credit terms line.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_record_credit_terms_payment",
       "policyDomain": "x402",
       "permission": "write"
     },
@@ -11334,6 +11442,15 @@
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__x402_sign_intent",
+      "policyDomain": "x402",
+      "permission": "write"
+    },
+    {
+      "name": "x402_update_purchase_status",
+      "description": "Transition the fulfillment lifecycle status of an A2A purchase.",
+      "serverName": "stateset-commerce",
+      "source": "cli/src/mcp-server.js",
+      "qualifiedName": "mcp__stateset-commerce__x402_update_purchase_status",
       "policyDomain": "x402",
       "permission": "write"
     },

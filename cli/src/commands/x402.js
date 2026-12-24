@@ -30,6 +30,24 @@ const ACTION_DEFS = [
   ['credit-deposit', 'x402_credit_deposit', 'Deposit credit'],
   ['credit-debit', 'x402_credit_debit', 'Debit credit'],
   ['credit-transactions', 'x402_credit_transactions', 'List credit transactions'],
+  ['cancel-intent', 'x402_cancel_intent', 'Cancel a payment intent'],
+  ['create-credit-terms', 'x402_create_credit_terms', 'Create bilateral A2A credit terms'],
+  ['get-credit-terms', 'x402_get_credit_terms', 'Get bilateral A2A credit terms'],
+  ['list-credit-terms', 'x402_list_credit_terms', 'List bilateral A2A credit terms'],
+  ['charge-credit-terms', 'x402_charge_credit_terms', 'Charge against A2A credit terms'],
+  [
+    'record-credit-terms-payment',
+    'x402_record_credit_terms_payment',
+    'Record a payment against A2A credit terms',
+  ],
+  [
+    'list-credit-terms-entries',
+    'x402_list_credit_terms_entries',
+    'List journal entries for A2A credit terms',
+  ],
+  ['get-agent-message', 'x402_get_agent_message', 'Get a durable A2A agent message'],
+  ['update-purchase-status', 'x402_update_purchase_status', 'Update A2A purchase status'],
+  ['confirm-delivery', 'x402_confirm_delivery', 'Confirm delivery of an A2A purchase'],
 ];
 
 const ACTIONS = Object.fromEntries(

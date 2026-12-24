@@ -35,7 +35,7 @@ Machine-readable output lives at `artifacts/compatibility/api-command-coverage.j
 | `accounts-payable` | custom | 10 | 2 | - |
 | `accounts-receivable` | custom | 8 | 2 | - |
 | `activity-logs` | tool-backed | 5 | 0 | - |
-| `agent-cards` | tool-backed | 5 | 2 | 5/5 |
+| `agent-cards` | tool-backed | 8 | 2 | 8/8 |
 | `agent-receipt` | tool-backed | 11 | 0 | - |
 | `agent-runtime` | tool-backed | 29 | 2 | 29/29 |
 | `analytics` | custom | 9 | 2 | - |
@@ -115,7 +115,7 @@ Machine-readable output lives at `artifacts/compatibility/api-command-coverage.j
 | `warehouse` | custom | 9 | 2 | - |
 | `warranties` | custom | 7 | 2 | - |
 | `wishlists` | tool-backed | 6 | 2 | - |
-| `x402` | tool-backed | 14 | 1 | 14/14 |
+| `x402` | tool-backed | 24 | 1 | 24/24 |
 
 ## Uncovered Tool Modules
 

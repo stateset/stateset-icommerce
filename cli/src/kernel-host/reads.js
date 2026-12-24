@@ -16,10 +16,29 @@ const runtimeReads = new Set([
   'agent_get_workflow_status',
 ]);
 const scheduleReads = new Set(['a2a_list_scheduled', 'a2a_scheduler_metrics']);
+const tenantScopedX402Reads = new Set([
+  'x402_get_credit_terms',
+  'x402_list_credit_terms',
+  'x402_list_credit_terms_entries',
+  'x402_get_agent_message',
+]);
 const tools = new Map(agentRuntimeTools.map((t) => [t.name, t]));
 const hasTable = (db, table) =>
   db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
 export function strictHostReadDefinition(tool, getContext, kernel) {
+  if (tenantScopedX402Reads.has(tool.name)) {
+    return {
+      ...tool,
+      async handler(input) {
+        const tenant = kernel.principal.tenantId ?? kernel.principal.tenant_id;
+        const params = input.params ?? {};
+        if (params.tenantId !== undefined && params.tenantId !== tenant) {
+          throw new Error('Requested tenantId is outside the kernel principal tenant scope');
+        }
+        return tool.handler({ ...input, params: { ...params, tenantId: tenant } });
+      },
+    };
+  }
   if (
     !runtimeReads.has(tool.name) &&
     !scheduleReads.has(tool.name) &&

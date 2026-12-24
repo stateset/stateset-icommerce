@@ -2781,4 +2781,94 @@ export const repositoryCommands = Object.freeze({
     entity: 'putAway',
     payload: (params) => fields(params, ['putAwayId', 'actualLocationId', 'notes']),
   },
+  x402_cancel_intent: {
+    capability: 'x402.intent.cancel',
+    entity: 'intent',
+    payload: (params) => ({ intent_id: params.intentId }),
+  },
+  x402_create_credit_terms: {
+    capability: 'a2a.credit_terms.create',
+    entity: 'terms',
+    payload: (params) => ({
+      ...fields(params, ['creditorAgentId', 'debtorAgentId', 'currency', 'minTrustTier']),
+      credit_limit: exactValue(params.creditLimit, 'creditLimit'),
+      ...(params.paymentTerms !== undefined
+        ? { payment_terms: params.paymentTerms.toLowerCase() }
+        : {}),
+    }),
+  },
+  x402_charge_credit_terms: {
+    capability: 'a2a.credit_terms.charge',
+    entity: 'movement',
+    payload: (params) => ({
+      ...fields(params, ['termsId', 'referenceId', 'notes']),
+      amount: exactValue(params.amount, 'amount'),
+    }),
+  },
+  x402_record_credit_terms_payment: {
+    capability: 'a2a.credit_terms.payment.record',
+    entity: 'movement',
+    payload: (params) => ({
+      ...fields(params, ['termsId', 'referenceId', 'notes']),
+      amount: exactValue(params.amount, 'amount'),
+    }),
+  },
+  update_agent_card: {
+    capability: 'agent_cards.update',
+    entity: 'agent',
+    payload: (params) => ({
+      agent_id: params.agentId,
+      changes: {
+        ...fields(params, [
+          'name',
+          'description',
+          'endpointUrl',
+          'endpointProtocol',
+          'merchantId',
+          'merchantName',
+          'businessCategory',
+          'maxTransactionAmount',
+          'dailyVolumeLimit',
+          'requiresKyc',
+          'active',
+          'metadata',
+        ]),
+        ...(params.supportedNetworks !== undefined
+          ? { supported_networks: params.supportedNetworks.map((v) => v.toLowerCase()) }
+          : {}),
+        ...(params.supportedAssets !== undefined
+          ? { supported_assets: params.supportedAssets.map((v) => v.toLowerCase()) }
+          : {}),
+        ...(params.skills !== undefined
+          ? { a2a_skills: params.skills.map((v) => v.toLowerCase().replace(/^commerce\./, '')) }
+          : {}),
+        ...(params.trustLevel !== undefined
+          ? { trust_level: params.trustLevel.toLowerCase() }
+          : {}),
+      },
+    }),
+  },
+  suspend_agent_card: {
+    capability: 'agent_cards.suspend',
+    entity: 'agent',
+    payload: (params) => ({ agent_id: params.agentId, reason: params.reason }),
+  },
+  reactivate_agent_card: {
+    capability: 'agent_cards.reactivate',
+    entity: 'agent',
+    payload: (params) => ({ agent_id: params.agentId }),
+  },
+  x402_update_purchase_status: {
+    capability: 'a2a.purchase.status.update',
+    entity: 'purchase',
+    payload: (params) => ({
+      purchase_id: params.purchaseId,
+      status: params.status.toLowerCase(),
+    }),
+  },
+  x402_confirm_delivery: {
+    capability: 'a2a.purchase.confirm_delivery',
+    entity: 'purchase',
+    payload: (params) => fields(params, ['purchaseId', 'signature', 'rating', 'feedback']),
+  },
 });

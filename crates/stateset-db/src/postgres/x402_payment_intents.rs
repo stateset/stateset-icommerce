@@ -1015,8 +1015,10 @@ impl PgX402PaymentIntentRepository {
         self.get_async(id).await?.ok_or(CommerceError::NotFound)
     }
 
-    pub async fn cancel_async(&self, id: Uuid) -> Result<X402PaymentIntent> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+    pub(super) async fn cancel_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<X402PaymentIntent> {
         let intent = Self::load_for_transition(
             tx.as_mut(),
             id,
@@ -1053,9 +1055,21 @@ impl PgX402PaymentIntentRepository {
         )
         .await?;
 
-        tx.commit().await.map_err(map_db_error)?;
+        let row =
+            sqlx::query_as::<_, IntentRow>("SELECT * FROM x402_payment_intents WHERE id = $1")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        Self::row_to_intent(row)
+    }
 
-        self.get_async(id).await?.ok_or(CommerceError::NotFound)
+    pub async fn cancel_async(&self, id: Uuid) -> Result<X402PaymentIntent> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let updated = Self::cancel_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(updated)
     }
 
     pub async fn for_cart_async(&self, cart_id: Uuid) -> Result<Vec<X402PaymentIntent>> {

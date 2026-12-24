@@ -15,13 +15,13 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | Metric | Value |
 | --- | --- |
 | Domain tool modules | 89 |
-| Domain tools | 1199 |
+| Domain tools | 1212 |
 | Commerce getters | 70 |
 | Mapped getters | 70 |
 | Audited classes | 32 |
 | Audited methods | 809 |
-| Mapped audited methods | 796 |
-| Fully covered | no |
+| Mapped audited methods | 809 |
+| Fully covered | yes |
 
 ## Commerce Getter Coverage
 
@@ -96,7 +96,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `warranties` | `warranties` | 16 |
 | `wishlists` | `wishlists` | 6 |
 | `workOrders` | `manufacturing` | 26 |
-| `x402` | `x402` | 14 |
+| `x402` | `x402` | 24 |
 
 ## Audited Class Coverage
 
@@ -133,7 +133,7 @@ Machine-readable output lives at `artifacts/compatibility/mcp-api-coverage.json`
 | `Warehouse` | 39 | 39 | 0 | 0 | 0 |
 | `Warranties` | 24 | 24 | 0 | 0 | 0 |
 | `WorkOrders` | 23 | 23 | 0 | 0 | 0 |
-| `X402` | 60 | 47 | 13 | 0 | 0 |
+| `X402` | 60 | 60 | 0 | 0 | 0 |
 
 ## Uncovered Commerce Getters
 
@@ -145,19 +145,7 @@ None.
 
 ## Uncovered Audited Methods
 
-- `X402.cancelIntent`
-- `X402.chargeCreditTerms`
-- `X402.confirmDelivery`
-- `X402.createCreditTerms`
-- `X402.getAgentMessage`
-- `X402.getCreditTerms`
-- `X402.listCreditTerms`
-- `X402.listCreditTermsEntries`
-- `X402.reactivateAgent`
-- `X402.recordCreditTermsPayment`
-- `X402.suspendAgent`
-- `X402.updateAgent`
-- `X402.updatePurchaseStatus`
+None.
 
 ## Stale Audited Method Mappings
 

@@ -134,18 +134,104 @@ impl SqliteA2ACreditTermsRepository {
         Ok(())
     }
 
-    /// Shared body of `charge` / `record_payment`: lock, check, write the new
-    /// balance conditionally on the old one, journal the entry.
-    fn apply_movement(
-        &self,
+    pub(super) fn create_terms_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: CreateA2ACreditTerms,
+    ) -> Result<A2ACreditTerms> {
+        if input.tenant_id.trim().is_empty() {
+            return Err(CommerceError::ValidationError("tenant_id is required".to_string()));
+        }
+        if input.creditor_agent_id.trim().is_empty() || input.debtor_agent_id.trim().is_empty() {
+            return Err(CommerceError::ValidationError(
+                "creditor_agent_id and debtor_agent_id are required".to_string(),
+            ));
+        }
+        if input.creditor_agent_id == input.debtor_agent_id {
+            return Err(CommerceError::ValidationError(
+                "an agent cannot extend credit to itself".to_string(),
+            ));
+        }
+        if input.credit_limit <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "credit_limit must be greater than zero".to_string(),
+            ));
+        }
+        let now = Utc::now();
+        let terms = A2ACreditTerms {
+            id: Uuid::new_v4(),
+            tenant_id: input.tenant_id,
+            creditor_agent_id: input.creditor_agent_id,
+            debtor_agent_id: input.debtor_agent_id,
+            credit_limit: input.credit_limit,
+            outstanding_balance: Decimal::ZERO,
+            currency: input.currency.unwrap_or_else(|| "USD".to_string()),
+            payment_terms: input.payment_terms.unwrap_or_default(),
+            status: A2ACreditTermsStatus::Active,
+            min_trust_tier: input.min_trust_tier.unwrap_or_else(|| "standard".to_string()),
+            created_at: now,
+            updated_at: now,
+        };
+        let terms_id_str = terms.id.to_string();
+        let rows = tx
+            .execute(
+                "INSERT INTO a2a_credit_terms (
+                    id, tenant_id, creditor_agent_id, debtor_agent_id, credit_limit,
+                    outstanding_balance, currency, payment_terms, status, min_trust_tier,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    &terms_id_str,
+                    &terms.tenant_id,
+                    &terms.creditor_agent_id,
+                    &terms.debtor_agent_id,
+                    terms.credit_limit.to_string(),
+                    terms.outstanding_balance.to_string(),
+                    &terms.currency,
+                    terms.payment_terms.to_string(),
+                    terms.status.to_string(),
+                    &terms.min_trust_tier,
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(map_db_error)?;
+        if rows != 1 {
+            return Err(CommerceError::DatabaseError(
+                "a2a_credit_terms insert affected unexpected row count".to_string(),
+            ));
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "a2a_credit_terms.created",
+                aggregate_type: "a2a_credit_terms",
+                aggregate_id: &terms_id_str,
+                payload: serde_json::json!({
+                    "id": terms_id_str,
+                    "tenant_id": terms.tenant_id,
+                    "creditor_agent_id": terms.creditor_agent_id,
+                    "debtor_agent_id": terms.debtor_agent_id,
+                    "credit_limit": terms.credit_limit.to_string(),
+                    "currency": terms.currency,
+                    "payment_terms": terms.payment_terms.to_string(),
+                    "status": terms.status.to_string(),
+                }),
+            },
+        )
+        .map_err(map_db_error)?;
+        Ok(terms)
+    }
+
+    /// Shared transactional body of `charge` / `record_payment`: lock, check,
+    /// write the new balance conditionally on the old one, journal the entry.
+    pub(super) fn apply_movement_tx(
+        tx: &rusqlite::Transaction<'_>,
         input: A2ACreditMovement,
         entry_type: A2ACreditEntryType,
     ) -> Result<(A2ACreditTerms, A2ACreditEntry)> {
         Self::validate_amount(input.amount)?;
-        let mut conn = self.conn()?;
-        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
 
-        let terms = Self::get_in_conn(&tx, &input.tenant_id, input.terms_id)?
+        let terms = Self::get_in_conn(tx, &input.tenant_id, input.terms_id)?
             .ok_or(CommerceError::NotFound)?;
 
         let (new_balance, due_date) = match entry_type {
@@ -243,11 +329,11 @@ impl SqliteA2ACreditTermsRepository {
         )
         .map_err(map_db_error)?;
 
-        let updated = Self::get_in_conn(&tx, &input.tenant_id, input.terms_id)?
+        let updated = Self::get_in_conn(tx, &input.tenant_id, input.terms_id)?
             .ok_or(CommerceError::NotFound)?;
         let terms_id_str = entry.terms_id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            &tx,
+            tx,
             crate::kernel_outbox::RecordedFact {
                 event_type: "a2a_credit_terms.movement_recorded",
                 aggregate_type: "a2a_credit_terms",
@@ -263,96 +349,27 @@ impl SqliteA2ACreditTermsRepository {
             },
         )
         .map_err(map_db_error)?;
-        tx.commit().map_err(map_db_error)?;
         Ok((updated, entry))
+    }
+
+    fn apply_movement(
+        &self,
+        input: A2ACreditMovement,
+        entry_type: A2ACreditEntryType,
+    ) -> Result<(A2ACreditTerms, A2ACreditEntry)> {
+        let mut conn = self.conn()?;
+        let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
+        let result = Self::apply_movement_tx(&tx, input, entry_type)?;
+        tx.commit().map_err(map_db_error)?;
+        Ok(result)
     }
 }
 
 impl A2ACreditTermsRepository for SqliteA2ACreditTermsRepository {
     fn create_terms(&self, input: CreateA2ACreditTerms) -> Result<A2ACreditTerms> {
-        if input.tenant_id.trim().is_empty() {
-            return Err(CommerceError::ValidationError("tenant_id is required".to_string()));
-        }
-        if input.creditor_agent_id.trim().is_empty() || input.debtor_agent_id.trim().is_empty() {
-            return Err(CommerceError::ValidationError(
-                "creditor_agent_id and debtor_agent_id are required".to_string(),
-            ));
-        }
-        if input.creditor_agent_id == input.debtor_agent_id {
-            return Err(CommerceError::ValidationError(
-                "an agent cannot extend credit to itself".to_string(),
-            ));
-        }
-        if input.credit_limit <= Decimal::ZERO {
-            return Err(CommerceError::ValidationError(
-                "credit_limit must be greater than zero".to_string(),
-            ));
-        }
-        let now = Utc::now();
-        let terms = A2ACreditTerms {
-            id: Uuid::new_v4(),
-            tenant_id: input.tenant_id,
-            creditor_agent_id: input.creditor_agent_id,
-            debtor_agent_id: input.debtor_agent_id,
-            credit_limit: input.credit_limit,
-            outstanding_balance: Decimal::ZERO,
-            currency: input.currency.unwrap_or_else(|| "USD".to_string()),
-            payment_terms: input.payment_terms.unwrap_or_default(),
-            status: A2ACreditTermsStatus::Active,
-            min_trust_tier: input.min_trust_tier.unwrap_or_else(|| "standard".to_string()),
-            created_at: now,
-            updated_at: now,
-        };
         let mut conn = self.conn()?;
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
-        let terms_id_str = terms.id.to_string();
-        let rows = tx
-            .execute(
-                "INSERT INTO a2a_credit_terms (
-                    id, tenant_id, creditor_agent_id, debtor_agent_id, credit_limit,
-                    outstanding_balance, currency, payment_terms, status, min_trust_tier,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    &terms_id_str,
-                    &terms.tenant_id,
-                    &terms.creditor_agent_id,
-                    &terms.debtor_agent_id,
-                    terms.credit_limit.to_string(),
-                    terms.outstanding_balance.to_string(),
-                    &terms.currency,
-                    terms.payment_terms.to_string(),
-                    terms.status.to_string(),
-                    &terms.min_trust_tier,
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(map_db_error)?;
-        if rows != 1 {
-            return Err(CommerceError::DatabaseError(
-                "a2a_credit_terms insert affected unexpected row count".to_string(),
-            ));
-        }
-        super::kernel_outbox::record_outbox_fact(
-            &tx,
-            crate::kernel_outbox::RecordedFact {
-                event_type: "a2a_credit_terms.created",
-                aggregate_type: "a2a_credit_terms",
-                aggregate_id: &terms_id_str,
-                payload: serde_json::json!({
-                    "id": terms_id_str,
-                    "tenant_id": terms.tenant_id,
-                    "creditor_agent_id": terms.creditor_agent_id,
-                    "debtor_agent_id": terms.debtor_agent_id,
-                    "credit_limit": terms.credit_limit.to_string(),
-                    "currency": terms.currency,
-                    "payment_terms": terms.payment_terms.to_string(),
-                    "status": terms.status.to_string(),
-                }),
-            },
-        )
-        .map_err(map_db_error)?;
+        let terms = Self::create_terms_tx(&tx, input)?;
         tx.commit().map_err(map_db_error)?;
         Ok(terms)
     }

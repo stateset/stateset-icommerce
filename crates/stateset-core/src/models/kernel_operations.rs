@@ -1825,3 +1825,71 @@ impl CreateQuotedOrder {
         Ok(order)
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct X402IntentTarget {
+    pub intent_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateA2ACreditTermsCommand {
+    pub creditor_agent_id: String,
+    pub debtor_agent_id: String,
+    pub credit_limit: rust_decimal::Decimal,
+    pub currency: Option<String>,
+    pub payment_terms: Option<super::A2ACreditPaymentTerms>,
+    pub min_trust_tier: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct A2ACreditMovementCommand {
+    pub terms_id: Uuid,
+    pub amount: rust_decimal::Decimal,
+    pub reference_id: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct A2ACreditTermsMovementResult {
+    pub terms: super::A2ACreditTerms,
+    pub entry: super::A2ACreditEntry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeAgentCard {
+    pub agent_id: Uuid,
+    pub changes: super::UpdateAgentCard,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspendAgentCard {
+    pub agent_id: Uuid,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentCardTarget {
+    pub agent_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateA2APurchaseStatusCommand {
+    pub purchase_id: Uuid,
+    pub status: super::PurchaseStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmA2ADeliveryCommand {
+    pub purchase_id: Uuid,
+    pub signature: String,
+    pub rating: Option<u8>,
+    pub feedback: Option<String>,
+}
