@@ -1,0 +1,281 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StateSet fulfillment manifest v1 (experimental, restricted)",
+  "description": "Signed companion to a successful EconomicReceipt for a single outbound line and package. Validate continuity and authority independently.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "manifest_version": {
+      "const": "stateset.fulfillment-manifest.v1"
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "action": {
+      "$ref": "#/$defs/action"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "previous_digest": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issued_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/observation"
+      },
+      "uniqueItems": true
+    },
+    "signatures": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/signature"
+      },
+      "uniqueItems": true,
+      "maxItems": 1
+    }
+  },
+  "required": [
+    "manifest_version",
+    "scope",
+    "action",
+    "revision",
+    "previous_digest",
+    "issued_at",
+    "evidence",
+    "signatures"
+  ],
+  "if": {
+    "properties": {
+      "revision": {
+        "const": 1
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "previous_digest": {
+        "type": "null"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "previous_digest": {
+        "$ref": "#/$defs/digest"
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9.:_-]{0,127}$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "utc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tenant_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "store_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "order_ref": {
+          "$ref": "#/$defs/identifier"
+        },
+        "line_ref": {
+          "$ref": "#/$defs/identifier"
+        },
+        "package_ref": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "required": [
+        "tenant_id",
+        "store_id",
+        "order_ref",
+        "line_ref",
+        "package_ref"
+      ]
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "receipt_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "command_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "receipt_signing_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "idempotency_key_ref": {
+          "$ref": "#/$defs/identifier"
+        },
+        "agent_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "principal_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "required_roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "uniqueItems": true
+        },
+        "policy_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/identifier"
+        },
+        "request_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "decision": {
+          "const": "allowed"
+        },
+        "execution_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "outcome": {
+          "const": "succeeded"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "required": [
+        "receipt_id",
+        "command_id",
+        "receipt_signing_digest",
+        "idempotency_key_ref",
+        "agent_id",
+        "principal_id",
+        "required_roles",
+        "policy_id",
+        "policy_revision",
+        "request_digest",
+        "decision",
+        "execution_id",
+        "outcome",
+        "source_revision"
+      ]
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {
+          "enum": [
+            "x12.945",
+            "carrier.acceptance"
+          ]
+        },
+        "source_ref": {
+          "$ref": "#/$defs/identifier"
+        },
+        "issuer": {
+          "$ref": "#/$defs/identifier"
+        },
+        "key_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "algorithm": {
+          "const": "ed25519"
+        },
+        "signed_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "observed_at": {
+          "$ref": "#/$defs/utc"
+        },
+        "collected_at": {
+          "$ref": "#/$defs/utc"
+        },
+        "fresh_until": {
+          "$ref": "#/$defs/utc"
+        },
+        "quantity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "disclosure": {
+          "const": "restricted"
+        }
+      },
+      "required": [
+        "source_type",
+        "source_ref",
+        "issuer",
+        "key_id",
+        "algorithm",
+        "signed_digest",
+        "observed_at",
+        "collected_at",
+        "fresh_until",
+        "quantity",
+        "disclosure"
+      ]
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "signer_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "key_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "algorithm": {
+          "const": "ed25519"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      },
+      "required": [
+        "signer_id",
+        "key_id",
+        "algorithm",
+        "signature"
+      ]
+    }
+  }
+}

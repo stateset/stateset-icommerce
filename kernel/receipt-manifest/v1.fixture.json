@@ -1,0 +1,156 @@
+{
+  "receipt": {
+    "contract_version": "1.0",
+    "receipt_id": "8b60c8df-fb15-433c-bbe1-650fa30388c1",
+    "command_id": "31ab4f83-792f-4a63-bf76-0c4fbd238b61",
+    "command_type": "shipment.create",
+    "status": "succeeded",
+    "agent_id": "agent:test",
+    "principal_id": "principal:test",
+    "intent": "shipment.create",
+    "commitment": null,
+    "decision": null,
+    "result_hash": "d289eedbf25a2de684af69e0804320fb1dc73fe1169f203b96cfa9b89b5d9bb5",
+    "settlement": null,
+    "audit_hash": "69517c75b68faea3ae84cb5116c7d12125d32e23529a1ff6ef36f666ce0fd882",
+    "timestamp": "2026-12-01T00:00:00Z",
+    "signatures": [
+      {
+        "signer_id": "pilot-issuer",
+        "key_id": "pilot-key",
+        "algorithm": "ed25519",
+        "signature": "e98253b76a36d5c707076feb7fdd8ab69ae2a55349db54038c80a744e195abcee7792ef029f19b4507a95b759960eb6fd36f5200de00e591b0a135dc8cbfd203"
+      }
+    ]
+  },
+  "receipt_digest": "d294fe72c4764aa312c075965ce5b61c95bbda166b0bf7461b77f93cd1e19236",
+  "history": [
+    {
+      "manifest": {
+        "manifest_version": "stateset.fulfillment-manifest.v1",
+        "scope": {
+          "tenant_id": "tenant:test",
+          "store_id": "store:test",
+          "order_ref": "order:test",
+          "line_ref": "line:1",
+          "package_ref": "package:1"
+        },
+        "action": {
+          "receipt_id": "8b60c8df-fb15-433c-bbe1-650fa30388c1",
+          "command_id": "31ab4f83-792f-4a63-bf76-0c4fbd238b61",
+          "receipt_signing_digest": "d294fe72c4764aa312c075965ce5b61c95bbda166b0bf7461b77f93cd1e19236",
+          "idempotency_key_ref": "keyref:abc",
+          "agent_id": "agent:test",
+          "principal_id": "principal:test",
+          "required_roles": [
+            "operator"
+          ],
+          "policy_id": "outbound",
+          "policy_revision": "v1",
+          "request_digest": "f98aac4f00bb49f73feb4e4cd1e09626e467b9c7a27050d6478d1c5350300246",
+          "decision": "allowed",
+          "execution_id": "execution:test",
+          "outcome": "succeeded",
+          "source_revision": "10"
+        },
+        "revision": 1,
+        "previous_digest": null,
+        "issued_at": "2026-12-01T00:01:30Z",
+        "evidence": [
+          {
+            "source_type": "x12.945",
+            "source_ref": "event:1",
+            "issuer": "warehouse",
+            "key_id": "warehouse-key",
+            "algorithm": "ed25519",
+            "signed_digest": "aceed34cf8e5af49eed1a55d1920f08ddead9315623cd8963cb06d75d8a27e55",
+            "observed_at": "2026-12-01T00:01:00Z",
+            "collected_at": "2026-12-01T00:01:10Z",
+            "fresh_until": "2026-12-01T01:00:00Z",
+            "quantity": 300,
+            "disclosure": "restricted"
+          }
+        ],
+        "signatures": [
+          {
+            "signer_id": "pilot-issuer",
+            "key_id": "pilot-key",
+            "algorithm": "ed25519",
+            "signature": "f4079f86d1375e3e58e4ca369f48e3d34360b3c6d949ccca2cfc75dc4073a3d3aab39963ff4c7ea5718824dabf860c61d5bc417c91fe58beefb8adf7f45d390c"
+          }
+        ]
+      },
+      "digest": "8bf07fbfedf55e02b43cabd00d24164f2a7ecd425136a765adf70f3790f1b8ad"
+    },
+    {
+      "manifest": {
+        "manifest_version": "stateset.fulfillment-manifest.v1",
+        "scope": {
+          "tenant_id": "tenant:test",
+          "store_id": "store:test",
+          "order_ref": "order:test",
+          "line_ref": "line:1",
+          "package_ref": "package:1"
+        },
+        "action": {
+          "receipt_id": "8b60c8df-fb15-433c-bbe1-650fa30388c1",
+          "command_id": "31ab4f83-792f-4a63-bf76-0c4fbd238b61",
+          "receipt_signing_digest": "d294fe72c4764aa312c075965ce5b61c95bbda166b0bf7461b77f93cd1e19236",
+          "idempotency_key_ref": "keyref:abc",
+          "agent_id": "agent:test",
+          "principal_id": "principal:test",
+          "required_roles": [
+            "operator"
+          ],
+          "policy_id": "outbound",
+          "policy_revision": "v1",
+          "request_digest": "f98aac4f00bb49f73feb4e4cd1e09626e467b9c7a27050d6478d1c5350300246",
+          "decision": "allowed",
+          "execution_id": "execution:test",
+          "outcome": "succeeded",
+          "source_revision": "10"
+        },
+        "revision": 2,
+        "previous_digest": "8bf07fbfedf55e02b43cabd00d24164f2a7ecd425136a765adf70f3790f1b8ad",
+        "issued_at": "2026-12-01T00:02:30Z",
+        "evidence": [
+          {
+            "source_type": "x12.945",
+            "source_ref": "event:1",
+            "issuer": "warehouse",
+            "key_id": "warehouse-key",
+            "algorithm": "ed25519",
+            "signed_digest": "aceed34cf8e5af49eed1a55d1920f08ddead9315623cd8963cb06d75d8a27e55",
+            "observed_at": "2026-12-01T00:01:00Z",
+            "collected_at": "2026-12-01T00:01:10Z",
+            "fresh_until": "2026-12-01T01:00:00Z",
+            "quantity": 300,
+            "disclosure": "restricted"
+          },
+          {
+            "source_type": "carrier.acceptance",
+            "source_ref": "event:2",
+            "issuer": "carrier",
+            "key_id": "carrier-key",
+            "algorithm": "ed25519",
+            "signed_digest": "dabc50a7dcecefa764e26380d3e8217a9c54ad8f88c1fb1d06abfb34f8f7608c",
+            "observed_at": "2026-12-01T00:02:00Z",
+            "collected_at": "2026-12-01T00:02:10Z",
+            "fresh_until": "2026-12-01T01:00:00Z",
+            "quantity": 300,
+            "disclosure": "restricted"
+          }
+        ],
+        "signatures": [
+          {
+            "signer_id": "pilot-issuer",
+            "key_id": "pilot-key",
+            "algorithm": "ed25519",
+            "signature": "5211dba713c65b0362c8f071b83102b5ee51c815ac2785d7b954ebbaedd1a4c1b8e351a114c78c29c5bbf1e2772073520389da32591aab2b60ba636fdc07e107"
+          }
+        ]
+      },
+      "digest": "6b894d31aedbd71298419d48bc5d371b12a270299b6c07eaa8affb7b313c55cb"
+    }
+  ]
+}
