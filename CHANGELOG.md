@@ -19,6 +19,9 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- Added a draft [fulfillment receipt manifest](kernel/receipt-manifest/README.md)
+  schema and signed Node/Python fixtures for append-only evidence revisions.
+  Existing economic receipt bytes and runtime behavior are unchanged.
 - **Full-Stack Kernel Approvals & Durable Outbox Control Plane (Node, Python, Go, MCP/CLI)**
   (`bindings/node/src/domains/{approvals,outbox}.rs`,
   `bindings/python/src/domains/{approvals,outbox}.rs`,
