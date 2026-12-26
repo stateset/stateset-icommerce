@@ -50,6 +50,12 @@ This project follows Keep a Changelog and Semantic Versioning.
   - Marked `state-proof-builder.js` as a tool support helper in `TOOL_SUPPORT_FILES`, bringing [api-command-coverage.md](docs/src/appendix/api-command-coverage.md) to **`89/89` (`fullyCovered = true`)**.
   - Upgraded `calculate_item_tax` to prefer exact-decimal `commerce.tax.calculateForItemExact` and added 9 Trust Kernel governed MCP tools (`add_order_item`, `remove_order_item`, `add_shipment_event`, `update_gl_account`, `update_receipt`, `mark_payment_processing`, `update_payment`, `update_return`, `set_return_item_disposition`), bringing `Orders`, `Payments`, `Returns`, `Shipments`, `Tax`, `GeneralLedger`, and `Receiving` to **100%** MCP API coverage (`537/537` governed mutations, `0` blocked; `225` smoke-gated `core` tools).
 
+### Fixed
+
+- **Zcash explorer links (`cli/src/chains/config.js`)**: replaced the
+  unreachable `zcashblockexplorer.com` explorer URLs for `zcash` and
+  `zcash_testnet` with `zecblock.com` and `testnet.zecblock.com`.
+
 ## [2.8.0] - 2026-12-22
 
 [Release notes](docs/releases/2.8.0.md)
