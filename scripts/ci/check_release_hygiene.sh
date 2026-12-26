@@ -20,8 +20,8 @@ Validates repo-wide version sync plus release metadata hygiene.
 
 Arguments:
   VERSION_OR_TAG   Optional semantic version or tag name such as:
-                   2.8.0, v2.8.0, cli-v2.8.0, py-v2.8.0, java-v2.8.0,
-                   php-v2.8.0, ruby-v2.8.0
+                   2.9.0, v2.9.0, cli-v2.9.0, py-v2.9.0, java-v2.9.0,
+                   php-v2.9.0, ruby-v2.9.0
 
 Options:
   --github-output PATH   Write version=<normalized-version> to the given file.

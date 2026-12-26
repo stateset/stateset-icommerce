@@ -41,7 +41,7 @@ function createNodeHttpServer({ nodeId, storeId, token, commerce }) {
       kernel: null,
       toolProfile: 'core',
       mcpNodeHandler: () => {},
-      meta: { serverName: nodeId, version: '2.8.0', startedAt: new Date().toISOString() },
+      meta: { serverName: nodeId, version: '2.9.0', startedAt: new Date().toISOString() },
       store: {
         checkIntegrity: () => ({ ok: true, detail: 'ok' }),
         listPrincipals: () => [{ id: 'op-1' }],

@@ -13,7 +13,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..', '..');
 
-describe('v2.8.0 NSR proof approvers (ar.write_off.create & procurement.create)', () => {
+describe('v2.9.0 NSR proof approvers (ar.write_off.create & procurement.create)', () => {
   it('registers ar.write_off.create and procurement.create in BUILT_IN_COMMANDS', () => {
     assert.ok(Object.hasOwn(BUILT_IN_COMMANDS, 'ar.write_off.create'));
     assert.ok(Object.hasOwn(BUILT_IN_COMMANDS, 'procurement.create'));

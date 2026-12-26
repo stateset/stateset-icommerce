@@ -70,6 +70,7 @@ Or pick your 60-second path:
 | **Run a self-hosted store server (Tailscale HTTPS + Dashboard + iPhone)**  | `npx -y -p @stateset/cli stateset-server start --tailscale --apply --seed`                                                                                                                                                         |
 | **Auto-install MCP (Cursor, Claude Desktop, VS Code, Windsurf, Codex)**    | `npx -y -p @stateset/cli stateset-install-mcp --all` _(preview-only; add `--apply` to write)_                                                                                                                                      |
 | **Boot MCP Streamable HTTP + Studio UI**                                   | `npx -y -p @stateset/cli stateset-dev`                                                                                                                                                                                             |
+| **Run live Rex Blocks workspace + 100 commerce playbooks**                 | `npx -y -p @stateset/cli stateset-rex --db ./store.db` _(live data views, pane-selection agent context, `/api/rex` sync & 100 executable playbooks)_                                                                               |
 | **Wire into Claude Code**                                                  | `claude mcp add stateset -- npx -y -p @stateset/cli stateset-mcp --db ./store.db`                                                                                                                                                  |
 | **Scaffold a Next.js storefront**                                          | `npm create stateset-app@latest my-store`                                                                                                                                                                                          |
 | **Migrate a Shopify CSV export → 1 SQLite file**                           | `npx -y -p @stateset/cli stateset-migrate shopify --from ./export --db ./store.db`                                                                                                                                                 |
@@ -268,13 +269,13 @@ Details: [`examples/offline-agent/`](examples/offline-agent/README.md) ·
 | Channel               | Command                                  |
 | --------------------- | ---------------------------------------- |
 | **crates.io**         | `cargo add stateset-sdk --features full` |
-| **npm**               | `npm install @stateset/embedded@2.8.0`   |
-| **PyPI**              | `pip install stateset-embedded==2.8.0`   |
-| **CLI + MCP servers** | `npm install -g @stateset/cli@2.8.0`     |
+| **npm**               | `npm install @stateset/embedded@2.9.0`   |
+| **PyPI**              | `pip install stateset-embedded==2.9.0`   |
+| **CLI + MCP servers** | `npm install -g @stateset/cli@2.9.0`     |
 
 The Ruby and WASM bindings have published packages that are not kept current:
 RubyGems `stateset_embedded` is at 0.1.9 and npm `@stateset/embedded-wasm` at
-0.7.22, both far behind 2.8.0. PHP, Java, Kotlin, Swift, .NET, and Go have no
+0.7.22, both far behind 2.9.0. PHP, Java, Kotlin, Swift, .NET, and Go have no
 published package at all — build those from source, and see
 [`docs/src/api/`](docs/src/api/) for each binding's API and install snippet.
 
@@ -356,33 +357,43 @@ failure, and prove what happened?"
 
 ### Kernel-executed commerce
 
-**In 2.8.0, the Trust Kernel covers 525/525 MCP tools that can change state**
-(361 native command types, 168 host commands, and 2 governed composite tools),
-backed by a **Unified Durable Outbox** (`Commerce::outbox()` with lease tokens,
-exponential backoff, dead-letter redrive, and Prometheus lag gauges), a
-**Persistent Multi-Agent Approval Queue** (SQLite, PostgreSQL, HTTP, Slack/Teams/HMAC
-escalation webhooks, and an interactive Admin `/governance` control panel), and
+**In 2.9.0, the Trust Kernel covers 100% of audited SDK & MCP surfaces:
+661/661 MCP tools that can change state** (`485` native Rust command types with
+transactional SQLite + PostgreSQL parity, `180` host commands, `2` governed
+composite tools, `0` blocked), **809/809 audited SDK methods across all 32/32
+classes**, **89/89 CLI tool-backed command modules**, and **100% portable
+binding parity (`1,273/1,273` across Node.js, Python, and Go)** — backed by a
+**Unified Durable Outbox** (`Commerce::outbox()`), a **Persistent Multi-Agent
+Approval Queue** (Node, Python, Go, HTTP, MCP, and Admin `/governance`), and
 **live Shippo, Avalara AvaTax, and TaxJar host-effect adapters**.
 [Mutation catalog](kernel/mutation-boundary.json) ·
-[2.8.0 release notes](docs/releases/2.8.0.md)
+[MCP API coverage](docs/src/appendix/mcp-api-coverage.md) ·
+[2.9.0 release notes](docs/releases/2.9.0.md)
 
-What's new in **2.8.0**:
+What's new in **2.9.0**:
 
-- **Unified Durable Outbox & Control Plane:** backend-neutral `Commerce::outbox()`
-  across SQLite and PostgreSQL, admin dead-letter inspection & redrive APIs
-  (`/api/v1/kernel/outbox/*`), and live `stateset_kernel_outbox_*` Prometheus gauges.
-- **Persistent Multi-Agent Approvals & Escalations:** durable approval requests
-  with non-self-approval enforcement, minted `ApprovalEvidence`, Slack/Teams/HMAC
-  webhook escalations, and a preview-first Admin approval & outbox panel.
-- **Complete Exact-Decimal Parity:** lossless base-10 decimal string / `Decimal`
-  inputs across all Node, Python, and embedded agent toolkit surfaces — plus
-  unconstrained `NUMERIC` / `NUMERIC(28, 4)` PostgreSQL money columns and full
-  SQLite/PostgreSQL list-filter parity.
-- **Production Hardening:** multi-tenant single-flight cold starts & LRU stress
-  hardening in `stateset-http`, live Admin SSE audit streaming & exact-decimal
-  ledger reconciliation, Ed25519 + CNSA 2.0 `ML-DSA-87` WASM connector signing
-  with KRLs, `jiff` timestamp primitives, and bundled SQLite `3.54.1`
-  (`CVE-2026-119375`) + `curve25519-dalek` `5.1` (`RUSTSEC-2026-0620`).
+- **100% Governed MCP & SDK Coverage (`809/809` methods, `32/32` classes):**
+  completed Waves 1A–1F across AP/AR/Invoices, Cost Accounting & Credit,
+  Manufacturing BOMs/Work Orders & Quality, Procurement & Warranties,
+  Lots & Warehouse, Serials & Fulfillment, and X402/A2A Credit Terms, Agent
+  Cards & Purchase Delivery — bringing the native Rust Trust Kernel to **485**
+  typed commands (`661/661` governed mutations, `0` blocked, `29/29` strict ERP
+  E2E suites) with operator-owned `tenant_id` binding and strict cross-tenant
+  read isolation.
+- **Live PostgreSQL 17 Kernel Parity:** added `postgres_kernel_wave1_parity.rs`
+  proving 49 governed Wave 1E–1F wire commands end-to-end against live
+  PostgreSQL transactions (preview non-mutation, idempotency replay, tenant
+  isolation, WMS staging-stock conservation, and verified SHA-256 audit chains).
+- **Superlogical Rex Blocks Integration & 100 Commerce Playbooks:** live
+  non-terminal data views, pane-selection context injection, `/api/rex` server
+  sync endpoints, a dedicated Rex Blocks agent skill, and **100 executable
+  commerce playbooks** (`stateset-rex`).
+- **Full-Stack Approvals/Outbox Control Plane, 100% Binding Parity & Zero JS Advisories:**
+  exposed `Approvals` (`8/8`) and `Outbox` (`9/9`) plus
+  `kernel_audit.signed_checkpoint_ed25519_hex` across Node.js, Python, and Go
+  (**100% portable parity, `1,273/1,273`** across 72 domains), advanced
+  `chrono` → `jiff` Phase 2 (`bindings/wasm` migrated), and cleared all JS
+  security advisories (`npm audit --audit-level=low` = `0`).
 
 On a local `stateset-mcp` endpoint or StateSet Server’s `/mcp`, the profile selects
 which tools the agent can see. Strict mode checks each write against the
@@ -392,7 +403,7 @@ Writes preview by default. Add `--apply` to execute an authorized write.
 
 Host commands cover effects such as exporting a file or issuing a payment through
 a provider. Use `--kernel-host-effects` to bind file roots, provider endpoints,
-and references to operator credentials. The endpoint implements 138 host commands, 17 use
+and references to operator credentials. The endpoint implements 151 host commands, 17 use
 bundled provider implementations, and 12 require an operator-supplied provider.
 [Host configuration and provider requirements](docs/src/kernel-host-effects.md)
 
@@ -434,7 +445,7 @@ JSON-schema tools rather than stdio MCP, use the embedded toolkit:
 | `stateset_embedded.openai` / `.langchain` / `.crewai` / `.autogen` | Python equivalents                                                       |
 
 Install the Python framework extras in one step with
-`pip install "stateset-embedded[agents]==2.8.0"`.
+`pip install "stateset-embedded[agents]==2.9.0"`.
 
 The toolkit also exposes payment-aware helpers (`getPayableToolCatalog()`,
 `executePaidTool()`, `discoverRemotePaymentService()`) and contract/replay
@@ -560,7 +571,7 @@ Security: [SECURITY.md](SECURITY.md)
   payments, security, policy, adapters, operations, and the API reference.
   Build it locally with `mdbook serve docs`.
 - **[Tool catalog](cli/docs/TOOLS.md)** — generated, authoritative list of the
-  MCP/CLI tool surface (1066 domain tools across 89 domains, plus 15 agentic runtime tools).
+  MCP/CLI tool surface (1212 domain tools across 89 domains, plus 15 agentic runtime tools).
 - **[API reference per binding](docs/src/api/)** — Rust, Node, Python, Go,
   Java, Kotlin, Swift, .NET, Ruby, PHP, WASM.
 - **[Examples](examples/README.md)** — runnable end-to-end programs.

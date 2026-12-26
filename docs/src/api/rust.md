@@ -8,10 +8,10 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-stateset-embedded = "2.8.0"
+stateset-embedded = "2.9.0"
 
 # For PostgreSQL support
-stateset-embedded = { version = "2.8.0", features = ["postgres"] }
+stateset-embedded = { version = "2.9.0", features = ["postgres"] }
 ```
 
 ## Quick Start

@@ -20,7 +20,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! stateset-sdk = "2.8.0"
+//! stateset-sdk = "2.9.0"
 //! ```
 //!
 //! ```rust,ignore

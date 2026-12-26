@@ -232,15 +232,15 @@ CI audits every tracked Rust lockfile with `scripts/ci/check_rust_audits.sh` and
 
 ### CVE-2026-119375 (RUSTSEC-2026-0459) — bundled SQLite returns uninitialized memory
 
-- **Affected versions**: 2.8.0 and earlier. They bundle SQLite 3.46.0 through `libsqlite3-sys` 0.30.
-- **Fixed**: in the release after 2.8.0, which bundles SQLite 3.54.1 (`rusqlite` 0.43, `libsqlite3-sys` 0.40).
+- **Affected versions**: 2.7.0 and earlier. They bundle SQLite 3.46.0 through `libsqlite3-sys` 0.30.
+- **Fixed**: in 2.8.0 and later, which bundle SQLite 3.54.1 (`rusqlite` 0.43, `libsqlite3-sys` 0.40).
 - **Impact**: A process that opens a database file together with a crafted `-wal` file of a different page size can return stale bytes of its own memory from ordinary queries. The attack is local: the attacker must be able to write both files, and the store must open them. A store that only opens database files it created is not exposed.
 - **Workaround for older versions**: Do not open a database file, or a `-wal` file beside it, that an untrusted party could have written.
 
 ### RUSTSEC-2026-0620 — curve25519-dalek AVX-512 scalar multiplication
 
-- **Affected versions**: 2.8.0 and earlier depend on `curve25519-dalek` 4.1.3.
-- **Fixed**: in the release after 2.8.0 (`curve25519-dalek` 5.1.0 through `ed25519-dalek` 3 and `x25519-dalek` 3).
+- **Affected versions**: 2.7.0 and earlier depend on `curve25519-dalek` 4.1.3.
+- **Fixed**: in 2.8.0 and later (`curve25519-dalek` 5.1.0 through `ed25519-dalek` 3 and `x25519-dalek` 3).
 - **Impact**: None for the published artifacts. The defect is in the AVX-512 backend, which `curve25519-dalek` 4 selects only when it is built with a nightly compiler. Every published crate and binding is built with the stable toolchain that `rust-toolchain.toml` pins.
 
 ---

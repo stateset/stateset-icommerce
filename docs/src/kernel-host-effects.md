@@ -62,7 +62,7 @@ An external operation registration exposes a single reviewed tool. It receives t
 
 ## Deployment inventory
 
-The 167 governed host commands have three delivery paths. The endpoint supplies adapters for 138. Another 17 use signed provider implementations supplied by the package. These cover six payment operations, three shipping operations, three tax operations and five on-chain escrow operations. The escrow integration uses `agentReceiptHostOperations` with the deployed OrderEscrow address, expected chain ID, accepted token and the applicable buyer, seller or operator signer. Yield distribution additionally requires an allowlist of recipients.
+The 180 governed host commands have three delivery paths. The endpoint supplies adapters for 151. Another 17 use signed provider implementations supplied by the package. These cover six payment operations, three shipping operations, three tax operations and five on-chain escrow operations. The escrow integration uses `agentReceiptHostOperations` with the deployed OrderEscrow address, expected chain ID, accepted token and the applicable buyer, seller or operator signer. Yield distribution additionally requires an allowlist of recipients.
 
 The following 12 commands require a deployed, operator-implemented operation on a signed provider. Each registration needs store-specific credentials, access to authoritative state and a way to verify completion.
 

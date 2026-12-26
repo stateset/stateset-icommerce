@@ -30,7 +30,7 @@ canonical JSON wire bytes verified by the ICP conformance suite.
 
 ```toml
 [dependencies]
-stateset-icp-client = "2.8.0"
+stateset-icp-client = "2.9.0"
 ```
 
 ```rust,no_run

@@ -28,7 +28,7 @@ and its database tables.
 
 ```toml
 [dependencies]
-stateset-saga = "2.8.0"
+stateset-saga = "2.9.0"
 ```
 
 ```rust,ignore

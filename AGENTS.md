@@ -41,11 +41,11 @@ Every tool carries a **stability tier** (`cli/src/tools/tool-tiers.js`):
 | Tier           | Tools | What it means                                                                                                                                                                                                                                                                                                                                             |
 | -------------- | ----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `core`         |   225 | The default surface. Catalog, customers, carts/checkout, orders, payments and refunds, returns, shipments, inventory, promotions, tax, gift cards and store credit, analytics, isolated engine simulations, plus the agentic planning/replay tools. Smoke-gated: every core tool works or refuses cleanly on a fresh store, with no known-defect backlog. |
-| `extended`     |   606 | Real but specialised domains: finance suite, manufacturing, WMS, B2B, subscriptions/reviews/loyalty, integrations.                                                                                                                                                                                                                                        |
-| `experimental` |   266 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete: A2A, agent receipts, sync, vector search, on-chain treasury.                                                                                                                                                                                                     |
+| `extended`     |   733 | Real but specialised domains: finance suite, manufacturing, WMS, B2B, subscriptions/reviews/loyalty, integrations.                                                                                                                                                                                                                                        |
+| `experimental` |   269 | Demo, external-stack-dependent (wallet, chain, API key, demo stack) or known-incomplete: A2A, agent receipts, sync, vector search, on-chain treasury.                                                                                                                                                                                                     |
 
 With no `--profile`, the MCP servers expose exactly the `core` tier. Use
-`--profile all` for everything (1097 tools: 1082 across 89 domains plus 15
+`--profile all` for everything (1227 tools: 1212 across 89 domains plus 15
 agentic runtime tools), or `finance`, `operations`, and `agents` for curated
 workloads (these expose every tool in their domains, whatever its tier). Add
 individual domains with `--domains a,b`. **Writes are preview-only by
@@ -66,7 +66,10 @@ redemption (`apply_cart_discount`). Operators can delegate promotion and coupon
 provisioning separately with their corresponding capabilities.
 
 The [mutation boundary](kernel/mutation-boundary.json) lists the capability for
-each of the 537 MCP writes, including finance, inventory, subscriptions and WMS.
+each of the 661 MCP writes (`485` native Rust Trust Kernel commands, `180` host
+commands, `2` governed composites, `0` blocked — 100% coverage across all `809/809`
+audited SDK methods and `32/32` classes), including finance, inventory,
+manufacturing, procurement, subscriptions, WMS, and x402/A2A.
 Select a profile that includes the tool and grant the capability in both the
 principal and policy. For host effects, configure the named adapter with
 `--kernel-host-effects` and use a stable idempotency key when applying a write.

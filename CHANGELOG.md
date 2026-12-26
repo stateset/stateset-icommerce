@@ -6,6 +6,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-25
+
+[Release notes](docs/releases/2.9.0.md)
+
 ### Security
 
 - **Zero JS Vulnerabilities Across `cli/` and `admin/` Lockfiles**
@@ -16,9 +20,39 @@ This project follows Keep a Changelog and Semantic Versioning.
   `postcss-selector-parser` (`7.1.6` → `7.2.1`, `GHSA-67xj-gfww-g738`),
   bringing `npm audit --audit-level=low` to `0` vulnerabilities across root,
   `cli/`, `admin/`, and `bindings/node/`.
+- **Operator-Owned Tenant Isolation on A2A Credit Terms & Messaging**
+  (`crates/stateset-db/src/{sqlite,postgres}/kernel_executor/repository.rs`,
+  `cli/src/kernel-host/reads.js`): governed `a2a.credit_terms.{create,charge,payment.record}`
+  commands bind `tenant_id` strictly from `command.principal.tenant_id` (never
+  from model payloads), and strict read wrappers enforce principal tenant scope
+  for `x402_get_credit_terms`, `x402_list_credit_terms`,
+  `x402_list_credit_terms_entries`, and `x402_get_agent_message`, rejecting
+  cross-tenant `tenantId` spoofing fail-closed.
 
 ### Added
 
+- **100.0% Governed MCP & SDK Coverage Across All 32 / 32 SDK Classes (Waves 1A–1F)**
+  (`crates/stateset-core/src/models/kernel_operations.rs`,
+  `crates/stateset-db/src/kernel/dispatch.rs`,
+  `crates/stateset-db/src/{sqlite,postgres}/kernel_executor/repository.rs`,
+  `cli/src/kernel-repository-commands.js`, `cli/src/coverage/mcp-api-coverage.js`,
+  `cli/test/integration/mcp-erp-workflows.test.js`, `kernel/coverage.json`,
+  `kernel/mutation-boundary.json`, `artifacts/compatibility/mcp-api-coverage.json`):
+  - Completed transactional SQLite + PostgreSQL native Rust Trust Kernel commands, preview-by-default MCP tools, CLI tool-backed command actions, and strict end-to-end ERP workflow tests across all remaining audited classes:
+    - **Wave 1A (`AccountsPayable`, `AccountsReceivable`, `Invoices`):** bill updates/line items/payment clearing, invoice updates/line items/write-off, AR collection activities and dunning notices.
+    - **Wave 1B (`CostAccounting`, `Credit`):** item costs, FIFO/LIFO cost layers, variances, maker-checker cost adjustments, BOM rollups, credit account lifecycle, reservations, charges, payments, holds, applications, and ledger entries.
+    - **Wave 1C (`Bom`, `WorkOrders`, `Quality`):** BOM revisions & component edits, work order hold/resume/tasks/materials, quality inspections/item results, NCR cancellation, and defect codes.
+    - **Wave 1D (`PurchaseOrders`, `Warranties`):** supplier & PO updates/line items/acknowledgement/hold/completion, warranty updates/transfers/void/expire, and claim edits/cancellations.
+    - **Wave 1E (`Lots`, `Warehouse`, `Serials`, `Fulfillment`):** lot CRUD/adjustments/reservations/consumption/transfers/splits/merges/certificates, warehouse zones/bins/stock moves/reconciliation, serial validation/reservations/moves/shipping/returns/ownership/lot-quarantine/scrapping, and pick/shortage/pack/carton/label/ship tasks.
+    - **Wave 1F (`X402`):** `x402.intent.cancel`, `a2a.credit_terms.{create,charge,payment.record}`, `agent_cards.{update,suspend,reactivate}`, `a2a.purchase.{status.update,confirm_delivery}`, plus 4 strict tenant-scoped read tools.
+  - Reached **809 / 809 audited SDK methods (`100.0%`, `fullyCovered = true`)**, **89 / 89 CLI tool-backed command modules (`100.0%`, `fullyCovered = true`)**, **661 / 661 governed MCP mutations (`485` native Rust command types, `180` host commands, `2` governed composites, `0` blocked)**, and **29 / 29** passing strict ERP E2E workflow suites.
+- **Live PostgreSQL 17 Wave 1E–1F Kernel Parity Suite**
+  (`crates/stateset-db/tests/postgres_kernel_wave1_parity.rs`,
+  `crates/stateset-db/tests/outbox_emission_parity.rs`):
+  - Added auto-discovered PostgreSQL parity tests executing 49 governed Wave 1E–1F wire commands through `PostgresDatabase::execute_kernel_command_async` against live PostgreSQL transactions (verifying preview isolation, idempotency replay, tenant scoping, WMS staging conservation, and audit chain integrity), and synced `outbox_emission_parity.rs` exceptions for extracted `credit.rs` `*_in_tx` helpers.
+- **Superlogical Rex Blocks Integration, Live View Sync & 100 Commerce Playbooks**
+  (`cli/bin/stateset-rex.js`, `cli/src/rex/`, `cli/src/server/`):
+  - Added native Superlogical Rex Blocks non-terminal data views, live pane-selection context awareness, `/api/rex` server endpoints with live view sync, a dedicated Rex Blocks agent skill, and **100 executable Rex Blocks commerce playbooks** covering storefront, fulfillment, finance, B2B, subscriptions, and A2A operations.
 - **Full-Stack Kernel Approvals & Durable Outbox Control Plane (Node, Python, Go, MCP/CLI)**
   (`bindings/node/src/domains/{approvals,outbox}.rs`,
   `bindings/python/src/domains/{approvals,outbox}.rs`,
@@ -27,7 +61,7 @@ This project follows Keep a Changelog and Semantic Versioning.
   `kernel/host-effects.json`):
   - Exposed full `Approvals` (8/8 methods: `create`, `get`, `get_by_idempotency_key`, `list`, `approve`, `deny`, `expire_stale`, `evidence_for`) and `Outbox` (9/9 portable methods: `pending`, `claim_pending`, `mark_published_by`, `record_failure_by`, `dead_letters`, `redrive_dead_letter`, `delivery_health`, `mark_published`, `record_failure`) operator APIs across **Node.js**, **Python**, and **Go**, lifting gated binding parity to **98.7% (Node) / 98.9% (Python) / 98.9% (Go)** with zero gaps vs Node.
   - Added `approvals` and `outbox` to `OPERATOR_ONLY_MODULES` in `bindings/node/scripts/generate-tool-descriptors.mjs` so auto-generated native agent toolkits never expose operator approval or outbox mutations directly to models.
-  - Added 7 preview-by-default MCP/CLI tools in the `audit` domain (`kernel_list_approvals`, `kernel_get_approval`, `kernel_create_approval`, `kernel_decide_approval`, `outbox_delivery_health`, `outbox_list_dead_letters`, `outbox_redrive_dead_letter`), with the 3 mutating tools governed through native Trust Kernel host effects (`host.kernel_create_approval`, `host.kernel_decide_approval`, `host.outbox_redrive_dead_letter`) enforcing fail-closed operator-principal identity binding (`528/528` governed MCP mutations).
+  - Added 7 preview-by-default MCP/CLI tools in the `audit` domain (`kernel_list_approvals`, `kernel_get_approval`, `kernel_create_approval`, `kernel_decide_approval`, `outbox_delivery_health`, `outbox_list_dead_letters`, `outbox_redrive_dead_letter`), with the 3 mutating tools governed through native Trust Kernel host effects (`host.kernel_create_approval`, `host.kernel_decide_approval`, `host.outbox_redrive_dead_letter`) enforcing fail-closed operator-principal identity binding.
 - **100% Portable Binding Parity Across Node.js, Python, and Go**
   (`bindings/node/src/{host_effect,lib,domains/kernel_audit}.rs`,
   `bindings/python/src/domains/kernel_audit.rs`,
@@ -48,7 +82,7 @@ This project follows Keep a Changelog and Semantic Versioning.
   `crates/stateset-core/src/models/host_effect_commands.json`,
   `kernel/host-effects.json`):
   - Marked `state-proof-builder.js` as a tool support helper in `TOOL_SUPPORT_FILES`, bringing [api-command-coverage.md](docs/src/appendix/api-command-coverage.md) to **`89/89` (`fullyCovered = true`)**.
-  - Upgraded `calculate_item_tax` to prefer exact-decimal `commerce.tax.calculateForItemExact` and added 9 Trust Kernel governed MCP tools (`add_order_item`, `remove_order_item`, `add_shipment_event`, `update_gl_account`, `update_receipt`, `mark_payment_processing`, `update_payment`, `update_return`, `set_return_item_disposition`), bringing `Orders`, `Payments`, `Returns`, `Shipments`, `Tax`, `GeneralLedger`, and `Receiving` to **100%** MCP API coverage (`537/537` governed mutations, `0` blocked; `225` smoke-gated `core` tools).
+  - Upgraded `calculate_item_tax` to prefer exact-decimal `commerce.tax.calculateForItemExact` and added 9 Trust Kernel governed MCP tools (`add_order_item`, `remove_order_item`, `add_shipment_event`, `update_gl_account`, `update_receipt`, `mark_payment_processing`, `update_payment`, `update_return`, `set_return_item_disposition`), bringing `Orders`, `Payments`, `Returns`, `Shipments`, `Tax`, `GeneralLedger`, and `Receiving` to **100%** MCP API coverage (`225` smoke-gated `core` tools).
 
 ## [2.8.0] - 2026-12-22
 

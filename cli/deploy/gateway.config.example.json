@@ -1,6 +1,6 @@
 {
   "_description": "StateSet iCommerce Channel Gateway - Example Configuration",
-  "_version": "2.8.0",
+  "_version": "2.9.0",
 
   "channels": {
     "telegram": {

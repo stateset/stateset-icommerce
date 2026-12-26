@@ -1,6 +1,6 @@
 {
   "name": "create-stateset-app",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "description": "Create StateSet-powered commerce storefronts with one command",
   "license": "MIT OR Apache-2.0",
   "repository": {

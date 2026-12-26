@@ -3446,7 +3446,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stateset-a2a"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "hex",
@@ -3463,7 +3463,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-authz"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3474,7 +3474,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-benches"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3498,7 +3498,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-core"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "auto_impl",
  "base64",
@@ -3530,7 +3530,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-crypto"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-db"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "criterion",
@@ -3590,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-dotnet"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "libc",
  "rust_decimal",
@@ -3605,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-embedded"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "criterion",
@@ -3639,7 +3639,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-embedded-node"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -3661,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-embedded-python"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "hex",
@@ -3681,7 +3681,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-embedded-wasm"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "console_error_panic_hook",
  "ed25519-dalek",
@@ -3708,7 +3708,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-ffi"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3726,7 +3726,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-go"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "libc",
@@ -3742,7 +3742,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-http"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "axum",
  "base64",
@@ -3780,7 +3780,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-icp-client"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -3796,7 +3796,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-icp-iut"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -3810,7 +3810,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-integration-tests"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "proptest",
@@ -3833,7 +3833,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-java"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "jni",
@@ -3850,7 +3850,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-jobs"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "futures",
@@ -3865,7 +3865,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-kotlin"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "jni",
@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-macros"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3894,7 +3894,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-migrations"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "insta",
@@ -3908,7 +3908,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-observability"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
@@ -3922,7 +3922,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-policy"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "insta",
@@ -3941,7 +3941,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-pricing"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "proptest",
@@ -3955,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-primitives"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "jiff",
  "proptest",
@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-saga"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3987,7 +3987,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-sdk"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4009,7 +4009,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-swift"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "cbindgen",
  "chrono",
@@ -4026,7 +4026,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-sync"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "stateset-test-utils"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "rust_decimal",
  "rust_decimal_macros",
