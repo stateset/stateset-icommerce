@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   StripeAdapter,
@@ -266,6 +269,100 @@ describe('WebhookSource fail-closed signature verification', () => {
 });
 
 describe('StripeLiveRail end-to-end lifecycle + double-entry GL reconciliation', () => {
+  it('resumes interrupted settlements exactly once across store and engine restarts', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'stripe-restart-'));
+    const webhookSecret = 'whsec_test_recovery';
+    const mock = createMockStripeFetch();
+    let commerce;
+    let rail;
+    const close = async () => {
+      rail?.close();
+      await commerce?.close();
+    };
+    t.after(async () => {
+      await close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const reopen = async () => {
+      await close();
+      commerce = new Commerce(join(dir, 'commerce.db'));
+      rail = new StripeLiveRail({
+        commerce,
+        store: join(dir, 'stripe.db'),
+        config: {
+          apiKey: 'sk_test_mock_key',
+          webhookSecret,
+          stripeAccountId: 'acct_test_1',
+          fetchImpl: mock.fetchImpl,
+        },
+      });
+    };
+    await reopen();
+    const entryDate = '2026-12-01';
+    const auth = await rail.createCharge({
+      amount: '120.00',
+      currency: 'USD',
+      captureMethod: 'manual',
+      confirm: true,
+      paymentMethod: 'pm_card_visa',
+      idempotencyKey: 'auth',
+      entryDate,
+    });
+    const paymentIntentId = auth.paymentIntent.id;
+    const settle = async (method, key, amount) => {
+      const request = { paymentIntentId, idempotencyKey: key, amount, entryDate };
+      rail.store.completeOperation = () => {
+        throw new Error('lost acknowledgement after journal posting');
+      };
+      await assert.rejects(rail[method](request), /lost acknowledgement/);
+      await reopen();
+      const result = await rail[method](request);
+      assert.equal(result.glEntry.totalDebits, amount);
+      assert.equal(result.glEntry.totalCredits, amount);
+      await reopen();
+      const replay = await rail[method](request);
+      assert.equal(replay.replayed, true);
+      assert.equal(replay.glEntry.id, result.glEntry.id);
+      return result.payment;
+    };
+    await settle('captureCharge', 'capture', '120.00');
+    await settle('refundCharge', 'refund-1', '30.00');
+    const payment = await settle('refundCharge', 'refund-2', '40.00');
+    assert.equal(payment.amountRefundedExact, '70.00');
+    assert.equal(
+      toMinorUnits(payment.amountExact, 'USD') - toMinorUnits(payment.amountRefundedExact, 'USD'),
+      5000,
+    );
+    // Both a late capture and a duplicate refund can arrive after a restart.
+    const notify = async (id, type, object) => {
+      const signed = makeSignedWebhook({ id, type, created: 1796083200, data: { object } }, webhookSecret);
+      return rail.processWebhook(signed.rawBody, signed.signatureHeader);
+    };
+    const intent = mock.state.intents.get(paymentIntentId);
+    await notify('evt_late_success', 'payment_intent.succeeded', intent);
+    const stale = await notify('evt_late_failure', 'payment_intent.payment_failed', { id: paymentIntentId });
+    assert.equal(stale.result.action, 'ignored_stale_payment_event');
+    const charge = {
+      id: intent.latest_charge.id,
+      payment_intent: paymentIntentId,
+      currency: 'usd',
+      refunds: { data: [...mock.state.refunds.values()].reverse() },
+    };
+    await notify('evt_refunds', 'charge.refunded', charge);
+    await reopen();
+    assert.equal((await notify('evt_refunds', 'charge.refunded', charge)).duplicate, true);
+    const current = await commerce.payments.getByExternalId(paymentIntentId);
+    assert.equal(current.status, 'partially_refunded');
+    assert.equal(current.amountRefundedExact, '70.00');
+    await assert.rejects(
+      rail.captureCharge({ paymentIntentId, idempotencyKey: 'second-capture' }),
+      /already captured/,
+    );
+    assert.equal((await commerce.generalLedger.listJournalEntries()).length, 3);
+    assert.equal(mock.calls.filter((call) => call.path.endsWith('/capture')).length, 1);
+    assert.equal(mock.calls.filter((call) => call.path === '/v1/refunds').length, 2);
+  });
+
   it('runs authorize -> capture -> partial refund -> payout -> idempotent replay -> GL tie-out', async () => {
     const commerce = new Commerce(':memory:');
     const mock = createMockStripeFetch();

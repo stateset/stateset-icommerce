@@ -1,8 +1,18 @@
 import { zodToInputJsonSchema } from './mcp/zod-json-schema.js';
 import { z } from 'zod';
 
+// The agent SDK takes raw shapes. Retain a tool's strict parser so the MCP
+// transport and direct calls cannot silently discard a misspelled selector.
+const strictSchemas = new WeakMap();
+
+export function strictToolInputSchema(shape) {
+  const schema = z.strictObject(shape);
+  strictSchemas.set(schema.shape, schema);
+  return schema;
+}
+
 export function createToolInputSchema(inputSchema = {}) {
-  return z.object(inputSchema || {});
+  return strictSchemas.get(inputSchema) ?? z.object(inputSchema || {});
 }
 
 export function validateToolInput(inputSchema = {}, params = {}) {

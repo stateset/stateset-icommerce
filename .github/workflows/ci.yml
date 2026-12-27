@@ -529,6 +529,8 @@ jobs:
         run: bash ./scripts/ci/check_release_hygiene.test.sh
       - name: Test release tagging preconditions
         run: bash ./scripts/release-tag.test.sh
+      - name: Test registry and release tag verification
+        run: bash ./scripts/ci/check_registry_consistency.test.sh
       - name: Test the publish release guard
         run: bash ./scripts/ci/check_release_guard.test.sh
       - name: Test the published embedded dependency range
@@ -699,7 +701,7 @@ jobs:
         working-directory: bindings/python
         run: |
           python -m pip install --upgrade pip
-          python -m pip install maturin pytest
+          python -m pip install maturin pytest pytest-asyncio cryptography
 
       - name: Build extension module
         working-directory: bindings/python

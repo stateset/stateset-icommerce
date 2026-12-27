@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createMcpHandler, InMemoryTransport } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { createStatesetV2McpServer } from '../../src/mcp/v2-server.js';
+import { createStatesetMcpServer } from '../../src/mcp-server.js';
 import { ALL_DOMAIN_TOOLS } from '../../src/tools/domain-registry.js';
 import { AGENTIC_RUNTIME_TOOLS } from '../../src/mcp/agentic-runtime-tools.js';
 import { assertRequiredArgumentsContract } from '../helpers/mcp-safety-contract.js';
@@ -38,6 +39,10 @@ function collectionFixture(tools, serverOptions = {}) {
     }),
   );
 
+  return { calls, ...clientFor(handler, tools[0]?.name) };
+}
+
+function clientFor(handler, name) {
   const request = async (method, params = {}) => {
     const response = await handler.fetch(
       new Request('http://localhost/mcp', {
@@ -61,14 +66,70 @@ function collectionFixture(tools, serverOptions = {}) {
   };
 
   return {
-    calls,
     list: () => request('tools/list'),
-    call: (args = {}) => request('tools/call', { name: tools[0].name, arguments: args }),
+    call: (args = {}) => request('tools/call', { name, arguments: args }),
     callNamed: (toolName, args = {}) => request('tools/call', { name: toolName, arguments: args }),
   };
 }
 
 describe('MCP v2 schema adaptation', () => {
+  it('preserves partial shipments through the real server and refuses invalid selections before dispatch', async () => {
+    const commands = [];
+    const commerce = {
+      async executeKernelCommand(command) {
+        commands.push(command);
+        return { status: 'succeeded' };
+      },
+    };
+    const handler = createMcpHandler(() =>
+      createStatesetV2McpServer({
+        createServer: createStatesetMcpServer,
+        allowApply: true,
+        toolProfile: 'core',
+        dbPath: ':memory:',
+        commerce,
+        kernel: {
+          strict: true,
+          storeId: 'store:test',
+          principal: { id: 'agent:test', capabilities: ['orders.ship'] },
+          policy: { version: 'shipping-1' },
+        },
+      }),
+    );
+    const tool = clientFor(handler, 'ship_order');
+    const orderId = 'f31ef24d-d3be-4b84-b06b-631d1ad87f50';
+    const orderItemId = '9361c562-949e-41d7-a41b-50c212c389a4';
+    const line = { order_item_id: orderItemId, quantity: 1 };
+    for (const args of [
+      { items: [line] },
+      { lines: [] },
+      { lines: null },
+      { lines: [{ ...line, orderItemId }] },
+      { lines: [{ ...line, quantity: 0 }] },
+      { lines: [{ ...line, quantity: 1.25 }] },
+      { lines: [{ ...line, quantity: 2147483648 }] },
+      { lines: [line, { quantity: 1 }] },
+    ]) {
+      const { result } = await tool.call({ orderId, ...args });
+      assert.equal(result.structuredContent.error.code, 'INVALID_INPUT');
+    }
+    assert.equal(commands.length, 0);
+    for (const selection of [line, { orderItemId, quantity: 1 }]) {
+      await tool.call({ orderId, lines: [selection], trackingNumber: 'TRACK-A' });
+      const command = commands.at(-1);
+      assert.equal(command.command_type, 'orders.ship');
+      assert.equal(command.mode, 'apply');
+      assert.deepEqual(command.payload, {
+        order_id: orderId,
+        tracking_number: 'TRACK-A',
+        lines: [line],
+      });
+    }
+    await tool.call({ orderId });
+    assert.equal(commands.length, 3);
+    assert.equal(commands.at(-1).payload.lines, null);
+  });
+
   it(
     'refuses missing required inputs across the complete catalog without invoking handlers',
     { timeout: 150_000 },

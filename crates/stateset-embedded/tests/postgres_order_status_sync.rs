@@ -150,6 +150,100 @@ mod pg {
         commerce.payments().complete_refund(refund.id).await.expect("complete refund");
     }
 
+    async fn pending_order(commerce: &AsyncCommerce, quantity: i32) -> Order {
+        use stateset_core::{CreateOrder, CreateOrderItem, ProductId};
+
+        let customer = commerce
+            .customers()
+            .create(CreateCustomer {
+                email: format!("ship-{}@example.com", Uuid::new_v4()),
+                first_name: "Test".into(),
+                last_name: "Buyer".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create customer");
+        commerce
+            .orders()
+            .create(CreateOrder {
+                customer_id: customer.id,
+                items: vec![CreateOrderItem {
+                    product_id: ProductId::new(),
+                    sku: format!("SHIP-{}", Uuid::new_v4()),
+                    name: "Item".into(),
+                    quantity,
+                    unit_price: dec!(10.00),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .await
+            .expect("create order")
+    }
+
+    #[tokio::test]
+    async fn postgres_concurrent_split_shipments_consume_each_unit_once() {
+        use stateset_core::CommerceError;
+
+        let Some(commerce) = connect().await else { return };
+        let order = pending_order(&commerce, 2).await;
+        let id = order.id.into_uuid();
+        let orders = commerce.orders();
+        let line = || vec![ShipmentLineInput { order_item_id: order.items[0].id, quantity: 1 }];
+        let (left, right) = tokio::join!(
+            orders.ship_lines(id, None, Some(line())),
+            orders.ship_lines(id, None, Some(line())),
+        );
+        let mut counts = [
+            left.expect("first shipment").items[0].shipped_quantity,
+            right.expect("second shipment").items[0].shipped_quantity,
+        ];
+        counts.sort_unstable();
+        assert_eq!(counts, [1, 2]);
+        let shipped = get(&commerce, &order).await;
+        assert_eq!(shipped.status, OrderStatus::Shipped);
+        assert_eq!(shipped.items[0].shipped_quantity, 2);
+        assert_eq!(shipped.version, order.version + 4);
+        let error = orders.ship_lines(id, None, Some(line())).await.expect_err("third shipment");
+        assert!(matches!(error, CommerceError::ShipmentExceedsOrdered { remaining: 0, .. }));
+        assert_eq!(get(&commerce, &order).await, shipped);
+    }
+
+    #[tokio::test]
+    async fn postgres_ship_lines_rolls_back_implicit_transitions_on_overship() {
+        use stateset_core::CommerceError;
+
+        let Some(commerce) = connect().await else { return };
+        let order = pending_order(&commerce, 1).await;
+        let orders = commerce.orders();
+        let id = order.id.into_uuid();
+        let event_count = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM kernel_outbox WHERE aggregate_id = $1",
+            )
+            .bind(id.to_string())
+            .fetch_one(commerce.database().pool())
+        };
+        for status in [OrderStatus::Pending, OrderStatus::Confirmed] {
+            if status == OrderStatus::Confirmed {
+                orders.update_status(id, status).await.expect("advance");
+            }
+            let before = get(&commerce, &order).await;
+            let events = event_count().await.expect("outbox");
+            let line = ShipmentLineInput { order_item_id: order.items[0].id, quantity: 2 };
+            let error = orders
+                .ship_lines(id, Some("INVALID"), Some(vec![line]))
+                .await
+                .expect_err("overship");
+            assert!(matches!(error, CommerceError::ShipmentExceedsOrdered { .. }));
+            assert_eq!(get(&commerce, &order).await, before);
+            assert_eq!(event_count().await.expect("outbox"), events);
+        }
+        let shipped = orders.ship(id, Some("VALID")).await.expect("ship");
+        assert_eq!(shipped.status, OrderStatus::Shipped);
+        assert_eq!(shipped.version, order.version + 3);
+    }
+
     #[tokio::test]
     async fn postgres_paid_shipped_then_refunded_order_reports_each_state() {
         let Some(commerce) = connect().await else { return };

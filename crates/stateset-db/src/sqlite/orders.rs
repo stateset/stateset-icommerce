@@ -1155,6 +1155,19 @@ impl SqliteOrderRepository {
 }
 
 impl SqliteOrderRepository {
+    fn load_order_in_tx(tx: &rusqlite::Transaction<'_>, id: OrderId) -> rusqlite::Result<Order> {
+        let mut order = tx
+            .query_row("SELECT * FROM orders WHERE id = ?", [id.to_string()], Self::row_to_order)
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    to_sql_err(CommerceError::OrderNotFound(id.into_uuid()))
+                }
+                other => other,
+            })?;
+        order.items = Self::load_order_items_with_conn(tx, id).map_err(to_sql_err)?;
+        Ok(order)
+    }
+
     /// Load the order's lines and compute how many units each ships now.
     ///
     /// Returns the resolved order status (`PartiallyShipped` while
@@ -1438,25 +1451,7 @@ impl SqliteOrderRepository {
             }
 
             if let Some(expired_id) = reservation_expired {
-                let result = tx.query_row(
-                    "SELECT * FROM orders WHERE id = ?",
-                    [id.to_string()],
-                    Self::row_to_order,
-                );
-
-                let mut order = match result {
-                    Ok(order) => order,
-                    Err(rusqlite::Error::QueryReturnedNoRows) => {
-                        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                            CommerceError::OrderNotFound(id.into_uuid()),
-                        )));
-                    }
-                    Err(e) => return Err(e),
-                };
-
-                order.items = Self::load_order_items_with_conn(tx, id)
-                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-
+                let order = Self::load_order_in_tx(tx, id)?;
                 return Ok(UpdateOutcome {
                     order,
                     post_commit_error: Some(CommerceError::ReservationExpired(expired_id)),
@@ -1605,24 +1600,7 @@ impl SqliteOrderRepository {
                 cancel_backorders_for_order_in_tx(tx, id.into_uuid())?;
             }
 
-            let result = tx.query_row(
-                "SELECT * FROM orders WHERE id = ?",
-                [id.to_string()],
-                Self::row_to_order,
-            );
-
-            let mut order = match result {
-                Ok(order) => order,
-                Err(rusqlite::Error::QueryReturnedNoRows) => {
-                    return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                        CommerceError::OrderNotFound(id.into_uuid()),
-                    )));
-                }
-                Err(e) => return Err(e),
-            };
-
-            order.items = Self::load_order_items_with_conn(tx, id)
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            let order = Self::load_order_in_tx(tx, id)?;
 
             // The order just became fully shipped: its open shipment records
             // follow it (a partial shipment cannot say which package moved).
@@ -1768,6 +1746,38 @@ impl OrderRepository for SqliteOrderRepository {
             },
             mode,
         )
+    }
+
+    fn ship_with_progression(&self, id: OrderId, input: ShipOrder) -> Result<(Vec<Order>, Order)> {
+        let lines = input.lines.as_deref().unwrap_or_default();
+        let mode = if lines.is_empty() { ShipMode::All } else { ShipMode::Lines(lines) };
+        let shipment = UpdateOrder {
+            status: Some(OrderStatus::Shipped),
+            tracking_number: input.tracking_number,
+            ..Default::default()
+        };
+        let (history, outcome) = with_immediate_transaction(&self.pool, |tx| {
+            let previous = Self::load_order_in_tx(tx, id)?;
+            let initial = previous.status;
+            let mut history = vec![previous];
+            for step in crate::shipment_updates::order_preparation(initial) {
+                let next = Self::apply_update_in_tx(tx, id, &step, &ShipMode::None)?;
+                history.push(next.order);
+            }
+            let outcome = Self::apply_update_in_tx(tx, id, &shipment, &mode)?;
+            // As with an atomic batch, expiry cannot commit preliminary steps.
+            // Preserve standalone expiry bookkeeping when no steps were needed.
+            if history.len() > 1
+                && let Some(err) = outcome.post_commit_error
+            {
+                return Err(to_sql_err(err));
+            }
+            Ok((history, outcome))
+        })?;
+        if let Some(err) = outcome.post_commit_error {
+            return Err(err);
+        }
+        Ok((history, outcome.order))
     }
 
     fn list(&self, filter: OrderFilter) -> Result<Vec<Order>> {

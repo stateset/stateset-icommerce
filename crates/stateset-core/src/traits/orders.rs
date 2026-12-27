@@ -56,6 +56,18 @@ pub trait OrderRepository: Send + Sync {
     /// [`crate::CommerceError::ShipmentExceedsOrdered`] when a line would overship.
     fn ship(&self, id: OrderId, input: ShipOrder) -> Result<Order>;
 
+    /// Ship through the embedded convenience API. Advance pending/confirmed
+    /// orders to processing and ship in **one** transaction. Return the
+    /// pre-shipment snapshots (initial, then each intermediate state) and the
+    /// final order so callers can publish events only after commit.
+    ///
+    /// Backends without atomic progression keep their strict shipping rules.
+    /// Never implement progression with separately committed status updates.
+    fn ship_with_progression(&self, id: OrderId, input: ShipOrder) -> Result<(Vec<Order>, Order)> {
+        let previous = self.get(id)?.ok_or(crate::CommerceError::OrderNotFound(id.into_uuid()))?;
+        Ok((vec![previous], self.ship(id, input)?))
+    }
+
     /// List orders with filter
     fn list(&self, filter: OrderFilter) -> Result<Vec<Order>>;
 

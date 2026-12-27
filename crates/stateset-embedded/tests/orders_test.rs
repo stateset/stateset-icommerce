@@ -726,6 +726,144 @@ fn test_order_cancel_refuses_to_orphan_captured_money_unless_forced() {
 }
 
 #[test]
+fn ship_lines_rolls_back_implicit_transitions_on_overship() {
+    use stateset_core::{CommerceError, ShipmentLineInput};
+
+    let commerce = Commerce::new(":memory:").expect("commerce");
+    let order = create_test_order(&commerce, create_test_customer(&commerce));
+    let orders = commerce.orders();
+    let line = |quantity| ShipmentLineInput { order_item_id: order.items[0].id, quantity };
+
+    for status in [OrderStatus::Pending, OrderStatus::Confirmed, OrderStatus::Processing] {
+        if status != OrderStatus::Pending {
+            orders.update_status(order.id, status).expect("advance");
+        }
+        let before = orders.get(order.id).expect("get").expect("order");
+        let events = commerce.outbox().pending(100).expect("outbox");
+        #[cfg(feature = "events")]
+        let mut subscription = commerce.subscribe_events();
+
+        // Each entry fits separately. The transaction must reject their sum.
+        let error = orders
+            .ship_lines(order.id, Some("INVALID"), Some(vec![line(2), line(1)]))
+            .expect_err("overship");
+        assert!(matches!(
+            error,
+            CommerceError::ShipmentExceedsOrdered { requested: 3, remaining: 2, .. }
+        ));
+        assert_eq!(orders.get(order.id).expect("reload"), Some(before));
+        assert_eq!(commerce.outbox().pending(100).expect("outbox"), events);
+        #[cfg(feature = "events")]
+        assert!(subscription.try_recv().is_none());
+    }
+}
+
+#[test]
+fn ship_lines_rolls_back_even_when_the_final_outbox_write_fails() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("shipping.db");
+    let commerce = Commerce::new(path.to_str().expect("path")).expect("commerce");
+    commerce
+        .inventory()
+        .create_item(CreateInventoryItem {
+            sku: "TEST-SKU-001".into(),
+            name: "Test Product".into(),
+            initial_quantity: Some(dec!(5)),
+            ..Default::default()
+        })
+        .expect("stock");
+    let order = create_test_order(&commerce, create_test_customer(&commerce));
+    let before = commerce.orders().get(order.id).expect("snapshot");
+    let events = commerce.outbox().pending(100).expect("outbox");
+    let conn = rusqlite::Connection::open(&path).expect("open");
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_shipped_fact BEFORE INSERT ON kernel_outbox
+         WHEN NEW.event_type = 'orders.updated.v1' AND json_extract(NEW.payload, '$.status_after') = 'shipped'
+         BEGIN SELECT RAISE(ABORT, 'injected shipping failure'); END;",
+    ).expect("trigger");
+    let reservation = || {
+        conn.query_row(
+            "SELECT status FROM inventory_reservations WHERE reference_id = ?",
+            [order.id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("reservation")
+    };
+
+    commerce.orders().ship(order.id, Some("TEST")).expect_err("outbox failure");
+    assert_eq!(commerce.orders().get(order.id).expect("reload"), before);
+    assert_eq!(commerce.outbox().pending(100).expect("outbox"), events);
+    assert_eq!(reservation(), "pending");
+
+    conn.execute_batch("DROP TRIGGER refuse_shipped_fact").expect("restore outbox");
+    let retry = commerce.orders().ship(order.id, Some("TEST")).expect("retry");
+    assert_eq!(retry.items[0].shipped_quantity, 2);
+    assert_eq!(reservation(), "confirmed");
+}
+
+#[test]
+fn concurrent_split_shipments_consume_each_unit_once() {
+    use stateset_core::{CommerceError, ShipmentLineInput};
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("split.db");
+    let first = Commerce::new(path.to_str().expect("path")).expect("first writer");
+    let second = Commerce::new(path.to_str().expect("path")).expect("second writer");
+    let order = create_test_order(&first, create_test_customer(&first));
+    let line = || vec![ShipmentLineInput { order_item_id: order.items[0].id, quantity: 1 }];
+    let start = std::sync::Barrier::new(2);
+    let ship = |commerce: &Commerce| {
+        start.wait();
+        commerce.orders().ship_lines(order.id, None, Some(line())).expect("ship one unit")
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| ship(&first));
+        let right = ship(&second);
+        (worker.join().expect("writer"), right)
+    });
+
+    let mut counts = [left.items[0].shipped_quantity, right.items[0].shipped_quantity];
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 2]);
+    let orders = first.orders();
+    let shipped = orders.get(order.id).expect("reload").expect("order");
+    assert_eq!(shipped.status, OrderStatus::Shipped);
+    assert_eq!(shipped.items[0].shipped_quantity, 2);
+    assert_eq!(shipped.version, order.version + 4);
+    let error = orders.ship_lines(order.id, None, Some(line())).expect_err("third shipment");
+    assert!(matches!(error, CommerceError::ShipmentExceedsOrdered { remaining: 0, .. }));
+    assert_eq!(orders.get(order.id).expect("reload"), Some(shipped));
+}
+
+#[test]
+fn ship_lines_commits_progression_and_only_the_requested_units() {
+    use stateset_core::ShipmentLineInput;
+
+    let commerce = Commerce::new(":memory:").expect("commerce");
+    let order = create_test_order(&commerce, create_test_customer(&commerce));
+    #[cfg(feature = "events")]
+    let mut subscription = commerce.subscribe_events();
+    let line = ShipmentLineInput { order_item_id: order.items[0].id, quantity: 1 };
+    let partial =
+        commerce.orders().ship_lines(order.id, Some("FIRST"), Some(vec![line])).expect("ship");
+
+    assert_eq!(partial.status, OrderStatus::PartiallyShipped);
+    assert_eq!(partial.items[0].shipped_quantity, 1);
+    assert_eq!(partial.version, order.version + 3);
+    #[cfg(feature = "events")]
+    for expected in [OrderStatus::Confirmed, OrderStatus::Processing, OrderStatus::PartiallyShipped]
+    {
+        assert!(matches!(subscription.try_recv(),
+            Some(stateset_core::CommerceEvent::OrderStatusChanged { to_status, .. }) if to_status == expected
+        ));
+    }
+    let full = commerce.orders().ship(order.id, Some("SECOND")).expect("complete shipment");
+    assert_eq!(full.status, OrderStatus::Shipped);
+    assert_eq!(full.items[0].shipped_quantity, 2);
+    assert_eq!(full.version, partial.version + 1);
+}
+
+#[test]
 fn test_order_ship() {
     let commerce = Commerce::new(":memory:").expect("Failed to create commerce");
     let customer_id = create_test_customer(&commerce);

@@ -151,7 +151,7 @@ Tier: **core**
 | `get_order` | core | read | Get a specific order by ID or order number. Returns full order details including line items. |
 | `create_order` | core | write | Create a new order for a customer with line items. |
 | `update_order_status` | core | write | Update the status of an order. Valid statuses: pending, confirmed, processing, shipped, delivered, cancelled, refunded. |
-| `ship_order` | core | write | Mark an order as shipped with optional tracking number. |
+| `ship_order` | core | write | Mark selected order lines as shipped, or omit lines to ship all remaining units. |
 | `cancel_order` | core | delete | Cancel an order. Only pending or confirmed orders can be cancelled. |
 | `add_order_item` | core | write | Add a line item to an existing order using exact-decimal unit pricing. |
 | `remove_order_item` | core | delete | Remove a line item from an existing order (optionally allowing overpayment via allowOverpayment). |

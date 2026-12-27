@@ -6,8 +6,40 @@
  */
 
 import { z } from 'zod';
+import { strictToolInputSchema } from '../tool-schema.js';
 import { applyRequired } from '../utils/apply-guard.js';
 import { positiveDecimalString } from '../utils/decimal-schema.js';
+
+const orderLineId = z.string().uuid();
+const quantity = z.number().int().positive().max(2147483647);
+const shipOrderSchema = strictToolInputSchema({
+  orderId: z.string().min(1).describe('Order ID (UUID)'),
+  trackingNumber: z.string().optional().describe('Shipping tracking number'),
+  lines: z
+    .array(
+      z.union([
+        z.strictObject({ orderItemId: orderLineId, quantity }),
+        z.strictObject({ order_item_id: orderLineId, quantity }),
+      ]),
+    )
+    .min(1)
+    .optional()
+    .describe('Units to ship now per order line. Omit to ship all remaining units.'),
+});
+
+// The kernel interprets an empty list as a full shipment. Validate at the
+// execution boundary too, including direct callers that bypass MCP parsing.
+export function parseShipOrder(params) {
+  const { orderId, trackingNumber, lines } = shipOrderSchema.parse(params);
+  return {
+    orderId,
+    trackingNumber,
+    lines: lines?.map((line) => ({
+      orderItemId: 'orderItemId' in line ? line.orderItemId : line.order_item_id,
+      quantity: line.quantity,
+    })),
+  };
+}
 
 /**
  * Order tool definitions
@@ -276,29 +308,28 @@ export const orderTools = [
 
   {
     name: 'ship_order',
-    description: 'Mark an order as shipped with optional tracking number.',
-    inputSchema: {
-      orderId: z.string().min(1).describe('Order ID (UUID)'),
-      trackingNumber: z.string().optional().describe('Shipping tracking number'),
-    },
+    description: 'Mark selected order lines as shipped, or omit lines to ship all remaining units.',
+    inputSchema: shipOrderSchema.shape,
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
-      const { orderId, trackingNumber } = params;
+      const { orderId, trackingNumber, lines } = parseShipOrder(params);
 
       if (!allowApply) {
         return {
           success: false,
           error: 'Ship operation not allowed. The --apply flag must be set.',
           hint: 'Run with --apply to enable write operations.',
-          wouldShip: { orderId, trackingNumber },
+          wouldShip: { orderId, trackingNumber, ...(lines && { lines }) },
         };
       }
 
-      const order = await commerce.orders.ship(orderId, trackingNumber);
+      const order = lines
+        ? await commerce.orders.shipLines(orderId, trackingNumber, lines)
+        : await commerce.orders.ship(orderId, trackingNumber);
 
       return {
         success: true,
-        message: 'Order shipped successfully',
+        message: lines ? 'Shipment recorded for selected lines' : 'Order shipped successfully',
         order: {
           id: order.id,
           orderNumber: order.orderNumber,

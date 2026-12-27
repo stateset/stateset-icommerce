@@ -37,6 +37,7 @@ Documentation = "https://docs.stateset.com"
 dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.21",
+    "cryptography",
     "mypy>=1.0",
     "ruff>=0.1",
 ]

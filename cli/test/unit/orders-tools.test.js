@@ -457,6 +457,7 @@ describe('update_order_status', () => {
 
 describe('ship_order', () => {
   const tool = findTool(orderTools, 'ship_order');
+  const orderItemId = '9361c562-949e-41d7-a41b-50c212c389a4';
 
   it('is a write tool', () => {
     assert.equal(tool.permission, 'write');
@@ -495,6 +496,33 @@ describe('ship_order', () => {
     });
     assert.equal(result.success, true);
     assert.equal(result.order.status, 'shipped');
+  });
+
+  it('previews and ships only the selected lines through the Node binding', async () => {
+    const calls = [];
+    const commerce = makeOrderCommerce({
+      ship: () => assert.fail('must not ship all remaining lines'),
+      shipLines: async (...args) => {
+        calls.push(args);
+        return { ...mockOrder, status: 'partially_shipped' };
+      },
+    });
+    const lines = [{ orderItemId, quantity: 1 }];
+    const params = { orderId: 'ord_001', lines: [{ order_item_id: orderItemId, quantity: 1 }] };
+    const preview = await tool.handler({ commerce, params, allowApply: false });
+    assert.deepEqual(preview.wouldShip.lines, lines);
+    assert.equal(calls.length, 0);
+    const applied = await tool.handler({ commerce, params, allowApply: true });
+    assert.equal(applied.order.status, 'partially_shipped');
+    assert.deepEqual(calls, [['ord_001', undefined, lines]]);
+  });
+
+  it('never falls back to a full shipment on empty lines or an older binding', async () => {
+    const commerce = makeOrderCommerce({ ship: () => assert.fail('unexpected full shipment') });
+    const ship = (lines) =>
+      tool.handler({ commerce, params: { orderId: 'ord_001', lines }, allowApply: true });
+    await assert.rejects(ship([]), /lines/);
+    await assert.rejects(ship([{ orderItemId, quantity: 1 }]), /shipLines/);
   });
 
   it('returns error when ship throws', async () => {
