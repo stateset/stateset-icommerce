@@ -276,34 +276,95 @@ export const orderTools = [
 
   {
     name: 'ship_order',
-    description: 'Mark an order as shipped with optional tracking number.',
+    description:
+      'Mark an order as shipped (fully or partially by specifying per-line quantities) with an optional tracking number.',
     inputSchema: {
       orderId: z.string().min(1).describe('Order ID (UUID)'),
       trackingNumber: z.string().optional().describe('Shipping tracking number'),
+      lines: z
+        .array(
+          z
+            .object({
+              orderItemId: z.string().min(1).optional().describe('Order line item ID (UUID)'),
+              order_item_id: z
+                .string()
+                .min(1)
+                .optional()
+                .describe('Order line item ID (UUID, snake_case alias)'),
+              quantity: z
+                .number()
+                .int()
+                .positive()
+                .max(100000)
+                .describe('Units to ship on this line'),
+            })
+            .refine((line) => Boolean(line.orderItemId || line.order_item_id), {
+              message: 'Each shipment line must specify orderItemId (or order_item_id)',
+            }),
+        )
+        .min(1)
+        .optional()
+        .describe(
+          'Optional per-line quantities for partial shipment; omit to ship all remaining units on the order',
+        ),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
-      const { orderId, trackingNumber } = params;
+      const { orderId, trackingNumber, lines } = params;
+      const normalizedLines = Array.isArray(lines)
+        ? lines.map((line) => ({
+            orderItemId: line.orderItemId || line.order_item_id,
+            quantity: line.quantity,
+          }))
+        : undefined;
 
       if (!allowApply) {
         return {
           success: false,
           error: 'Ship operation not allowed. The --apply flag must be set.',
           hint: 'Run with --apply to enable write operations.',
-          wouldShip: { orderId, trackingNumber },
+          wouldShip: {
+            orderId,
+            trackingNumber,
+            ...(normalizedLines ? { lines: normalizedLines } : {}),
+          },
         };
       }
 
-      const order = await commerce.orders.ship(orderId, trackingNumber);
+      let order;
+      if (normalizedLines) {
+        if (typeof commerce.orders.shipLines !== 'function') {
+          throw new Error(
+            'Partial line shipment requested but commerce.orders.shipLines is not available',
+          );
+        }
+        order = await commerce.orders.shipLines(orderId, trackingNumber, normalizedLines);
+      } else {
+        order = await commerce.orders.ship(orderId, trackingNumber);
+      }
 
       return {
         success: true,
-        message: 'Order shipped successfully',
+        message:
+          order.status === 'partially_shipped'
+            ? 'Order partially shipped successfully'
+            : 'Order shipped successfully',
         order: {
           id: order.id,
           orderNumber: order.orderNumber,
           status: order.status,
+          fulfillmentStatus: order.fulfillmentStatus,
           trackingNumber: order.trackingNumber,
+          ...(Array.isArray(order.items)
+            ? {
+                items: order.items.map((item) => ({
+                  id: item.id,
+                  sku: item.sku,
+                  quantity: item.quantity,
+                  shippedQuantity: item.shippedQuantity ?? 0,
+                })),
+              }
+            : {}),
         },
       };
     },

@@ -564,6 +564,7 @@ pub struct TransitionOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShipmentLineInput {
     /// The order line being shipped.
+    #[serde(alias = "orderItemId")]
     pub order_item_id: OrderItemId,
     /// Units shipped now; must be `> 0` and `<= quantity - shipped_quantity`.
     pub quantity: i32,

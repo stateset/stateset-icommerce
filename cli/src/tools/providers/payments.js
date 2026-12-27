@@ -1239,13 +1239,14 @@ function capturePaymentIntentInner({ intentId, amount, idempotencyKey } = {}) {
   const normalizedAmount =
     amount === null || amount === undefined ? null : paymentAmount(amount, intent.currency);
   const requestKey = idempotencyKey ? `capture:${intentId}:${idempotencyKey}` : null;
-  const requestFingerprint =
-    requestKey && checkIdempotency(requestKey, { amount: normalizedAmount });
 
   if (idempotencyKey) {
     const existingCaptureId = captureIdempotencyKeys.get(`${intentId}:${idempotencyKey}`);
     if (existingCaptureId) {
       const existingCapture = capturesById.get(existingCaptureId);
+      if (normalizedAmount !== null && normalizedAmount !== existingCapture.amount) {
+        throw new Error('Idempotency key conflicts with a different request');
+      }
       return {
         intent: clone(intent),
         capture: clone(existingCapture),
@@ -1253,6 +1254,9 @@ function capturePaymentIntentInner({ intentId, amount, idempotencyKey } = {}) {
       };
     }
   }
+
+  const requestFingerprint =
+    requestKey && checkIdempotency(requestKey, { amount: normalizedAmount });
 
   if (intent.status === 'canceled') {
     throw new Error(`Payment intent "${intentId}" was canceled and cannot be captured`);
@@ -1362,20 +1366,28 @@ function refundPaymentIntentInner({ intentId, amount, reason, idempotencyKey } =
   const normalizedAmount =
     amount === null || amount === undefined ? null : paymentAmount(amount, intent.currency);
   const requestKey = idempotencyKey ? `refund:${intentId}:${idempotencyKey}` : null;
-  const requestFingerprint =
-    requestKey &&
-    checkIdempotency(requestKey, { amount: normalizedAmount, reason: reason || null });
 
   if (idempotencyKey) {
     const existingRefundId = refundIdempotencyKeys.get(`${intentId}:${idempotencyKey}`);
     if (existingRefundId) {
+      const existingRefund = refundsById.get(existingRefundId);
+      if (
+        (existingRefund.reason ?? null) !== (reason || null) ||
+        (normalizedAmount !== null && normalizedAmount !== existingRefund.amount)
+      ) {
+        throw new Error('Idempotency key conflicts with a different request');
+      }
       return {
         intent: clone(intent),
-        refund: clone(refundsById.get(existingRefundId)),
+        refund: clone(existingRefund),
         idempotent: true,
       };
     }
   }
+
+  const requestFingerprint =
+    requestKey &&
+    checkIdempotency(requestKey, { amount: normalizedAmount, reason: reason || null });
 
   const refundable = remainingRefundableAmount(intent);
 

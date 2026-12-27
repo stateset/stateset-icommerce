@@ -1747,3 +1747,103 @@ fn test_remove_item_refuses_to_strand_captured_money() {
     assert_eq!(reloaded.items.len(), 1);
     assert_eq!(reloaded.total_amount, dec!(40.00));
 }
+
+/// Regression for P0: failing to ship an order (e.g. shipping 2 units against a
+/// 1-unit pending order) must roll back atomically without leaving preliminary
+/// status transitions, version bumps, or outbox events behind.
+#[test]
+fn test_failed_overship_on_pending_order_leaves_status_version_and_outbox_unchanged() {
+    use stateset_core::ShipmentLineInput;
+
+    let commerce = Commerce::new(":memory:").expect("Failed to create commerce");
+    let customer_id = create_test_customer(&commerce);
+    let order = commerce
+        .orders()
+        .create(CreateOrder {
+            customer_id,
+            items: vec![CreateOrderItem {
+                product_id: Uuid::new_v4().into(),
+                sku: "ATOMIC-SHIP-1".into(),
+                name: "Single Unit Widget".into(),
+                quantity: 1,
+                unit_price: dec!(25.00),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("create order");
+
+    assert_eq!(order.status, OrderStatus::Pending);
+    assert_eq!(order.version, 1);
+    let outbox_before = commerce
+        .database()
+        .kernel_outbox_repo()
+        .expect("outbox repo")
+        .pending(1000)
+        .expect("outbox")
+        .len();
+
+    let err = commerce
+        .orders()
+        .ship_lines(
+            order.id,
+            Some("TRACK-OVERSHIP"),
+            Some(vec![ShipmentLineInput { order_item_id: order.items[0].id, quantity: 2 }]),
+        )
+        .expect_err("overshipping 2 units on a 1-unit order must fail");
+    assert!(matches!(err, stateset_embedded::CommerceError::ShipmentExceedsOrdered { .. }));
+
+    let after = commerce.orders().get(order.id).expect("get").expect("exists");
+    let outbox_after = commerce
+        .database()
+        .kernel_outbox_repo()
+        .expect("outbox repo")
+        .pending(1000)
+        .expect("outbox")
+        .len();
+    assert_eq!(after.status, OrderStatus::Pending, "status must remain Pending after failed ship");
+    assert_eq!(after.version, 1, "version must remain 1 after failed ship");
+    assert_eq!(after.items[0].shipped_quantity, 0, "shipped_quantity must remain 0");
+    assert_eq!(outbox_after, outbox_before, "outbox must not record preliminary transitions");
+
+    // Partial shipment on a 2-line Pending order advances atomically in one version bump
+    let order2 = commerce
+        .orders()
+        .create(CreateOrder {
+            customer_id,
+            items: vec![
+                CreateOrderItem {
+                    product_id: Uuid::new_v4().into(),
+                    sku: "ATOMIC-PART-A".into(),
+                    name: "Product A".into(),
+                    quantity: 1,
+                    unit_price: dec!(20.00),
+                    ..Default::default()
+                },
+                CreateOrderItem {
+                    product_id: Uuid::new_v4().into(),
+                    sku: "ATOMIC-PART-B".into(),
+                    name: "Product B".into(),
+                    quantity: 1,
+                    unit_price: dec!(30.00),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("create two-line order");
+    let item_a = order2.items.iter().find(|i| i.sku == "ATOMIC-PART-A").unwrap().id;
+    let item_b = order2.items.iter().find(|i| i.sku == "ATOMIC-PART-B").unwrap().id;
+    let partial = commerce
+        .orders()
+        .ship_lines(
+            order2.id,
+            Some("TRACK-A"),
+            Some(vec![ShipmentLineInput { order_item_id: item_a, quantity: 1 }]),
+        )
+        .expect("partial ship from Pending must succeed atomically");
+    assert_eq!(partial.status, OrderStatus::PartiallyShipped);
+    assert_eq!(partial.version, 2, "Pending -> PartiallyShipped must be a single atomic bump");
+    assert_eq!(partial.items.iter().find(|i| i.id == item_a).unwrap().shipped_quantity, 1);
+    assert_eq!(partial.items.iter().find(|i| i.id == item_b).unwrap().shipped_quantity, 0);
+}

@@ -56,6 +56,18 @@ pub trait OrderRepository: Send + Sync {
     /// [`crate::CommerceError::ShipmentExceedsOrdered`] when a line would overship.
     fn ship(&self, id: OrderId, input: ShipOrder) -> Result<Order>;
 
+    /// Ship an order atomically in a single transaction, optionally advancing
+    /// `Pending` or `Confirmed` orders straight through to `PartiallyShipped`
+    /// or `Shipped` when `auto_advance` is `true`.
+    ///
+    /// If shipment validation, reservation confirmation, or stock posting fails,
+    /// the entire transaction rolls back — leaving status, version, shipped
+    /// quantities, and outbox events completely unchanged.
+    fn ship_atomic(&self, id: OrderId, input: ShipOrder, auto_advance: bool) -> Result<Order> {
+        let _ = auto_advance;
+        self.ship(id, input)
+    }
+
     /// List orders with filter
     fn list(&self, filter: OrderFilter) -> Result<Vec<Order>>;
 

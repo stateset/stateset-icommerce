@@ -303,8 +303,10 @@ impl Orders {
     /// ordered quantity fails with `CommerceError::ShipmentExceedsOrdered` and
     /// nothing is persisted. `None`/empty `lines` ships all remaining units.
     ///
-    /// Pending/confirmed orders are first advanced to `Processing`, as
-    /// [`Self::ship`] always did.
+    /// Pending/confirmed orders are advanced atomically inside the same
+    /// database transaction as shipment validation, reservation confirmation,
+    /// and stock posting — so a rejected shipment leaves status, version,
+    /// shipped quantities, and outbox events completely unchanged.
     #[tracing::instrument(skip(self, lines), fields(order_id = %id, has_tracking = tracking_number.is_some()))]
     pub fn ship_lines(
         &self,
@@ -313,22 +315,11 @@ impl Orders {
         lines: Option<Vec<ShipmentLineInput>>,
     ) -> Result<Order> {
         tracing::info!("shipping order");
-        if let Some(order) = self.get(id)? {
-            match order.status {
-                OrderStatus::Pending => {
-                    self.update_status(id, OrderStatus::Confirmed)?;
-                    self.update_status(id, OrderStatus::Processing)?;
-                }
-                OrderStatus::Confirmed => {
-                    self.update_status(id, OrderStatus::Processing)?;
-                }
-                _ => {}
-            }
-        }
         #[cfg(feature = "events")]
         let previous = self.get(id)?;
         let tracking_number = tracking_number.map(std::string::ToString::to_string);
-        let updated = self.db.orders().ship(id, ShipOrder { tracking_number, lines })?;
+        let updated =
+            self.db.orders().ship_atomic(id, ShipOrder { tracking_number, lines }, true)?;
         #[cfg(feature = "events")]
         if let Some(previous) = previous {
             self.emit_order_change_events(&previous, &updated);

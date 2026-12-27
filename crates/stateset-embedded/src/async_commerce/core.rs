@@ -158,27 +158,17 @@ impl AsyncOrders {
 
     /// Ship an order, optionally only some units of some lines.
     ///
-    /// Async counterpart of [`crate::Orders::ship_lines`].
+    /// Async counterpart of [`crate::Orders::ship_lines`]. Pending/confirmed
+    /// orders advance atomically inside the same database transaction so any
+    /// shipment error leaves order state, version, and outbox unchanged.
     pub async fn ship_lines(
         &self,
         id: Uuid,
         tracking_number: Option<&str>,
         lines: Option<Vec<ShipmentLineInput>>,
     ) -> Result<Order> {
-        if let Some(order) = self.get(id).await? {
-            match order.status {
-                OrderStatus::Pending => {
-                    self.update_status(id, OrderStatus::Confirmed).await?;
-                    self.update_status(id, OrderStatus::Processing).await?;
-                }
-                OrderStatus::Confirmed => {
-                    self.update_status(id, OrderStatus::Processing).await?;
-                }
-                _ => {}
-            }
-        }
         let tracking_number = tracking_number.map(|s| s.to_string());
-        self.db.orders().ship_async(id, ShipOrder { tracking_number, lines }).await
+        self.db.orders().ship_atomic_async(id, ShipOrder { tracking_number, lines }, true).await
     }
 
     /// Mark an order as delivered.

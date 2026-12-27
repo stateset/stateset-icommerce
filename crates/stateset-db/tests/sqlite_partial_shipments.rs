@@ -135,12 +135,12 @@ fn partial_ship_sets_partially_shipped_and_per_line_quantities() {
     assert_eq!(line(&shipped, "PS-SKU-A").remaining_to_ship(), 2);
     assert_eq!(line(&shipped, "PS-SKU-B").shipped_quantity, 0);
 
-    // Reservation for SKU-A was split: 3 confirmed + 2 still pending; SKU-B untouched.
+    // Reservation for SKU-A was split: 3 fulfilled (shipped + posted physical stock) + 2 still pending; SKU-B untouched.
     let a_res = reservations(&db, order.id, "PS-SKU-A");
-    assert_eq!(a_res, vec![("confirmed".to_string(), dec!(3)), ("pending".to_string(), dec!(2))]);
+    assert_eq!(a_res, vec![("fulfilled".to_string(), dec!(3)), ("pending".to_string(), dec!(2))]);
     assert_eq!(reservations(&db, order.id, "PS-SKU-B"), vec![("pending".to_string(), dec!(2))]);
-    // Allocation is unchanged by confirmation (it was already allocated on reserve).
-    assert_eq!(allocated(&db, "PS-SKU-A"), dec!(5));
+    // 3 units were physically posted on ship; 2 unshipped units remain allocated.
+    assert_eq!(allocated(&db, "PS-SKU-A"), dec!(2));
 }
 
 #[test]
@@ -177,8 +177,8 @@ fn second_ship_completes_order() {
     assert_eq!(shipped.status, OrderStatus::Shipped);
     assert_eq!(line(&shipped, "PS-SKU-A").shipped_quantity, 5);
     assert_eq!(line(&shipped, "PS-SKU-B").shipped_quantity, 2);
-    assert!(reservations(&db, order.id, "PS-SKU-A").iter().all(|(s, _)| s == "confirmed"));
-    assert!(reservations(&db, order.id, "PS-SKU-B").iter().all(|(s, _)| s == "confirmed"));
+    assert!(reservations(&db, order.id, "PS-SKU-A").iter().all(|(s, _)| s == "fulfilled"));
+    assert!(reservations(&db, order.id, "PS-SKU-B").iter().all(|(s, _)| s == "fulfilled"));
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn legacy_ship_without_lines_ships_everything() {
     let shipped = db.orders().ship(order.id, ShipOrder::default()).expect("ship all");
     assert_eq!(shipped.status, OrderStatus::Shipped);
     assert!(shipped.items.iter().all(|i| i.shipped_quantity == i.quantity));
-    assert!(reservations(&db, order.id, "PS-SKU-A").iter().all(|(s, _)| s == "confirmed"));
+    assert!(reservations(&db, order.id, "PS-SKU-A").iter().all(|(s, _)| s == "fulfilled"));
 }
 
 #[test]

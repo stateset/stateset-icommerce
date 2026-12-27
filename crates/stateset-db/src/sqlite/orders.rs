@@ -1331,6 +1331,16 @@ impl SqliteOrderRepository {
         input: &UpdateOrder,
         ship: &ShipMode<'_>,
     ) -> std::result::Result<UpdateOutcome, rusqlite::Error> {
+        Self::apply_update_with_advance_in_tx(tx, id, input, ship, false)
+    }
+
+    pub(crate) fn apply_update_with_advance_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: OrderId,
+        input: &UpdateOrder,
+        ship: &ShipMode<'_>,
+        auto_advance_ship: bool,
+    ) -> std::result::Result<UpdateOutcome, rusqlite::Error> {
         // The payment status is derived from the payment ledger, never
         // declared (see `UpdateOrder::payment_status`).
         input.ensure_payment_status_not_declared().map_err(to_sql_err)?;
@@ -1406,7 +1416,13 @@ impl SqliteOrderRepository {
                 }
                 let target = effective_status.unwrap_or(status);
 
-                if !current_status.can_transition_to(target) {
+                let allowed_transition = current_status.can_transition_to(target)
+                    || (auto_advance_ship
+                        && is_ship
+                        && matches!(current_status, OrderStatus::Pending | OrderStatus::Confirmed)
+                        && matches!(target, OrderStatus::PartiallyShipped | OrderStatus::Shipped));
+
+                if !allowed_transition {
                     if target == OrderStatus::Cancelled {
                         return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
                             CommerceError::OrderCannotBeCancelled(current_status.to_string()),
@@ -1856,10 +1872,20 @@ impl SqliteOrderRepository {
     }
 
     /// Shared implementation of [`OrderRepository::update`] and [`OrderRepository::ship`]:
-    /// one [`Self::apply_update_in_tx`] in its own immediate transaction.
+    /// one [`Self::apply_update_with_advance_in_tx`] in its own immediate transaction.
     fn apply_update(&self, id: OrderId, input: UpdateOrder, ship: ShipMode<'_>) -> Result<Order> {
+        self.apply_update_with_advance(id, input, ship, false)
+    }
+
+    fn apply_update_with_advance(
+        &self,
+        id: OrderId,
+        input: UpdateOrder,
+        ship: ShipMode<'_>,
+        auto_advance_ship: bool,
+    ) -> Result<Order> {
         let outcome = with_immediate_transaction(&self.pool, |tx| {
-            Self::apply_update_in_tx(tx, id, &input, &ship)
+            Self::apply_update_with_advance_in_tx(tx, id, &input, &ship, auto_advance_ship)
         })?;
 
         if let Some(err) = outcome.post_commit_error {
@@ -1947,10 +1973,14 @@ impl OrderRepository for SqliteOrderRepository {
     }
 
     fn ship(&self, id: OrderId, input: ShipOrder) -> Result<Order> {
+        self.ship_atomic(id, input, false)
+    }
+
+    fn ship_atomic(&self, id: OrderId, input: ShipOrder, auto_advance: bool) -> Result<Order> {
         let ShipOrder { tracking_number, lines } = input;
         let lines = lines.unwrap_or_default();
         let mode = if lines.is_empty() { ShipMode::All } else { ShipMode::Lines(&lines) };
-        self.apply_update(
+        self.apply_update_with_advance(
             id,
             UpdateOrder {
                 status: Some(OrderStatus::Shipped),
@@ -1958,6 +1988,7 @@ impl OrderRepository for SqliteOrderRepository {
                 ..Default::default()
             },
             mode,
+            auto_advance,
         )
     }
 

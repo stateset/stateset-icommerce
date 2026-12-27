@@ -10,7 +10,11 @@ import {
   computeSignature,
   centsToDecimal,
 } from '../../src/adapters/stripe/index.js';
-import { toMinorUnits, fromMinorUnits, fromSignedMinorUnits } from '../../src/tools/providers/money.js';
+import {
+  toMinorUnits,
+  fromMinorUnits,
+  fromSignedMinorUnits,
+} from '../../src/tools/providers/money.js';
 import { WebhookSource, WebhookServer, WebhookSourceTemplates } from '../../src/webhooks/server.js';
 import { stripeHostOperations } from '../../src/kernel-host/provider-handler.js';
 
@@ -28,6 +32,7 @@ function createMockStripeFetch() {
   const state = {
     intents: new Map(),
     refunds: new Map(),
+    refundsByIdempotencyKey: new Map(),
     disputes: new Map(),
     seq: 1,
   };
@@ -131,6 +136,11 @@ function createMockStripeFetch() {
 
     // POST /v1/refunds
     if (options.method === 'POST' && parsed.pathname === '/v1/refunds') {
+      const idemKey =
+        options.headers?.['Idempotency-Key'] || options.headers?.['idempotency-key'] || null;
+      if (idemKey && state.refundsByIdempotencyKey.has(idemKey)) {
+        return jsonResponse(state.refundsByIdempotencyKey.get(idemKey));
+      }
       const id = `re_mock_${state.seq++}`;
       const piId = params.get('payment_intent');
       const intent = state.intents.get(piId);
@@ -146,6 +156,9 @@ function createMockStripeFetch() {
         created: 1796083200,
       };
       state.refunds.set(id, refund);
+      if (idemKey) {
+        state.refundsByIdempotencyKey.set(idemKey, refund);
+      }
       return jsonResponse(refund);
     }
 
@@ -168,7 +181,10 @@ function createMockStripeFetch() {
       return jsonResponse(dispute);
     }
 
-    return jsonResponse({ error: { message: `Unhandled mock route: ${options.method} ${parsed.pathname}` } }, 404);
+    return jsonResponse(
+      { error: { message: `Unhandled mock route: ${options.method} ${parsed.pathname}` } },
+      404,
+    );
   }
 
   return { fetchImpl, calls, state };
@@ -221,8 +237,16 @@ describe('Stripe operator env config & exact money conversions', () => {
     assert.equal(centsToDecimal(12345, 'KWD'), '12.345');
 
     const adapter = new StripeAdapter();
-    assert.deepEqual(adapter.mapFromStateSet('payment_intent', { amount: '19.99', currency: 'USD', id: 'o1' }).amount, 1999);
-    assert.deepEqual(adapter.mapFromStateSet('payment_intent', { amount: '500', currency: 'JPY', id: 'o2' }).amount, 500);
+    assert.deepEqual(
+      adapter.mapFromStateSet('payment_intent', { amount: '19.99', currency: 'USD', id: 'o1' })
+        .amount,
+      1999,
+    );
+    assert.deepEqual(
+      adapter.mapFromStateSet('payment_intent', { amount: '500', currency: 'JPY', id: 'o2' })
+        .amount,
+      500,
+    );
   });
 });
 
@@ -372,7 +396,10 @@ describe('StripeLiveRail end-to-end lifecycle + double-entry GL reconciliation',
         },
       };
       const signedPayout = makeSignedWebhook(payoutEvt, webhookSecret);
-      const payoutRes = await rail.processWebhook(signedPayout.rawBody, signedPayout.signatureHeader);
+      const payoutRes = await rail.processWebhook(
+        signedPayout.rawBody,
+        signedPayout.signatureHeader,
+      );
       assert.equal(payoutRes.duplicate, false);
       assert.equal(payoutRes.result.action, 'payout_settled');
 
@@ -384,12 +411,16 @@ describe('StripeLiveRail end-to-end lifecycle + double-entry GL reconciliation',
       assert.equal(payoutReplay.duplicate, true);
       const webhook = stripeHostOperations(rail).ingest_payment_provider_webhook;
       const args = {
-        eventType: payoutEvt.type, eventId: payoutEvt.id,
+        eventType: payoutEvt.type,
+        eventId: payoutEvt.id,
         payload: { rawBody: signedPayout.rawBody, signature: signedPayout.signatureHeader },
       };
-      assert.equal((await webhook({args, commandId: 'webhook-retry'})).reference, payoutEvt.id);
-      await assert.rejects(webhook({ args: {...args, eventType: 'charge.refunded'} }), /scope/);
-      await assert.rejects(webhook({ args: {...args, payload: {...args.payload, signature: 'unverified'}} }), /signature/);
+      assert.equal((await webhook({ args, commandId: 'webhook-retry' })).reference, payoutEvt.id);
+      await assert.rejects(webhook({ args: { ...args, eventType: 'charge.refunded' } }), /scope/);
+      await assert.rejects(
+        webhook({ args: { ...args, payload: { ...args.payload, signature: 'unverified' } } }),
+        /signature/,
+      );
 
       // Tampered payload with same event ID must throw conflict
       const tampered = makeSignedWebhook(
@@ -447,7 +478,10 @@ describe('StripeLiveRail end-to-end lifecycle + double-entry GL reconciliation',
 
     try {
       // Fail-closed: reject bad signature & stale timestamp
-      const badSig = makeSignedWebhook({ id: 'evt_bad', type: 'payout.paid', data: { object: {} } }, 'whsec_wrong');
+      const badSig = makeSignedWebhook(
+        { id: 'evt_bad', type: 'payout.paid', data: { object: {} } },
+        'whsec_wrong',
+      );
       await assert.rejects(
         () => rail.processWebhook(badSig.rawBody, badSig.signatureHeader),
         /Invalid Stripe webhook signature/,
@@ -664,30 +698,150 @@ describe('StripeLiveRail end-to-end lifecycle + double-entry GL reconciliation',
     const store = new StripeRailStore(':memory:');
     const adapter = {
       config: { stripeAccountId: 'acct_test' },
-      retrievePayout: async id => ({id, status: 'paid', currency: 'usd', arrival_date: 1796083200}),
+      retrievePayout: async (id) => ({
+        id,
+        status: 'paid',
+        currency: 'usd',
+        arrival_date: 1796083200,
+      }),
       async listBalanceTransactions(params) {
         assert.equal(params.payout, 'po_sample');
         assert.deepEqual(params.expand, ['data.source']);
         const second = Boolean(params.starting_after);
-        return {has_more: !second, data: [{
-          id: second ? 'txn_2' : 'txn_1', net: second ? -123 : 1045, currency: 'usd',
-          source: {payment_intent: second ? 'pi_2' : 'pi_1'},
-        }]};
+        return {
+          has_more: !second,
+          data: [
+            {
+              id: second ? 'txn_2' : 'txn_1',
+              net: second ? -123 : 1045,
+              currency: 'usd',
+              source: { payment_intent: second ? 'pi_2' : 'pi_1' },
+            },
+          ],
+        };
       },
     };
     try {
-      const settle = stripeHostOperations({store, adapter}).create_payment_settlement_batch;
-      const args = {providerId: 'stripe', payoutReference: 'po_sample'};
-      const first = await settle({args});
+      const settle = stripeHostOperations({ store, adapter }).create_payment_settlement_batch;
+      const args = { providerId: 'stripe', payoutReference: 'po_sample' };
+      const first = await settle({ args });
       assert.equal(first.result.totalSettledAmount, '9.22');
       assert.equal(first.result.count, 2);
-      assert.deepEqual(await settle({args}), first);
-      await assert.rejects(settle({args: {...args, intentIds: ['pi_other']}}), /matching/);
-      await assert.rejects(settle({args: {...args, intentIds: ['pi_1']}}), /unique/i);
-      assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM kernel_stripe_settlement_batches').get().n, 1);
-      assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM kernel_stripe_settlement_items').get().n, 2);
+      assert.deepEqual(await settle({ args }), first);
+      await assert.rejects(settle({ args: { ...args, intentIds: ['pi_other'] } }), /matching/);
+      await assert.rejects(settle({ args: { ...args, intentIds: ['pi_1'] } }), /unique/i);
+      assert.equal(
+        store.db.prepare('SELECT COUNT(*) AS n FROM kernel_stripe_settlement_batches').get().n,
+        1,
+      );
+      assert.equal(
+        store.db.prepare('SELECT COUNT(*) AS n FROM kernel_stripe_settlement_items').get().n,
+        2,
+      );
     } finally {
       store.close();
+    }
+  });
+
+  it('replays omitted-amount full refund and recovers interrupted refund without conflict', async () => {
+    const commerce = new Commerce(':memory:');
+    const { fetchImpl, calls } = createMockStripeFetch();
+    const rail = new StripeLiveRail({
+      commerce,
+      config: {
+        apiKey: 'sk_test_refund_recovery',
+        webhookSecret: 'whsec_test_refund_recovery',
+        fetchImpl,
+      },
+      autoReconcileGl: false,
+    });
+
+    try {
+      const customer = await commerce.customers.create({
+        email: 'refund-recovery@example.com',
+        firstName: 'Grace',
+        lastName: 'Hopper',
+      });
+      const order = await commerce.orders.create({
+        customerId: customer.id,
+        currency: 'USD',
+        items: [
+          {
+            productId: '00000000-0000-4000-8000-000000000120',
+            sku: 'RECOVERY-120',
+            name: 'Item 120',
+            quantity: 1,
+            unitPrice: 120,
+          },
+        ],
+      });
+
+      // 1. Charge $120.00
+      const charge = await rail.createCharge({
+        orderId: order.id,
+        customerId: customer.id,
+        amount: '120.00',
+        currency: 'USD',
+        confirm: true,
+        paymentMethod: 'pm_card_visa',
+        idempotencyKey: 'charge-120-recovery',
+      });
+      const paymentIntentId = charge.paymentIntent.id;
+      const callsBeforeRefund = calls.length;
+
+      // 2. Full refund with OMITTED amount (`amount` not provided)
+      const firstRefund = await rail.refundCharge({
+        paymentIntentId,
+        reason: 'requested_by_customer',
+        idempotencyKey: 'refund-120-omitted',
+      });
+      assert.equal(firstRefund.replayed, false);
+      assert.equal(firstRefund.stripeRefund.amount, 12000);
+      assert.equal(calls.length, callsBeforeRefund + 1);
+
+      // 3. Retry with OMITTED amount + same idempotencyKey -> clean replay, zero extra Stripe calls
+      const replayedOmitted = await rail.refundCharge({
+        paymentIntentId,
+        reason: 'requested_by_customer',
+        idempotencyKey: 'refund-120-omitted',
+      });
+      assert.equal(replayedOmitted.replayed, true);
+      assert.equal(replayedOmitted.stripeRefund.id, firstRefund.stripeRefund.id);
+      assert.equal(calls.length, callsBeforeRefund + 1);
+
+      // 4. Retry with explicit matching '120.00' + same idempotencyKey -> clean replay
+      const replayedExplicit = await rail.refundCharge({
+        paymentIntentId,
+        amount: '120.00',
+        reason: 'requested_by_customer',
+        idempotencyKey: 'refund-120-omitted',
+      });
+      assert.equal(replayedExplicit.replayed, true);
+      assert.equal(replayedExplicit.stripeRefund.id, firstRefund.stripeRefund.id);
+
+      // 5. Retry with conflicting explicit amount '50.00' -> idempotency conflict
+      await assert.rejects(
+        rail.refundCharge({
+          paymentIntentId,
+          amount: '50.00',
+          reason: 'requested_by_customer',
+          idempotencyKey: 'refund-120-omitted',
+        }),
+        /Idempotency key conflict/,
+      );
+
+      // 6. Simulate interrupted operation (marked failed after local payment was already refunded)
+      // Retrying with omitted amount must reuse saved resolvedAmount ('120.00'), not recalculate 0.00.
+      rail.store.failOperation('refund-120-omitted', 'simulated crash before completeOperation');
+      const recovered = await rail.refundCharge({
+        paymentIntentId,
+        reason: 'requested_by_customer',
+        idempotencyKey: 'refund-120-omitted',
+      });
+      assert.equal(recovered.replayed, false);
+      assert.equal(recovered.stripeRefund.amount, 12000);
+    } finally {
+      rail.close();
     }
   });
 });

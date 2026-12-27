@@ -36,8 +36,13 @@ export const PREVIEWABLE_OPERATIONS = {
   },
   ship_order: {
     description: 'Ship order',
-    format: (params) =>
-      `Ship order ${params.orderId}${params.trackingNumber ? ` with tracking: ${params.trackingNumber}` : ''}`,
+    format: (params) => {
+      const linesSuffix =
+        Array.isArray(params.lines) && params.lines.length > 0
+          ? ` (${params.lines.length} selected line(s))`
+          : '';
+      return `Ship order ${params.orderId}${linesSuffix}${params.trackingNumber ? ` with tracking: ${params.trackingNumber}` : ''}`;
+    },
   },
   cancel_order: {
     description: 'Cancel order',

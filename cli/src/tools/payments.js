@@ -80,6 +80,12 @@ export const paymentTools = [
         .string()
         .optional()
         .describe('Payment method: credit_card, paypal, bank_transfer, crypto'),
+      idempotencyKey: z
+        .string()
+        .min(1)
+        .max(255)
+        .optional()
+        .describe('Idempotency key for safe payment creation retries'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
@@ -92,6 +98,7 @@ export const paymentTools = [
         amount: String(params.amount),
         currency: params.currency || 'USD',
         paymentMethod: params.method || 'credit_card',
+        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
       };
       const payment =
         typeof commerce.payments.createExact === 'function'
@@ -227,8 +234,16 @@ export const paymentTools = [
     description: 'Create a refund for a payment.',
     inputSchema: {
       paymentId: z.string().min(1).describe('Payment ID to refund'),
-      amount: agentMoneyAmount,
+      amount: agentMoneyAmount
+        .optional()
+        .describe('Refund amount (omit to refund the full remaining refundable balance)'),
       reason: z.string().max(500).optional().describe('Refund reason'),
+      idempotencyKey: z
+        .string()
+        .min(1)
+        .max(255)
+        .optional()
+        .describe('Idempotency key for safe refund retries'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
@@ -238,8 +253,11 @@ export const paymentTools = [
 
       const input = {
         paymentId: params.paymentId,
-        amount: String(params.amount),
+        ...(params.amount !== undefined && params.amount !== null
+          ? { amount: String(params.amount) }
+          : {}),
         reason: params.reason,
+        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
       };
       const refund =
         typeof commerce.payments.createRefundExact === 'function'

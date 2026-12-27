@@ -192,6 +192,7 @@ export class StripeRailStore {
         idempotency_key TEXT PRIMARY KEY,
         operation TEXT NOT NULL,
         request_hash TEXT NOT NULL,
+        request_json TEXT,
         status TEXT NOT NULL,
         external_id TEXT,
         stateset_id TEXT,
@@ -217,6 +218,10 @@ export class StripeRailStore {
         raw_json TEXT
       );
     `);
+    const opColumns = this.db.prepare('PRAGMA table_info(stripe_operations)').all();
+    if (!opColumns.some((col) => col.name === 'request_json')) {
+      this.db.exec('ALTER TABLE stripe_operations ADD COLUMN request_json TEXT');
+    }
   }
 
   close() {
@@ -318,8 +323,19 @@ export class StripeRailStore {
   /**
    * Look up or reserve an outbound Stripe operation by idempotency key.
    * Rejects parameter conflicts on the same key.
+   *
+   * When `resolveNewRequest` is provided, it is invoked only if no record exists
+   * for `idempotencyKey` yet — avoiding stale balance recalculations on replay
+   * (e.g., omitted-amount refund retries after the balance is already zero).
    */
-  checkOrReserveOperation({ idempotencyKey, operation, requestHash }) {
+  checkOrReserveOperation({
+    idempotencyKey,
+    operation,
+    requestHash = null,
+    requestData = null,
+    isCompatible = null,
+    resolveNewRequest = null,
+  }) {
     const now = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -327,27 +343,52 @@ export class StripeRailStore {
         .prepare('SELECT * FROM stripe_operations WHERE idempotency_key = ?')
         .get(idempotencyKey);
       if (existing) {
-        if (existing.operation !== operation || existing.request_hash !== requestHash) {
+        if (existing.operation !== operation) {
+          throw new Error(
+            `Idempotency key conflict for "${idempotencyKey}": request parameters do not match original ${existing.operation}`,
+          );
+        }
+        const savedRequest = existing.request_json ? JSON.parse(existing.request_json) : null;
+        const savedResponse = existing.response_json ? JSON.parse(existing.response_json) : null;
+        const matches =
+          typeof isCompatible === 'function'
+            ? isCompatible({ existing, savedRequest, savedResponse })
+            : existing.request_hash === requestHash;
+        if (!matches) {
           throw new Error(
             `Idempotency key conflict for "${idempotencyKey}": request parameters do not match original ${existing.operation}`,
           );
         }
         this.db.exec('COMMIT');
-        if (existing.status === 'completed' && existing.response_json) {
-          return { replay: true, response: JSON.parse(existing.response_json) };
+        if (existing.status === 'completed' && savedResponse) {
+          return { replay: true, response: savedResponse, savedRequest };
         }
-        return { replay: false, existing };
+        return { replay: false, existing, savedRequest };
       }
+
+      const resolved =
+        typeof resolveNewRequest === 'function'
+          ? resolveNewRequest()
+          : { requestHash, requestData };
+      const finalHash = resolved.requestHash ?? requestHash;
+      const finalRequestData = resolved.requestData ?? requestData;
 
       this.db
         .prepare(
           `INSERT INTO stripe_operations
-           (idempotency_key, operation, request_hash, status, created_at, updated_at)
-           VALUES (?, ?, ?, 'pending', ?, ?)`,
+           (idempotency_key, operation, request_hash, request_json, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
         )
-        .run(idempotencyKey, operation, requestHash, now, now);
+        .run(
+          idempotencyKey,
+          operation,
+          finalHash,
+          finalRequestData ? JSON.stringify(finalRequestData) : null,
+          now,
+          now,
+        );
       this.db.exec('COMMIT');
-      return { replay: false, existing: null };
+      return { replay: false, existing: null, savedRequest: finalRequestData };
     } catch (error) {
       try {
         this.db.exec('ROLLBACK');
@@ -1139,20 +1180,59 @@ export class StripeLiveRail {
       throw new Error(`No StateSet payment found for externalId ${paymentIntentId}`);
     }
     const code = currencyCode(localPayment.currency);
-    const captureAmount =
-      amount !== null
-        ? paymentAmount(amount, code)
-        : localPayment.amountExact || localPayment.amount;
+    const explicitCaptureAmount =
+      amount !== null && amount !== undefined ? paymentAmount(amount, code) : null;
 
-    const requestHash = stableHashObject({ paymentIntentId, amount: captureAmount });
     const reservation = this.store.checkOrReserveOperation({
       idempotencyKey,
       operation: 'capture_charge',
-      requestHash,
+      isCompatible: ({ existing, savedRequest, savedResponse }) => {
+        if (savedRequest) {
+          if (savedRequest.paymentIntentId !== paymentIntentId) return false;
+          return (
+            explicitCaptureAmount === null || explicitCaptureAmount === savedRequest.resolvedAmount
+          );
+        }
+        if (savedResponse?.paymentIntent?.id) {
+          if (savedResponse.paymentIntent.id !== paymentIntentId) return false;
+          const origAmt =
+            savedResponse.payment?.amountCapturedExact ||
+            savedResponse.payment?.amountExact ||
+            savedResponse.payment?.amount;
+          return (
+            explicitCaptureAmount === null ||
+            (origAmt !== undefined && explicitCaptureAmount === formatMoney(decimal(origAmt), code))
+          );
+        }
+        const fallbackAmount =
+          explicitCaptureAmount ??
+          formatMoney(decimal(localPayment.amountExact || localPayment.amount), code);
+        return (
+          existing.request_hash === stableHashObject({ paymentIntentId, amount: fallbackAmount })
+        );
+      },
+      resolveNewRequest: () => {
+        const resolvedAmount =
+          explicitCaptureAmount ??
+          formatMoney(decimal(localPayment.amountExact || localPayment.amount), code);
+        return {
+          requestHash: stableHashObject({ paymentIntentId, amount: resolvedAmount }),
+          requestData: {
+            paymentIntentId,
+            requestedAmount: explicitCaptureAmount,
+            resolvedAmount,
+            currency: code,
+          },
+        };
+      },
     });
     if (reservation.replay) {
       return { ...reservation.response, replayed: true };
     }
+    const captureAmount =
+      reservation.savedRequest?.resolvedAmount ??
+      explicitCaptureAmount ??
+      formatMoney(decimal(localPayment.amountExact || localPayment.amount), code);
 
     try {
       const params = { expand: ['latest_charge.balance_transaction'] };
@@ -1270,20 +1350,72 @@ export class StripeLiveRail {
       throw new Error(`No StateSet payment found for externalId ${paymentIntentId}`);
     }
     const code = currencyCode(localPayment.currency);
-    const remaining = decimal(localPayment.amountExact || localPayment.amount).minus(
-      decimal(localPayment.amountRefundedExact || localPayment.amountRefunded || '0'),
-    );
-    const refundAmount =
-      amount !== null ? paymentAmount(amount, code) : formatMoney(remaining, code);
+    const explicitAmount =
+      amount !== null && amount !== undefined ? paymentAmount(amount, code) : null;
 
-    const requestHash = stableHashObject({ paymentIntentId, amount: refundAmount, reason });
     const reservation = this.store.checkOrReserveOperation({
       idempotencyKey,
       operation: 'refund_charge',
-      requestHash,
+      isCompatible: ({ existing, savedRequest, savedResponse }) => {
+        if (savedRequest) {
+          if (savedRequest.paymentIntentId !== paymentIntentId) return false;
+          if ((savedRequest.reason ?? null) !== (reason ?? null)) return false;
+          return explicitAmount === null || explicitAmount === savedRequest.resolvedAmount;
+        }
+        if (savedResponse?.stripeRefund || savedResponse?.refund) {
+          const origPi = savedResponse.stripeRefund?.payment_intent || null;
+          if (origPi && origPi !== paymentIntentId) return false;
+          const origReason =
+            savedResponse.stripeRefund?.reason ?? savedResponse.refund?.reason ?? null;
+          if (origReason !== (reason ?? null)) return false;
+          const origAmtRaw =
+            savedResponse.refund?.amountExact ??
+            savedResponse.refund?.amount ??
+            (savedResponse.stripeRefund?.amount !== undefined
+              ? fromMinorUnits(savedResponse.stripeRefund.amount, code)
+              : null);
+          const origAmt = origAmtRaw !== null ? formatMoney(decimal(origAmtRaw), code) : null;
+          return explicitAmount === null || (origAmt !== null && explicitAmount === origAmt);
+        }
+        const remaining = decimal(
+          localPayment.amountCapturedExact || localPayment.amountExact || localPayment.amount,
+        ).minus(decimal(localPayment.amountRefundedExact || localPayment.amountRefunded || '0'));
+        const fallbackAmount = explicitAmount ?? formatMoney(remaining, code);
+        return (
+          existing.request_hash ===
+          stableHashObject({ paymentIntentId, amount: fallbackAmount, reason })
+        );
+      },
+      resolveNewRequest: () => {
+        const captured = decimal(
+          localPayment.amountCapturedExact || localPayment.amountExact || localPayment.amount,
+        );
+        const alreadyRefunded = decimal(
+          localPayment.amountRefundedExact || localPayment.amountRefunded || '0',
+        );
+        const remaining = captured.minus(alreadyRefunded);
+        if (explicitAmount === null && remaining.lte(0)) {
+          throw new Error(`Payment ${localPayment.id} has no remaining refundable balance`);
+        }
+        const resolvedAmount = explicitAmount ?? formatMoney(remaining, code);
+        return {
+          requestHash: stableHashObject({ paymentIntentId, amount: resolvedAmount, reason }),
+          requestData: {
+            paymentIntentId,
+            requestedAmount: explicitAmount,
+            resolvedAmount,
+            reason,
+            currency: code,
+          },
+        };
+      },
     });
     if (reservation.replay) {
       return { ...reservation.response, replayed: true };
+    }
+    const refundAmount = reservation.savedRequest?.resolvedAmount ?? explicitAmount;
+    if (!refundAmount || decimal(refundAmount).lte(0)) {
+      throw new Error(`Refund amount must be positive for payment ${localPayment.id}`);
     }
 
     try {

@@ -244,7 +244,13 @@ function payloadFor(toolName, params, issuedAt = new Date(), actorAddress = null
       return {
         order_id: params.orderId,
         tracking_number: params.trackingNumber || null,
-        lines: params.lines || null,
+        lines:
+          Array.isArray(params.lines) && params.lines.length > 0
+            ? params.lines.map((line) => ({
+                order_item_id: line.order_item_id || line.orderItemId,
+                quantity: line.quantity,
+              }))
+            : null,
       };
     case 'approve_return':
     case 'reject_return':

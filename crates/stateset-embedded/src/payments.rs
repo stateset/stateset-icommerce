@@ -357,6 +357,28 @@ impl Payments {
         amount: Option<Decimal>,
         reason: Option<String>,
     ) -> Result<ProviderDecision> {
+        self.refund_with_provider_idempotent(payment_id, provider, amount, reason, None)
+    }
+
+    /// Return captured funds through the same upstream processor with an
+    /// optional caller-supplied `idempotency_key` for crash-safe retries.
+    ///
+    /// Replays cleanly even when `amount` is omitted (`None`) on retry after
+    /// the refund has already consumed the remaining refundable balance:
+    /// - If the local refund row is already `Completed`, returns
+    ///   `ProviderDecision::Captured` immediately without calling the processor.
+    /// - If the local refund row is still `Pending` (interrupted mid-flight),
+    ///   replays the processor call with the exact stored `refund.amount` and
+    ///   the same deterministic upstream idempotency key `refund-{refund.id}`.
+    #[cfg(feature = "events")]
+    pub fn refund_with_provider_idempotent(
+        &self,
+        payment_id: PaymentId,
+        provider: &dyn PaymentProvider,
+        amount: Option<Decimal>,
+        reason: Option<String>,
+        idempotency_key: Option<String>,
+    ) -> Result<ProviderDecision> {
         let payment = self
             .db
             .payments()
@@ -371,13 +393,25 @@ impl Payments {
             payment_id,
             amount,
             reason,
+            idempotency_key,
             ..Default::default()
         })?;
+        if refund.status == stateset_core::RefundStatus::Completed {
+            return Ok(ProviderDecision::Captured {
+                reference: refund.external_id.unwrap_or_else(|| format!("refund-{}", refund.id)),
+            });
+        }
         // One key per engine refund row: partial refunds against the same
         // payment are distinct upstream operations, and a retry of this row
-        // replays rather than double-refunding.
-        let idempotency_key = format!("refund-{}", refund.id);
-        match provider.refund(&reference, amount, &payment.currency.to_string(), &idempotency_key) {
+        // replays rather than double-refunding. Always pass `Some(refund.amount)`
+        // so omitted-amount retries reconcile the exact reserved balance.
+        let upstream_key = format!("refund-{}", refund.id);
+        match provider.refund(
+            &reference,
+            Some(refund.amount),
+            &payment.currency.to_string(),
+            &upstream_key,
+        ) {
             Ok(ProviderDecision::Declined { code, message }) => {
                 self.db.payments().fail_refund(refund.id, &format!("{code}: {message}"))?;
                 Ok(ProviderDecision::Declined { code, message })

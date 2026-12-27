@@ -78,7 +78,7 @@ run_db_postgres_saga() {
 
 run_embedded_postgres() {
   local tests
-  mapfile -t tests < <(discover_tests "${REPO_ROOT}/crates/stateset-embedded/tests" 'postgres_*')
+  mapfile -t tests < <(discover_tests "${REPO_ROOT}/crates/stateset-embedded/tests" '*postgres*')
 
   for test_name in "${tests[@]}"; do
     run_cmd cargo test --locked -p stateset-embedded --features postgres --test "${test_name}"

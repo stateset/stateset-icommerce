@@ -200,3 +200,101 @@ async fn postgres_status_update_to_shipped_carries_open_shipments() {
     assert_eq!(moved.status, ShipmentStatus::Shipped);
     assert!(moved.shipped_at.is_some());
 }
+
+#[tokio::test]
+async fn postgres_failed_atomic_overship_on_pending_order_leaves_state_unchanged() {
+    let db = require_db!();
+    let customer_id = customer(&db).await;
+    let order = db
+        .orders()
+        .create_async(CreateOrder {
+            customer_id,
+            items: vec![
+                CreateOrderItem {
+                    product_id: ProductId::new(),
+                    sku: format!("PG-ATOM-A-{}", Uuid::new_v4()),
+                    name: "Item A".into(),
+                    quantity: 1,
+                    unit_price: dec!(25.00),
+                    ..Default::default()
+                },
+                CreateOrderItem {
+                    product_id: ProductId::new(),
+                    sku: format!("PG-ATOM-B-{}", Uuid::new_v4()),
+                    name: "Item B".into(),
+                    quantity: 1,
+                    unit_price: dec!(35.00),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .await
+        .expect("create pending order");
+    assert_eq!(order.status, OrderStatus::Pending);
+    assert_eq!(order.version, 1);
+
+    let outbox_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM kernel_outbox WHERE aggregate_id = $1")
+            .bind(order.id.to_string())
+            .fetch_one(db.pool())
+            .await
+            .expect("count outbox before");
+
+    // Attempt to over-ship 2 units on a 1-unit line of a Pending order with
+    // auto_advance=true: must reject atomically with zero persisted mutations.
+    let err = db
+        .orders()
+        .ship_atomic_async(
+            order.id.into_uuid(),
+            ShipOrder {
+                tracking_number: Some("1Z-PG-OVERSHIP".into()),
+                lines: Some(vec![ShipmentLineInput {
+                    order_item_id: order.items[0].id,
+                    quantity: 2,
+                }]),
+            },
+            true,
+        )
+        .await
+        .expect_err("over-shipping must fail");
+    assert!(
+        matches!(err, stateset_core::CommerceError::ShipmentExceedsOrdered { .. }),
+        "expected ShipmentExceedsOrdered, got {err:?}"
+    );
+
+    let after = db.orders().get_async(order.id.into_uuid()).await.expect("load").expect("order");
+    assert_eq!(after.status, OrderStatus::Pending, "status must remain Pending after failed ship");
+    assert_eq!(after.version, 1, "version must remain 1 after failed ship");
+    assert_eq!(after.items[0].shipped_quantity, 0);
+    assert_eq!(after.items[1].shipped_quantity, 0);
+
+    let outbox_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM kernel_outbox WHERE aggregate_id = $1")
+            .bind(order.id.to_string())
+            .fetch_one(db.pool())
+            .await
+            .expect("count outbox after");
+    assert_eq!(outbox_after, outbox_before, "no outbox events may be emitted on rollback");
+
+    // A valid partial shipment directly from Pending succeeds atomically in one transaction.
+    let partial = db
+        .orders()
+        .ship_atomic_async(
+            order.id.into_uuid(),
+            ShipOrder {
+                tracking_number: Some("1Z-PG-PART-A".into()),
+                lines: Some(vec![ShipmentLineInput {
+                    order_item_id: order.items[0].id,
+                    quantity: 1,
+                }]),
+            },
+            true,
+        )
+        .await
+        .expect("atomic partial ship from Pending");
+    assert_eq!(partial.status, OrderStatus::PartiallyShipped);
+    assert_eq!(partial.version, 2);
+    assert_eq!(partial.items[0].shipped_quantity, 1);
+    assert_eq!(partial.items[1].shipped_quantity, 0);
+}

@@ -728,3 +728,121 @@ fn interactive_card_fields_fail_over_then_settle_a_pending_refund_by_reference()
     assert_eq!(done.status, stateset_core::RefundStatus::Completed);
     server.join().unwrap();
 }
+
+#[test]
+fn refund_with_provider_idempotent_replays_omitted_amount_and_recovers_pending() {
+    let commerce = Commerce::in_memory().expect("in-memory");
+
+    // 1. Completed full refund ($120): retries with omitted amount OR explicit $120
+    // replay with zero extra upstream calls; conflicting explicit amount is rejected.
+    let payment = draft_payment(&commerce, dec!(120.00));
+    let mock = MockPaymentProvider::new(vec![
+        ProviderDecision::Captured { reference: "pi_idem_120".into() },
+        ProviderDecision::Captured { reference: "re_idem_120".into() },
+    ]);
+    commerce
+        .payments()
+        .capture_with_provider(payment.id, &mock, None, Some("pm_card".into()))
+        .expect("capture $120");
+
+    let first = commerce
+        .payments()
+        .refund_with_provider_idempotent(
+            payment.id,
+            &mock,
+            Some(dec!(120.00)),
+            Some("customer_request".into()),
+            Some("refund-key-120".into()),
+        )
+        .expect("initial $120 refund");
+    assert_eq!(first, ProviderDecision::Captured { reference: "re_idem_120".into() });
+    let calls_after_first = mock.calls().len();
+
+    // Retry with omitted amount (None) and same idempotency key must replay cleanly
+    // even though remaining refundable balance is now $0.
+    let omitted_replay = commerce
+        .payments()
+        .refund_with_provider_idempotent(
+            payment.id,
+            &mock,
+            None,
+            Some("customer_request".into()),
+            Some("refund-key-120".into()),
+        )
+        .expect("omitted-amount replay must succeed");
+    assert!(matches!(omitted_replay, ProviderDecision::Captured { .. }));
+    assert_eq!(mock.calls().len(), calls_after_first, "completed replay must not hit provider");
+
+    // Retry with explicit matching $120 also replays cleanly.
+    let explicit_replay = commerce
+        .payments()
+        .refund_with_provider_idempotent(
+            payment.id,
+            &mock,
+            Some(dec!(120.00)),
+            Some("customer_request".into()),
+            Some("refund-key-120".into()),
+        )
+        .expect("explicit matching replay must succeed");
+    assert!(matches!(explicit_replay, ProviderDecision::Captured { .. }));
+    assert_eq!(mock.calls().len(), calls_after_first);
+
+    // Conflicting explicit amount with the same key must be rejected.
+    let conflict = commerce
+        .payments()
+        .refund_with_provider_idempotent(
+            payment.id,
+            &mock,
+            Some(dec!(60.00)),
+            Some("customer_request".into()),
+            Some("refund-key-120".into()),
+        )
+        .expect_err("conflicting explicit amount must fail");
+    assert!(
+        matches!(conflict, stateset_embedded::CommerceError::Conflict(_)),
+        "expected Conflict, got {conflict:?}"
+    );
+    assert_eq!(commerce.payments().get_refunds(payment.id).expect("refunds").len(), 1);
+
+    // 2. Interrupted (Pending) full refund: retry with omitted amount recovers
+    // and completes using the exact originally reserved amount ($120).
+    let payment2 = draft_payment(&commerce, dec!(120.00));
+    let mock2 = MockPaymentProvider::new(vec![
+        ProviderDecision::Captured { reference: "pi_recover_120".into() },
+        ProviderDecision::Pending { reference: "re_recover_pending".into() },
+        ProviderDecision::Captured { reference: "re_recover_done".into() },
+    ]);
+    commerce
+        .payments()
+        .capture_with_provider(payment2.id, &mock2, None, Some("pm_card".into()))
+        .expect("capture payment2");
+
+    let pending = commerce
+        .payments()
+        .refund_with_provider_idempotent(
+            payment2.id,
+            &mock2,
+            None,
+            None,
+            Some("refund-recover-key".into()),
+        )
+        .expect("pending refund");
+    assert_eq!(pending, ProviderDecision::Pending { reference: "re_recover_pending".into() });
+
+    let recovered = commerce
+        .payments()
+        .refund_with_provider_idempotent(
+            payment2.id,
+            &mock2,
+            None,
+            None,
+            Some("refund-recover-key".into()),
+        )
+        .expect("omitted-amount recovery must settle pending refund");
+    assert_eq!(recovered, ProviderDecision::Captured { reference: "re_recover_done".into() });
+
+    let refunds2 = commerce.payments().get_refunds(payment2.id).expect("refunds2");
+    assert_eq!(refunds2.len(), 1);
+    assert_eq!(refunds2[0].status, stateset_embedded::RefundStatus::Completed);
+    assert_eq!(refunds2[0].amount, dec!(120.00));
+}

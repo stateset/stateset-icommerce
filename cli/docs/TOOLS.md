@@ -151,7 +151,7 @@ Tier: **core**
 | `get_order` | core | read | Get a specific order by ID or order number. Returns full order details including line items. |
 | `create_order` | core | write | Create a new order for a customer with line items. |
 | `update_order_status` | core | write | Update the status of an order. Valid statuses: pending, confirmed, processing, shipped, delivered, cancelled, refunded. |
-| `ship_order` | core | write | Mark an order as shipped with optional tracking number. |
+| `ship_order` | core | write | Mark an order as shipped (fully or partially by specifying per-line quantities) with an optional tracking number. |
 | `cancel_order` | core | delete | Cancel an order. Only pending or confirmed orders can be cancelled. |
 | `add_order_item` | core | write | Add a line item to an existing order using exact-decimal unit pricing. |
 | `remove_order_item` | core | delete | Remove a line item from an existing order (optionally allowing overpayment via allowOverpayment). |
@@ -188,7 +188,7 @@ Tier: **core**
 | `create_inventory_item` | core | write | Create a new inventory item for a SKU. |
 | `adjust_inventory` | core | write | Adjust inventory quantity for a SKU. Use positive numbers to add stock, negative to remove. |
 | `reserve_inventory` | core | write | Reserve inventory for an order. Reserved stock is allocated but not yet deducted. |
-| `confirm_reservation` | core | write | Confirm an inventory reservation, deducting the reserved quantity from stock. |
+| `confirm_reservation` | core | write | Confirm an inventory reservation (fully or partially via quantity), deducting the confirmed quantity from stock. |
 | `release_reservation` | core | write | Release an inventory reservation, returning the reserved quantity to available stock. |
 | `list_inventory_items` | core | read | List inventory items with optional SKU, active status, and pagination filters. |
 | `get_inventory_reorder_needed` | core | read | List SKUs whose available stock is at or below their reorder point threshold. |

@@ -514,6 +514,233 @@ describe('ship_order', () => {
       assert.ok(err.message.includes('Order already shipped'));
     }
   });
+
+  it('declares lines in inputSchema and routes partial shipment to shipLines', async () => {
+    const { z } = await import('zod');
+    const schema = z.object(tool.inputSchema);
+
+    // Accepts camelCase orderItemId
+    const parsedCamel = schema.parse({
+      orderId: 'ord_001',
+      trackingNumber: 'TRACK-PARTIAL',
+      lines: [{ orderItemId: 'item_a', quantity: 1 }],
+    });
+    assert.deepEqual(parsedCamel.lines, [{ orderItemId: 'item_a', quantity: 1 }]);
+
+    // Accepts snake_case order_item_id
+    const parsedSnake = schema.parse({
+      orderId: 'ord_001',
+      lines: [{ order_item_id: 'item_a', quantity: 1 }],
+    });
+    assert.deepEqual(parsedSnake.lines, [{ order_item_id: 'item_a', quantity: 1 }]);
+
+    // Rejects empty lines array instead of silently shipping entire order
+    assert.throws(() => schema.parse({ orderId: 'ord_001', lines: [] }));
+
+    // Handler routes to shipLines and never calls full-order ship()
+    let fullShipCalled = false;
+    let shipLinesCall = null;
+    const commerce = makeOrderCommerce({
+      ship: async () => {
+        fullShipCalled = true;
+        throw new Error('full ship must not be called when lines are supplied');
+      },
+      shipLines: async (orderId, trackingNumber, lines) => {
+        shipLinesCall = { orderId, trackingNumber, lines };
+        return {
+          ...mockOrder,
+          status: 'partially_shipped',
+          fulfillmentStatus: 'partially_fulfilled',
+          trackingNumber,
+          items: [
+            { id: 'item_a', sku: 'SKU-A', quantity: 1, shippedQuantity: 1 },
+            { id: 'item_b', sku: 'SKU-B', quantity: 1, shippedQuantity: 0 },
+          ],
+        };
+      },
+    });
+
+    const result = await tool.handler({
+      commerce,
+      params: parsedCamel,
+      allowApply: true,
+    });
+    assert.equal(fullShipCalled, false);
+    assert.deepEqual(shipLinesCall, {
+      orderId: 'ord_001',
+      trackingNumber: 'TRACK-PARTIAL',
+      lines: [{ orderItemId: 'item_a', quantity: 1 }],
+    });
+    assert.equal(result.success, true);
+    assert.equal(result.order.status, 'partially_shipped');
+    assert.equal(result.order.items[0].shippedQuantity, 1);
+    assert.equal(result.order.items[1].shippedQuantity, 0);
+  });
+
+  it('preserves partial line selection end-to-end through governed MCP server and Rust Trust Kernel', async (t) => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { Commerce } = require('@stateset/embedded');
+    const { createEmbeddedAgentToolkit } = await import('../../src/agent-toolkit.js');
+
+    const directory = mkdtempSync(join(tmpdir(), 'governed-ship-order-'));
+    const dbPath = join(directory, 'store.db');
+    const commerce = new Commerce(dbPath);
+    let toolkit = null;
+    t.after(async () => {
+      if (toolkit) await toolkit.server.close();
+      await commerce.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+
+    const customer = await commerce.customers.create({
+      email: 'partial-mcp@example.com',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+    });
+    const prodA = await commerce.products.create({ name: 'Product A' });
+    const prodB = await commerce.products.create({ name: 'Product B' });
+
+    const order = await commerce.orders.create({
+      customerId: customer.id,
+      currency: 'USD',
+      items: [
+        { productId: prodA.id, sku: 'PARTIAL-A', name: 'Product A', quantity: 1, unitPrice: 25 },
+        { productId: prodB.id, sku: 'PARTIAL-B', name: 'Product B', quantity: 1, unitPrice: 35 },
+      ],
+    });
+    await commerce.orders.updateStatus(order.id, 'confirmed');
+    await commerce.orders.updateStatus(order.id, 'processing');
+    const itemA = order.items.find((i) => i.sku === 'PARTIAL-A');
+    const itemB = order.items.find((i) => i.sku === 'PARTIAL-B');
+    assert.ok(itemA && itemB);
+
+    const capability = 'orders.ship';
+    toolkit = createEmbeddedAgentToolkit({
+      commerce,
+      dbPath,
+      policyStorePath: join(directory, 'policy'),
+      allowApply: true,
+      capabilities: ['*'],
+      kernel: {
+        strict: true,
+        storeId: 'store:test',
+        principal: {
+          id: 'agent:fulfillment',
+          kind: 'agent',
+          tenantId: 'tenant:test',
+          delegatedBy: 'operator:test',
+          capabilities: [capability],
+        },
+        policy: {
+          version: 'ship-v1',
+          trusted_authority_keys: {},
+          commands: {
+            [capability]: {
+              required_capabilities: [capability],
+              requires_approval: false,
+              requires_tenant: true,
+              requires_store: true,
+              requires_agent_delegation: true,
+              allowed_tenant_ids: ['tenant:test'],
+              allowed_store_ids: ['store:test'],
+              requires_signed_authority: false,
+            },
+          },
+        },
+      },
+    });
+
+    const execResult = await toolkit.executeTool(
+      'ship_order',
+      {
+        orderId: order.id,
+        trackingNumber: 'MCP-PARTIAL-1',
+        lines: [{ orderItemId: itemA.id, quantity: 1 }],
+      },
+      { idempotencyKey: 'mcp-partial-ship-a' },
+    );
+    assert.equal(execResult.success, true, JSON.stringify(execResult));
+    assert.equal(execResult.result.receipt.command_type, capability);
+    assert.ok(execResult.result.receipt.audit_hash);
+
+    const reloaded = await commerce.orders.get(order.id);
+    assert.equal(reloaded.status, 'partially_shipped');
+    const reloadedA = reloaded.items.find((i) => i.id === itemA.id);
+    const reloadedB = reloaded.items.find((i) => i.id === itemB.id);
+    assert.equal(reloadedA.shippedQuantity, 1, 'Product A must be shipped');
+    assert.equal(reloadedB.shippedQuantity, 0, 'Product B must remain open');
+  });
+
+  it('leaves pending order completely unchanged when over-shipment fails through embedded Node binding and ship_order handler', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { Commerce } = require('@stateset/embedded');
+
+    const commerce = new Commerce(':memory:');
+    const customer = await commerce.customers.create({
+      email: 'atomic-fail-mcp@example.com',
+      firstName: 'Grace',
+      lastName: 'Hopper',
+    });
+    const prod = await commerce.products.create({ name: 'Single Unit' });
+    const order = await commerce.orders.create({
+      customerId: customer.id,
+      currency: 'USD',
+      items: [
+        { productId: prod.id, sku: 'SINGLE-1', name: 'Single Unit', quantity: 1, unitPrice: 50 },
+      ],
+    });
+    assert.equal(order.status, 'pending');
+    assert.equal(order.version, 1);
+
+    await assert.rejects(
+      () =>
+        tool.handler({
+          commerce,
+          params: {
+            orderId: order.id,
+            trackingNumber: 'OVERSHIP-1',
+            lines: [{ orderItemId: order.items[0].id, quantity: 2 }],
+          },
+          allowApply: true,
+        }),
+      /exceeds|remaining|ship/i,
+    );
+
+    const after = await commerce.orders.get(order.id);
+    assert.equal(after.status, 'pending', 'status must remain pending on rollback');
+    assert.equal(after.version, 1, 'version must remain 1 on rollback');
+    assert.equal(after.items[0].shippedQuantity, 0, 'shippedQuantity must remain 0');
+
+    // Valid partial shipment directly from pending succeeds atomically in one version bump
+    const order2 = await commerce.orders.create({
+      customerId: customer.id,
+      currency: 'USD',
+      items: [
+        { productId: prod.id, sku: 'SINGLE-A', name: 'A', quantity: 1, unitPrice: 20 },
+        { productId: prod.id, sku: 'SINGLE-B', name: 'B', quantity: 1, unitPrice: 30 },
+      ],
+    });
+    const partResult = await tool.handler({
+      commerce,
+      params: {
+        orderId: order2.id,
+        trackingNumber: 'PARTIAL-PENDING-1',
+        lines: [{ orderItemId: order2.items[0].id, quantity: 1 }],
+      },
+      allowApply: true,
+    });
+    assert.equal(partResult.success, true);
+    const after2 = await commerce.orders.get(order2.id);
+    assert.equal(after2.status, 'partially_shipped');
+    assert.equal(after2.version, 2);
+    assert.equal(after2.items[0].shippedQuantity, 1);
+    assert.equal(after2.items[1].shippedQuantity, 0);
+  });
 });
 
 // ============================================================================

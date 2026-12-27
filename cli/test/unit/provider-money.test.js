@@ -106,12 +106,32 @@ test('mixed currencies have separate totals and no misleading aggregate', () => 
 });
 
 test('full-refund and capture retries retain their operation identity after terminal status', () => {
-  const { intent } = createPaymentIntent({ amount: '10.00' });
+  const { intent } = createPaymentIntent({ amount: '120.00' });
   const capture = capturePaymentIntent({ intentId: intent.id, idempotencyKey: 'capture-1' });
-  const refund = refundPaymentIntent({ intentId: intent.id, idempotencyKey: 'refund-1' });
-  const replay = refundPaymentIntent({ intentId: intent.id, idempotencyKey: 'refund-1' });
-  assert.equal(replay.idempotent, true);
-  assert.equal(replay.refund.id, refund.refund.id);
+  const refund = refundPaymentIntent({
+    intentId: intent.id,
+    amount: '120.00',
+    idempotencyKey: 'refund-1',
+  });
+  const omittedReplay = refundPaymentIntent({ intentId: intent.id, idempotencyKey: 'refund-1' });
+  const explicitReplay = refundPaymentIntent({
+    intentId: intent.id,
+    amount: '120.00',
+    idempotencyKey: 'refund-1',
+  });
+  assert.equal(omittedReplay.idempotent, true);
+  assert.equal(omittedReplay.refund.id, refund.refund.id);
+  assert.equal(explicitReplay.idempotent, true);
+  assert.equal(explicitReplay.refund.id, refund.refund.id);
+  assert.throws(
+    () =>
+      refundPaymentIntent({
+        intentId: intent.id,
+        amount: '60.00',
+        idempotencyKey: 'refund-1',
+      }),
+    /conflicts/,
+  );
   assert.equal(
     capturePaymentIntent({ intentId: intent.id, idempotencyKey: 'capture-1' }).capture.id,
     capture.capture.id,
@@ -251,12 +271,10 @@ test('agent tool schemas expose exact decimal inputs while preserving preview ga
   assert.equal(created.intent.amount, params.amount);
   const tax = taxTools.find((tool) => tool.name === 'calculate_tax_quote');
   assert.equal(
-    z
-      .object(tax.inputSchema)
-      .parse({
-        items: [{ unitPrice: '9007199254740993.25', quantity: 1 }],
-        shippingAddress: { country: 'US' },
-      }).items[0].unitPrice,
+    z.object(tax.inputSchema).parse({
+      items: [{ unitPrice: '9007199254740993.25', quantity: 1 }],
+      shippingAddress: { country: 'US' },
+    }).items[0].unitPrice,
     params.amount,
   );
 });

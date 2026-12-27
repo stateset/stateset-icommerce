@@ -1326,10 +1326,21 @@ impl PgOrderRepository {
 
     /// Ship an order (async), fully or per line. See [`OrderRepository::ship`].
     pub async fn ship_async(&self, id: Uuid, input: ShipOrder) -> Result<Order> {
+        self.ship_atomic_async(id, input, false).await
+    }
+
+    /// Ship an order atomically in one transaction, optionally auto-advancing
+    /// `Pending`/`Confirmed` orders directly to `PartiallyShipped`/`Shipped`.
+    pub async fn ship_atomic_async(
+        &self,
+        id: Uuid,
+        input: ShipOrder,
+        auto_advance: bool,
+    ) -> Result<Order> {
         let ShipOrder { tracking_number, lines } = input;
         let lines = lines.unwrap_or_default();
         let mode = if lines.is_empty() { ShipMode::All } else { ShipMode::Lines(&lines) };
-        self.apply_update_async(
+        self.apply_update_with_advance_async(
             id,
             UpdateOrder {
                 status: Some(OrderStatus::Shipped),
@@ -1337,6 +1348,7 @@ impl PgOrderRepository {
                 ..Default::default()
             },
             mode,
+            auto_advance,
         )
         .await
     }
@@ -1424,8 +1436,20 @@ impl PgOrderRepository {
         input: UpdateOrder,
         ship: ShipMode<'_>,
     ) -> Result<Order> {
+        self.apply_update_with_advance_async(id, input, ship, false).await
+    }
+
+    async fn apply_update_with_advance_async(
+        &self,
+        id: Uuid,
+        input: UpdateOrder,
+        ship: ShipMode<'_>,
+        auto_advance_ship: bool,
+    ) -> Result<Order> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let outcome = self.apply_update_in_tx(&mut tx, id, &input, ship).await?;
+        let outcome = self
+            .apply_update_with_advance_in_tx(&mut tx, id, &input, ship, auto_advance_ship)
+            .await?;
         tx.commit().await.map_err(map_db_error)?;
         if let Some(err) = outcome.post_commit_error {
             return Err(err);
@@ -1445,6 +1469,17 @@ impl PgOrderRepository {
         id: Uuid,
         input: &UpdateOrder,
         ship: ShipMode<'_>,
+    ) -> Result<UpdateOutcome> {
+        self.apply_update_with_advance_in_tx(tx, id, input, ship, false).await
+    }
+
+    pub(crate) async fn apply_update_with_advance_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        input: &UpdateOrder,
+        ship: ShipMode<'_>,
+        auto_advance_ship: bool,
     ) -> Result<UpdateOutcome> {
         // The payment status is derived from the payment ledger, never
         // declared (see `UpdateOrder::payment_status`).
@@ -1541,7 +1576,13 @@ impl PgOrderRepository {
             .unwrap_or(current_fulfillment_status);
         let now = Utc::now();
 
-        if !current_status.can_transition_to(new_status) {
+        let allowed_transition = current_status.can_transition_to(new_status)
+            || (auto_advance_ship
+                && is_ship
+                && matches!(current_status, OrderStatus::Pending | OrderStatus::Confirmed)
+                && matches!(new_status, OrderStatus::PartiallyShipped | OrderStatus::Shipped));
+
+        if !allowed_transition {
             if new_status == OrderStatus::Cancelled {
                 return Err(CommerceError::OrderCannotBeCancelled(current_status.to_string()));
             }
@@ -2408,6 +2449,10 @@ impl OrderRepository for PgOrderRepository {
 
     fn ship(&self, id: OrderId, input: ShipOrder) -> Result<Order> {
         super::block_on(self.ship_async(id.into_uuid(), input))
+    }
+
+    fn ship_atomic(&self, id: OrderId, input: ShipOrder, auto_advance: bool) -> Result<Order> {
+        super::block_on(self.ship_atomic_async(id.into_uuid(), input, auto_advance))
     }
 
     fn list(&self, filter: OrderFilter) -> Result<Vec<Order>> {

@@ -206,24 +206,37 @@ export const inventoryTools = [
 
   {
     name: 'confirm_reservation',
-    description: 'Confirm an inventory reservation, deducting the reserved quantity from stock.',
+    description:
+      'Confirm an inventory reservation (fully or partially via quantity), deducting the confirmed quantity from stock.',
     inputSchema: {
       reservationId: z.string().min(1).describe('Reservation ID'),
+      quantity: z
+        .union([z.number().positive(), z.string().min(1)])
+        .optional()
+        .describe('Optional partial quantity to confirm; omit to confirm full reservation'),
     },
     permission: 'write',
     handler: async ({ commerce, params, allowApply }) => {
-      const { reservationId } = params;
+      const { reservationId, quantity } = params;
 
       if (!allowApply) {
         return {
           success: false,
           error: 'Confirm operation not allowed. The --apply flag must be set.',
           hint: 'Run with --apply to enable write operations.',
-          wouldConfirm: { reservationId },
+          wouldConfirm: { reservationId, ...(quantity !== undefined ? { quantity } : {}) },
         };
       }
 
-      await commerce.inventory.confirmReservation(reservationId);
+      if (
+        quantity !== undefined &&
+        quantity !== null &&
+        typeof commerce.inventory.confirmReservationQuantity === 'function'
+      ) {
+        await commerce.inventory.confirmReservationQuantity(reservationId, quantity);
+      } else {
+        await commerce.inventory.confirmReservation(reservationId);
+      }
       return {
         success: true,
         message: 'Reservation confirmed and stock deducted',
