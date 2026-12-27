@@ -99,7 +99,18 @@ json_field() {
 npm_version() {
   local package="$1" attempt output
   for attempt in 1 2 3; do
-    if output="$(npm view "$package" version 2>/dev/null)" && [[ -n "$output" ]]; then
+    # A dist-tag alone is insufficient. Verify the exact install pin is in
+    # the registry as well, independently of the package's latest version.
+    if output="$(npm view "$package" version versions --json 2>/dev/null | node -e '
+      try {
+        const {version, versions} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+        const target = process.argv[1];
+        if (typeof version !== "string" || !version || !Array.isArray(versions)) process.exit(1);
+        process.stdout.write(versions.includes(target) ? version : version + " (missing " + target + ")");
+      } catch {
+        process.exit(1);
+      }
+    ' "$expected")" && [[ -n "$output" ]]; then
       printf '%s' "$output"
       return 0
     fi

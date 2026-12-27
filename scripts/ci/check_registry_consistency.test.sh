@@ -23,9 +23,12 @@ git commit --quiet -am next
 
 cat >bin/npm <<'STUB'
 #!/usr/bin/env bash
+[[ "$1" == view && "$3" == version && "$4" == versions && "$5" == --json ]] || exit 1
 case "$2" in
-  @stateset/embedded-linux-x64-gnu) echo "${PLATFORM_VERSION:-2.9.0}" ;;
-  @stateset/cli|@stateset/embedded|create-stateset-app) echo 2.9.0 ;;
+  @stateset/embedded-linux-x64-gnu)
+    printf '{"version":"%s","versions":["%s"]}\n' "${PLATFORM_VERSION:-2.9.0}" "${PLATFORM_PIN:-2.9.0}" ;;
+  @stateset/cli|@stateset/embedded|create-stateset-app)
+    echo '{"version":"2.9.0","versions":["2.9.0"]}' ;;
   *) exit 1 ;;
 esac
 STUB
@@ -51,6 +54,7 @@ check
 grep -Fq 'All registries serve 2.9.0' report.md
 PLATFORM_VERSION=1.40.0 fails_with '@stateset/embedded-linux-x64-gnu serves 1.40.0'
 grep -Fq 'do not move' report.md
+PLATFORM_PIN=1.40.0 fails_with '@stateset/embedded-linux-x64-gnu serves 2.9.0 (missing 2.9.0)'
 SDK_OFFLINE=1 fails_with 'Unreachable: crates.io stateset-sdk'
 git tag -d py-v2.9.0
 fails_with 'Missing tag `py-v2.9.0`'
