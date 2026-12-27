@@ -16,6 +16,16 @@ diverge bindings from each other. With it, any divergence is a CI failure.
 
 ## Files
 
+- `fulfillment-v1.json` — replay the same incremental shipment quantities
+  against a processing order in Rust, Python, Node and MCP. Each step checks
+  persisted order status and shipped units by SKU, including the untouched
+  line. A rejected step must preserve the order version. The MCP test also
+  previews each valid step and repeats it with the original idempotency key.
+  Run `cargo test -p stateset-embedded --test fulfillment_vectors`, then
+  `python -m pytest bindings/python/tests/test_fulfillment_vectors.py` and
+  `node --test cli/test/integration/fulfillment-vectors.test.js` with local
+  bindings built from the same checkout.
+
 - `v1.json` — version 1 vectors. Stable: rows may be appended, never
   removed or reordered. Renaming the file requires a major-version bump
   on the bindings.

@@ -1383,6 +1383,7 @@ class OrderItem:
     sku: str
     name: str
     quantity: int
+    shipped_quantity: int
     unit_price: float
     unit_price_exact: str
     total: float
@@ -1408,6 +1409,7 @@ class Order:
     fulfillment_status: str
     tracking_number: Optional[str]
     items: List[OrderItem]
+    version: int
     created_at: str
     updated_at: str
 

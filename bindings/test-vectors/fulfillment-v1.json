@@ -1,0 +1,40 @@
+{
+  "ordered": { "SPLIT-A": 2, "SPLIT-B": 1 },
+  "steps": [
+    {
+      "sku": "SPLIT-B",
+      "quantity": 2,
+      "reject": true,
+      "status": "processing",
+      "shipped": { "SPLIT-A": 0, "SPLIT-B": 0 }
+    },
+    {
+      "sku": "SPLIT-A",
+      "quantity": 1,
+      "reject": false,
+      "status": "partially_shipped",
+      "shipped": { "SPLIT-A": 1, "SPLIT-B": 0 }
+    },
+    {
+      "sku": "SPLIT-A",
+      "quantity": 2,
+      "reject": true,
+      "status": "partially_shipped",
+      "shipped": { "SPLIT-A": 1, "SPLIT-B": 0 }
+    },
+    {
+      "sku": "SPLIT-B",
+      "quantity": 1,
+      "reject": false,
+      "status": "partially_shipped",
+      "shipped": { "SPLIT-A": 1, "SPLIT-B": 1 }
+    },
+    {
+      "sku": "SPLIT-A",
+      "quantity": 1,
+      "reject": false,
+      "status": "shipped",
+      "shipped": { "SPLIT-A": 2, "SPLIT-B": 1 }
+    }
+  ]
+}

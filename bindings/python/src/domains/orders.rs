@@ -20,6 +20,8 @@ pub struct OrderItem {
     #[pyo3(get)]
     pub(crate) quantity: i32,
     #[pyo3(get)]
+    pub(crate) shipped_quantity: i32,
+    #[pyo3(get)]
     pub(crate) unit_price: f64,
     #[pyo3(get)]
     pub(crate) unit_price_exact: String,
@@ -47,6 +49,7 @@ impl TryFrom<stateset_core::OrderItem> for OrderItem {
             sku: i.sku,
             name: i.name,
             quantity: i.quantity,
+            shipped_quantity: i.shipped_quantity,
             unit_price: to_f64_result(i.unit_price, "order item unit price")?,
             unit_price_exact,
             total: to_f64_result(i.total, "order item total")?,
@@ -142,24 +145,7 @@ impl TryFrom<stateset_core::Order> for Order {
             payment_status: format!("{}", o.payment_status),
             fulfillment_status: format!("{}", o.fulfillment_status),
             tracking_number: o.tracking_number,
-            items: o
-                .items
-                .into_iter()
-                .map(|i| {
-                    let unit_price_exact = i.unit_price.to_string();
-                    let total_exact = i.total.to_string();
-                    Ok(OrderItem {
-                        id: i.id.to_string(),
-                        sku: i.sku,
-                        name: i.name,
-                        quantity: i.quantity,
-                        unit_price: to_f64_result(i.unit_price, "order item unit price")?,
-                        unit_price_exact,
-                        total: to_f64_result(i.total, "order item total")?,
-                        total_exact,
-                    })
-                })
-                .collect::<PyResult<Vec<_>>>()?,
+            items: o.items.into_iter().map(OrderItem::try_from).collect::<PyResult<Vec<_>>>()?,
             version: o.version,
             created_at: o.created_at.to_rfc3339(),
             updated_at: o.updated_at.to_rfc3339(),
