@@ -471,6 +471,41 @@ export async function runViralDemo({ fast = false, silent = false, useColor = tr
       `  ${s.brightGreen('✓')} [SETTLED]  Exact decimal partial refund     → ${s.bold('$25.50')} refunded of $125.50 ` +
         s.dim('(0 float drift)'),
     );
+
+    // 3.7 Balanced double-entry General Ledger journal entry for net settled revenue ($100.00)
+    const accounts = await commerce.generalLedger.initializeChartOfAccounts();
+    const cashAccount = accounts.find((a) => a.accountNumber === '1010');
+    const revenueAccount = accounts.find((a) => a.accountNumber === '4010');
+    assert.ok(cashAccount && revenueAccount, 'default COA must include 1010 Cash and 4010 Revenue');
+    const nowDate = new Date();
+    const fiscalYear = nowDate.getUTCFullYear();
+    const glPeriod = await commerce.generalLedger.createPeriod({
+      periodName: `FY${fiscalYear}-DEMO`,
+      fiscalYear,
+      periodNumber: 1,
+      startDate: `${fiscalYear}-01-01`,
+      endDate: `${fiscalYear}-12-31`,
+    });
+    await commerce.generalLedger.openPeriod(glPeriod.id);
+    const entryDate = nowDate.toISOString().slice(0, 10);
+    const journalEntry = await commerce.generalLedger.createJournalEntry({
+      entryDate,
+      description: 'Net settled revenue ($125.50 captured - $25.50 partial refund)',
+      lines: [
+        { accountId: cashAccount.id, debitAmount: '100.00', description: 'Cash settled' },
+        { accountId: revenueAccount.id, creditAmount: '100.00', description: 'Net sales revenue' },
+      ],
+      autoPost: true,
+    });
+    const trialBalance = await commerce.generalLedger.getTrialBalance(`${fiscalYear}-12-31`);
+    assert.equal(trialBalance.isBalanced, true);
+    assert.equal(trialBalance.totalDebitsExact, '100.00');
+    assert.equal(trialBalance.totalCreditsExact, '100.00');
+    log(
+      `  ${s.brightGreen('✓')} [BOOKS]    Double-entry GL ${s.bold(journalEntry.entryNumber)}     → ` +
+        `Dr 1010 Cash ${s.bold('$100.00')} / Cr 4010 Revenue ${s.bold('$100.00')} ` +
+        s.dim('(Trial Balance balanced)'),
+    );
     log('');
 
     // ── ACT 4: Offline Cryptographic Audit & 1-Cent Tamper Detection ────────
@@ -539,6 +574,12 @@ export async function runViralDemo({ fast = false, silent = false, useColor = tr
         overBudgetErrorCode: overBudgetRes.error_code,
         crossTenantBlocked: true,
         exactRefundVerified: paymentAfter.amountRefundedExact,
+      },
+      accounting: {
+        entryNumber: journalEntry.entryNumber,
+        debits: trialBalance.totalDebitsExact,
+        credits: trialBalance.totalCreditsExact,
+        balanced: trialBalance.isBalanced,
       },
       audit: {
         entriesVerified: jsVerified.entries,

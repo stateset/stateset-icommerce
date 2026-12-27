@@ -1383,6 +1383,7 @@ class OrderItem:
     sku: str
     name: str
     quantity: int
+    shipped_quantity: int
     unit_price: float
     unit_price_exact: str
     total: float
@@ -2739,7 +2740,7 @@ class Payments:
     def create_refund(
         self,
         payment_id: str,
-        amount: DecimalLike,
+        amount: Optional[DecimalLike] = None,
         reason: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> Refund: ...
@@ -2747,7 +2748,7 @@ class Payments:
     def create_refund_exact(
         self,
         payment_id: str,
-        amount: str,
+        amount: Optional[str] = None,
         reason: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> Refund: ...

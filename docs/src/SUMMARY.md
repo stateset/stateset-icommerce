@@ -129,6 +129,7 @@
 - [Semantic Search](guides/semantic-search.md)
 - [Data Migration & Import](guides/data-migration.md)
 - [Production Workflows (Studio, Canonical MCP, Tax & Accounting)](guides/production-workflows.md)
+- [Production 3PL Deployment Profile](guides/3pl-deployment-profile.md)
 - [Embedded Agent Toolkit](guides/agent-toolkit.md)
 
 # Performance & Advanced

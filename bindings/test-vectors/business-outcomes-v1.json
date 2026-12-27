@@ -1,0 +1,88 @@
+{
+  "$schema": "https://stateset.com/schemas/business-outcomes-conformance-v1.json",
+  "version": 1,
+  "description": "Shared cross-interface business-outcome conformance corpus. Rust (stateset-embedded), Node (@stateset/embedded), Python (stateset_embedded), and Governed MCP (@stateset/cli strict Trust Kernel) must all produce identical state transitions, stock balances, refund totals, balanced GL entries, and offline-verifiable audit chains for every scenario.",
+  "scenarios": {
+    "partial_fulfillment_split_lines": {
+      "description": "Shipping only Product A on a two-line order must leave Product B open, deduct physical stock only for Product A, and reach status=shipped only after Product B ships.",
+      "currency": "USD",
+      "initial_stock": 10,
+      "lines": [
+        { "sku": "CONF-SPLIT-A", "name": "Product A", "quantity": 1, "unit_price": "25.00" },
+        { "sku": "CONF-SPLIT-B", "name": "Product B", "quantity": 1, "unit_price": "35.00" }
+      ],
+      "first_shipment": {
+        "sku": "CONF-SPLIT-A",
+        "quantity": 1,
+        "tracking_number": "CONF-TRK-A",
+        "expected_order_status": "partially_shipped",
+        "expected_shipped_a": 1,
+        "expected_shipped_b": 0,
+        "expected_on_hand_a": "9",
+        "expected_on_hand_b": "10",
+        "expected_allocated_b": "1"
+      },
+      "second_shipment": {
+        "sku": "CONF-SPLIT-B",
+        "quantity": 1,
+        "tracking_number": "CONF-TRK-B",
+        "expected_order_status": "shipped",
+        "expected_shipped_a": 1,
+        "expected_shipped_b": 1,
+        "expected_on_hand_a": "9",
+        "expected_on_hand_b": "9",
+        "expected_allocated_a": "0",
+        "expected_allocated_b": "0"
+      }
+    },
+    "atomic_overship_rejection_zero_drift": {
+      "description": "Attempting to ship 2 units against a 1-unit Pending order must fail atomically with zero persisted status transition, zero version bump, zero stock deduction, and zero extra kernel outbox events.",
+      "currency": "USD",
+      "initial_stock": 10,
+      "line": {
+        "sku": "CONF-ATOM-1",
+        "name": "Atomic Single Unit",
+        "quantity": 1,
+        "unit_price": "50.00"
+      },
+      "attempt_ship_quantity": 2,
+      "expected_status_after_rejection": "pending",
+      "expected_version_after_rejection": 1,
+      "expected_shipped_after_rejection": 0,
+      "expected_on_hand_after_rejection": "10",
+      "expected_allocated_after_rejection": "1",
+      "expected_outbox_delta": 0
+    },
+    "omitted_amount_refund_replay_and_conflict": {
+      "description": "A completed full refund ($120.00) must replay identically when retried with the same idempotency key and omitted amount (despite $0 remaining refundable balance), replay with explicit matching $120.00, and reject conflicting explicit $60.00.",
+      "currency": "USD",
+      "payment_amount": "120.00",
+      "initial_refund_amount": "120.00",
+      "conflicting_refund_amount": "60.00",
+      "reason": "customer_request",
+      "idempotency_key": "conformance-refund-120",
+      "expected_refund_count": 1,
+      "expected_amount_refunded": "120.00",
+      "expected_payment_status": "refunded"
+    },
+    "verifiable_order_to_cash_with_gl_and_offline_audit": {
+      "description": "Full governed order-to-cash lifecycle with exact-decimal payment capture, partial refund, balanced double-entry GL journal posting, offline SHA-256 audit bundle verification without the database, and 1-cent tamper detection.",
+      "currency": "USD",
+      "tenant_id": "tenant:conformance",
+      "store_id": "store:conformance",
+      "policy_version": "conformance-v1",
+      "budget_limit": "500.00",
+      "payment_amount": "125.50",
+      "refund_amount": "25.50",
+      "net_revenue": "100.00",
+      "tampered_amount": "125.49",
+      "gl_accounts": {
+        "cash": "1010",
+        "revenue": "4010"
+      },
+      "expected_trial_balance_balanced": true,
+      "expected_net_refunded": "25.50",
+      "expected_minimum_audit_entries": 5
+    }
+  }
+}

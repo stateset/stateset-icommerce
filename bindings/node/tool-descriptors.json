@@ -5445,7 +5445,8 @@
           "type": "string"
         },
         "amount": {
-          "type": "string"
+          "type": "string",
+          "description": "Exact base-10 amount. Omit for a full refund or to replay a completed refund by `idempotency_key`."
         },
         "reason": {
           "type": "string"
@@ -5455,8 +5456,7 @@
         }
       },
       "required": [
-        "paymentId",
-        "amount"
+        "paymentId"
       ],
       "additionalProperties": false,
       "description": "Exact-money refund input for agent and financial integrations."

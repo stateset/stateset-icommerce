@@ -1,0 +1,20 @@
+{
+  "id": "agent:3pl-fulfillment",
+  "kind": "agent",
+  "tenant_id": "tenant:replace-me",
+  "delegated_by": "operator:warehouse-ops",
+  "capabilities": [
+    "orders.transition",
+    "orders.ship",
+    "orders.ship_reserved",
+    "shipments.create",
+    "inventory.item.create",
+    "inventory.reserve",
+    "inventory.reservation.confirm",
+    "inventory.reservation.release",
+    "inventory.order.fulfill",
+    "returns.create",
+    "returns.tracking.add",
+    "returns.transition"
+  ]
+}

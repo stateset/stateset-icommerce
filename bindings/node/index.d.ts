@@ -4254,7 +4254,11 @@ export interface CreateRefundInput {
 /** Exact-money refund input for agent and financial integrations. */
 export interface CreateRefundExactInput {
   paymentId: string
-  amount: string
+  /**
+   * Exact base-10 amount. Omit for a full refund or to replay a completed
+   * refund by `idempotency_key`.
+   */
+  amount?: string
   reason?: string
   idempotencyKey?: string
 }

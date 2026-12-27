@@ -141,6 +141,52 @@ export async function runLaptopBenchmark({ quick = false } = {}) {
       expires_at: new Date(nowMs + 86_400_000).toISOString(),
     });
 
+    const rollbackOrder = await commerce.orders.create({
+      customerId: customer.id,
+      currency: 'USD',
+      items: [
+        {
+          productId: product.id,
+          sku: 'BENCH-01',
+          name: 'Benchmark Widget',
+          quantity: 1,
+          unitPriceExact: '29.99',
+        },
+      ],
+    });
+    const replayIdempotencyKey = randomUUID();
+    const replaySeed = await commerce.executeKernelCommand(
+      {
+        contract_version: '1.0',
+        command_id: randomUUID(),
+        idempotency_key: replayIdempotencyKey,
+        command_type: 'payments.create',
+        store_id: 'store:bench',
+        policy_version: 'bench-v1',
+        principal: {
+          id: 'agent:bench',
+          kind: 'agent',
+          tenant_id: 'tenant:bench',
+          delegated_by: 'operator:bench',
+          capabilities: ['payments.create'],
+        },
+        payload: {
+          customer_id: customer.id,
+          amount: '10.00',
+          currency: 'USD',
+          payment_method: 'credit_card',
+        },
+        commitment: {
+          budget_id: 'budget:bench',
+          amount: { amount: '10.00', currency: 'USD' },
+        },
+        mode: 'apply',
+        issued_at: new Date().toISOString(),
+      },
+      policy,
+    );
+    assert.equal(replaySeed.status, 'succeeded');
+
     let seq = 0;
     const results = [
       await bench('Inventory stock lookup', quick ? 100 : 500, async () => {
@@ -207,10 +253,105 @@ export async function runLaptopBenchmark({ quick = false } = {}) {
         );
         assert.equal(res.status, 'succeeded');
       }),
+      await bench('Idempotent replay (0 dup writes)', quick ? 20 : 80, async () => {
+        const replayed = await commerce.executeKernelCommand(
+          {
+            contract_version: '1.0',
+            command_id: randomUUID(),
+            idempotency_key: replayIdempotencyKey,
+            command_type: 'payments.create',
+            store_id: 'store:bench',
+            policy_version: 'bench-v1',
+            principal: {
+              id: 'agent:bench',
+              kind: 'agent',
+              tenant_id: 'tenant:bench',
+              delegated_by: 'operator:bench',
+              capabilities: ['payments.create'],
+            },
+            payload: {
+              customer_id: customer.id,
+              amount: '10.00',
+              currency: 'USD',
+              payment_method: 'credit_card',
+            },
+            commitment: {
+              budget_id: 'budget:bench',
+              amount: { amount: '10.00', currency: 'USD' },
+            },
+            mode: 'apply',
+            issued_at: new Date().toISOString(),
+          },
+          policy,
+        );
+        assert.equal(replayed.receipt_id, replaySeed.receipt_id);
+      }),
+      await bench('Atomic over-ship rollback', quick ? 20 : 60, async () => {
+        let rejected = false;
+        try {
+          await commerce.orders.shipLines(rollbackOrder.id, 'BENCH-BAD', [
+            { orderItemId: rollbackOrder.items[0].id, quantity: 2 },
+          ]);
+        } catch {
+          rejected = true;
+        }
+        assert.equal(rejected, true);
+      }),
     ];
 
+    // Confirm zero state drift after repeated atomic rollbacks
+    const orderAfterRollbacks = await commerce.orders.get(rollbackOrder.id);
+    assert.equal(orderAfterRollbacks.status, 'pending');
+    assert.equal(orderAfterRollbacks.version, 1);
+    assert.equal(orderAfterRollbacks.items[0].shippedQuantity, 0);
+
+    // Measure cold restart recovery + offline SHA-256 audit verification
+    const { KernelAudit } = loadEmbedded();
     const footprintKb = Math.max(1, Math.round(sqliteBytes(dbPath) / 1024));
     await commerce.close();
+
+    const reopenStart = performance.now();
+    const reopened = new Commerce(dbPath);
+    const recoveredReplay = await reopened.executeKernelCommand(
+      {
+        contract_version: '1.0',
+        command_id: randomUUID(),
+        idempotency_key: replayIdempotencyKey,
+        command_type: 'payments.create',
+        store_id: 'store:bench',
+        policy_version: 'bench-v1',
+        principal: {
+          id: 'agent:bench',
+          kind: 'agent',
+          tenant_id: 'tenant:bench',
+          delegated_by: 'operator:bench',
+          capabilities: ['payments.create'],
+        },
+        payload: {
+          customer_id: customer.id,
+          amount: '10.00',
+          currency: 'USD',
+          payment_method: 'credit_card',
+        },
+        commitment: {
+          budget_id: 'budget:bench',
+          amount: { amount: '10.00', currency: 'USD' },
+        },
+        mode: 'apply',
+        issued_at: new Date().toISOString(),
+      },
+      policy,
+    );
+    assert.equal(recoveredReplay.receipt_id, replaySeed.receipt_id);
+    const coldRecoveryMs = Number((performance.now() - reopenStart).toFixed(2));
+
+    const bundleJson = await reopened.kernelAudit.exportBundle();
+    await reopened.close();
+    const auditStart = performance.now();
+    const auditVerified = JSON.parse(await KernelAudit.verifyBundle(bundleJson));
+    const offlineVerifyMs = Number((performance.now() - auditStart).toFixed(2));
+    assert.equal(auditVerified.valid, true);
+
     const compactKb = Math.max(1, Math.round(sqliteBytes(dbPath) / 1024));
 
     return {
@@ -223,6 +364,12 @@ export async function runLaptopBenchmark({ quick = false } = {}) {
       },
       footprintKb,
       compactKb,
+      recovery: {
+        coldRestartReplayMs: coldRecoveryMs,
+        offlineAuditVerifyMs: offlineVerifyMs,
+        auditEntriesVerified: auditVerified.entries,
+        rollbackZeroDriftVerified: true,
+      },
       results,
       note: 'Measured via Node.js N-API binding (includes JS<->Rust marshaling). Pure Rust Criterion medians in docs/src/guides/benchmarks.md are faster still (e.g. 19.0 µs stock lookup, 463 µs order create).',
     };
@@ -251,6 +398,11 @@ export function renderScorecard(report) {
     );
   }
   lines.push('└────────────────────────────────────┴──────────┴──────────┴──────────────┘');
+  if (report.recovery) {
+    lines.push(
+      `Recovery: cold-restart replay ${report.recovery.coldRestartReplayMs} ms · offline SHA-256 verify ${report.recovery.offlineAuditVerifyMs} ms (${report.recovery.auditEntriesVerified} receipts) · rollback zero-drift OK`,
+    );
+  }
   lines.push(
     `SQLite footprint: ${fmtBytes(report.compactKb)} (incl. full commerce + ERP schema WAL)`,
   );

@@ -21,6 +21,14 @@ diverge bindings from each other. With it, any divergence is a CI failure.
   on the bindings.
 - `semantics-v1.json` — money-semantics vectors; see the dedicated section
   below.
+- `business-outcomes-v1.json` — cross-interface transactional business-outcome
+  conformance vectors (split-line partial fulfillment + stock deduction,
+  single-transaction over-ship rollback with zero state/outbox drift,
+  omitted-amount refund replay + conflict detection, and governed
+  order-to-cash with balanced GL trial balance + offline SHA-256 audit bundle
+  verification + 1-cent tamper detection). Executed identically across Rust,
+  Node, Python, and Governed MCP via
+  `scripts/ci/run_cross_interface_conformance.sh`.
 - `audit-bundle-v1.json` — trust-kernel audit-bundle and signed-checkpoint
   vectors. The Rust verifier and the independent JavaScript verifier at
   `scripts/ci/audit_bundle_verifier.mjs` consume the same cases.

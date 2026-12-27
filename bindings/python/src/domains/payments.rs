@@ -434,12 +434,13 @@ impl Payments {
         convert_output(payment)
     }
 
-    /// Create a refund for a payment.
-    #[pyo3(signature = (payment_id, amount, reason=None, idempotency_key=None))]
+    /// Create a refund for a payment. Omit `amount` for a full remaining refund
+    /// or to replay a completed refund by `idempotency_key`.
+    #[pyo3(signature = (payment_id, amount=None, reason=None, idempotency_key=None))]
     fn create_refund(
         &self,
         payment_id: String,
-        amount: &Bound<'_, PyAny>,
+        amount: Option<&Bound<'_, PyAny>>,
         reason: Option<String>,
         idempotency_key: Option<String>,
     ) -> PyResult<Refund> {
@@ -451,11 +452,13 @@ impl Payments {
         let uuid: uuid::Uuid =
             payment_id.parse().map_err(|_| PyValueError::new_err("Invalid payment UUID"))?;
 
+        let parsed_amount = amount.map(|raw| parse_decimal_any(raw, "amount")).transpose()?;
+
         let refund = commerce
             .payments()
             .create_refund(stateset_core::CreateRefund {
                 payment_id: uuid.into(),
-                amount: Some(parse_decimal_any(amount, "amount")?),
+                amount: parsed_amount,
                 reason,
                 idempotency_key,
                 ..Default::default()
@@ -465,12 +468,13 @@ impl Payments {
         convert_output(refund)
     }
 
-    /// Create a refund from an exact decimal string.
-    #[pyo3(signature = (payment_id, amount, reason=None, idempotency_key=None))]
+    /// Create a refund from an exact decimal string. Omit `amount` for a full
+    /// remaining refund or to replay a completed refund by `idempotency_key`.
+    #[pyo3(signature = (payment_id, amount=None, reason=None, idempotency_key=None))]
     fn create_refund_exact(
         &self,
         payment_id: String,
-        amount: String,
+        amount: Option<String>,
         reason: Option<String>,
         idempotency_key: Option<String>,
     ) -> PyResult<Refund> {
@@ -485,13 +489,19 @@ impl Payments {
             .get(payment_id)
             .map_err(|error| PyRuntimeError::new_err(format!("Failed to get payment: {error}")))?
             .ok_or_else(|| PyValueError::new_err("Payment not found"))?;
-        let money = stateset_core::Money::from_decimal_str(&amount, payment.currency)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let parsed_amount = amount
+            .as_deref()
+            .map(|raw| {
+                stateset_core::Money::from_decimal_str(raw, payment.currency)
+                    .map(|m| m.amount())
+                    .map_err(|error| PyValueError::new_err(error.to_string()))
+            })
+            .transpose()?;
         let refund = commerce
             .payments()
             .create_refund(stateset_core::CreateRefund {
                 payment_id,
-                amount: Some(money.amount()),
+                amount: parsed_amount,
                 reason,
                 idempotency_key,
                 ..Default::default()

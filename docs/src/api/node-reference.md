@@ -11721,7 +11721,7 @@ Exact-money refund input for agent and financial integrations.
 | Field | Type | Description |
 |---|---|---|
 | `paymentId` | `string` |  |
-| `amount` | `string` |  |
+| `amount?` | `string` | Exact base-10 amount. Omit for a full refund or to replay a completed refund by `idempotency_key`. |
 | `reason?` | `string` |  |
 | `idempotencyKey?` | `string` |  |
 

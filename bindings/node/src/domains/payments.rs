@@ -131,7 +131,9 @@ pub struct CreateRefundInput {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct CreateRefundExactInput {
     pub payment_id: String,
-    pub amount: String,
+    /// Exact base-10 amount. Omit for a full refund or to replay a completed
+    /// refund by `idempotency_key`.
+    pub amount: Option<String>,
     pub reason: Option<String>,
     pub idempotency_key: Option<String>,
 }
@@ -472,15 +474,17 @@ impl Payments {
             .parse()
             .map_err(|_| coded(ErrCode::Validation, "Invalid payment UUID"))?;
 
+        let amount = if input.amount_exact.is_none() && input.amount.is_none() {
+            None
+        } else {
+            Some(money_input(input.amount_exact.as_deref(), input.amount, "refund amount")?)
+        };
+
         let refund = commerce
             .payments()
             .create_refund(stateset_core::CreateRefund {
                 payment_id,
-                amount: Some(money_input(
-                    input.amount_exact.as_deref(),
-                    input.amount,
-                    "refund amount",
-                )?),
+                amount,
                 reason: input.reason,
                 idempotency_key: input.idempotency_key,
                 ..Default::default()
@@ -504,13 +508,20 @@ impl Payments {
             .map_err(|error| wrap(ErrCode::Internal, "Failed to get payment", error))?
             .ok_or_else(|| coded(ErrCode::NotFound, "Payment not found"))?;
         // As above: a malformed refund `amount` is VALIDATION, not INTERNAL.
-        let money = stateset_core::Money::from_decimal_str(&input.amount, payment.currency)
-            .map_err(|error| from_cause(ErrCode::Validation, error))?;
+        let amount = input
+            .amount
+            .as_deref()
+            .map(|raw| {
+                stateset_core::Money::from_decimal_str(raw, payment.currency)
+                    .map(|m| m.amount())
+                    .map_err(|error| from_cause(ErrCode::Validation, error))
+            })
+            .transpose()?;
         let refund = commerce
             .payments()
             .create_refund(stateset_core::CreateRefund {
                 payment_id,
-                amount: Some(money.amount()),
+                amount,
                 reason: input.reason,
                 idempotency_key: input.idempotency_key,
                 ..Default::default()
