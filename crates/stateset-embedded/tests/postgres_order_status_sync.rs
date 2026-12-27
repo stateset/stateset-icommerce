@@ -150,11 +150,9 @@ mod pg {
         commerce.payments().complete_refund(refund.id).await.expect("complete refund");
     }
 
-    #[tokio::test]
-    async fn postgres_ship_lines_rolls_back_implicit_transitions_on_overship() {
-        use stateset_core::{CommerceError, CreateOrder, CreateOrderItem, ProductId};
+    async fn pending_order(commerce: &AsyncCommerce, quantity: i32) -> Order {
+        use stateset_core::{CreateOrder, CreateOrderItem, ProductId};
 
-        let Some(commerce) = connect().await else { return };
         let customer = commerce
             .customers()
             .create(CreateCustomer {
@@ -165,22 +163,59 @@ mod pg {
             })
             .await
             .expect("create customer");
-        let orders = commerce.orders();
-        let order = orders
+        commerce
+            .orders()
             .create(CreateOrder {
                 customer_id: customer.id,
                 items: vec![CreateOrderItem {
                     product_id: ProductId::new(),
                     sku: format!("SHIP-{}", Uuid::new_v4()),
                     name: "Item".into(),
-                    quantity: 1,
+                    quantity,
                     unit_price: dec!(10.00),
                     ..Default::default()
                 }],
                 ..Default::default()
             })
             .await
-            .expect("create order");
+            .expect("create order")
+    }
+
+    #[tokio::test]
+    async fn postgres_concurrent_split_shipments_consume_each_unit_once() {
+        use stateset_core::CommerceError;
+
+        let Some(commerce) = connect().await else { return };
+        let order = pending_order(&commerce, 2).await;
+        let id = order.id.into_uuid();
+        let orders = commerce.orders();
+        let line = || vec![ShipmentLineInput { order_item_id: order.items[0].id, quantity: 1 }];
+        let (left, right) = tokio::join!(
+            orders.ship_lines(id, None, Some(line())),
+            orders.ship_lines(id, None, Some(line())),
+        );
+        let mut counts = [
+            left.expect("first shipment").items[0].shipped_quantity,
+            right.expect("second shipment").items[0].shipped_quantity,
+        ];
+        counts.sort_unstable();
+        assert_eq!(counts, [1, 2]);
+        let shipped = get(&commerce, &order).await;
+        assert_eq!(shipped.status, OrderStatus::Shipped);
+        assert_eq!(shipped.items[0].shipped_quantity, 2);
+        assert_eq!(shipped.version, order.version + 4);
+        let error = orders.ship_lines(id, None, Some(line())).await.expect_err("third shipment");
+        assert!(matches!(error, CommerceError::ShipmentExceedsOrdered { remaining: 0, .. }));
+        assert_eq!(get(&commerce, &order).await, shipped);
+    }
+
+    #[tokio::test]
+    async fn postgres_ship_lines_rolls_back_implicit_transitions_on_overship() {
+        use stateset_core::CommerceError;
+
+        let Some(commerce) = connect().await else { return };
+        let order = pending_order(&commerce, 1).await;
+        let orders = commerce.orders();
         let id = order.id.into_uuid();
         let event_count = || {
             sqlx::query_scalar::<_, i64>(

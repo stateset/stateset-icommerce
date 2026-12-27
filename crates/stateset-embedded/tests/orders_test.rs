@@ -802,6 +802,40 @@ fn ship_lines_rolls_back_even_when_the_final_outbox_write_fails() {
 }
 
 #[test]
+fn concurrent_split_shipments_consume_each_unit_once() {
+    use stateset_core::{CommerceError, ShipmentLineInput};
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("split.db");
+    let first = Commerce::new(path.to_str().expect("path")).expect("first writer");
+    let second = Commerce::new(path.to_str().expect("path")).expect("second writer");
+    let order = create_test_order(&first, create_test_customer(&first));
+    let line = || vec![ShipmentLineInput { order_item_id: order.items[0].id, quantity: 1 }];
+    let start = std::sync::Barrier::new(2);
+    let ship = |commerce: &Commerce| {
+        start.wait();
+        commerce.orders().ship_lines(order.id, None, Some(line())).expect("ship one unit")
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| ship(&first));
+        let right = ship(&second);
+        (worker.join().expect("writer"), right)
+    });
+
+    let mut counts = [left.items[0].shipped_quantity, right.items[0].shipped_quantity];
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 2]);
+    let orders = first.orders();
+    let shipped = orders.get(order.id).expect("reload").expect("order");
+    assert_eq!(shipped.status, OrderStatus::Shipped);
+    assert_eq!(shipped.items[0].shipped_quantity, 2);
+    assert_eq!(shipped.version, order.version + 4);
+    let error = orders.ship_lines(order.id, None, Some(line())).expect_err("third shipment");
+    assert!(matches!(error, CommerceError::ShipmentExceedsOrdered { remaining: 0, .. }));
+    assert_eq!(orders.get(order.id).expect("reload"), Some(shipped));
+}
+
+#[test]
 fn ship_lines_commits_progression_and_only_the_requested_units() {
     use stateset_core::ShipmentLineInput;
 
