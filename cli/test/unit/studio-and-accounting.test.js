@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { Commerce } from '@stateset/embedded';
 import { createStudioServer, verifyEconomicReceiptSignatures } from '../../src/studio/server.js';
@@ -55,7 +55,12 @@ describe('StateSet Studio, Accounting Exports & DB Portability', () => {
       currency: 'USD',
     });
 
-    const studio = createStudioServer({ commerce, dbLabel: ':memory:', host: '127.0.0.1', port: 0 });
+    const studio = createStudioServer({
+      commerce,
+      dbLabel: ':memory:',
+      host: '127.0.0.1',
+      port: 0,
+    });
     const info = await studio.start();
     try {
       const htmlRes = await fetch(`${info.url}/`);
@@ -82,7 +87,9 @@ describe('StateSet Studio, Accounting Exports & DB Portability', () => {
       assert.match(iifText, /!TRNS/);
       assert.match(iifText, /-100\.00/);
 
-      const invRes = await fetch(`${info.url}/api/export/accounting?format=invoice&orderId=${order.id}`);
+      const invRes = await fetch(
+        `${info.url}/api/export/accounting?format=invoice&orderId=${order.id}`,
+      );
       assert.equal(invRes.status, 200);
       assert.match(await invRes.text(), /Invoice #/);
 
@@ -174,10 +181,14 @@ describe('StateSet Studio, Accounting Exports & DB Portability', () => {
       assert.ok(info.tableCount > 10);
       assert.equal(info.postgresReadiness.ready, true);
 
-      const envelope = await exportPortabilityEnvelope(commerce, { domains: ['customers', 'orders'] });
+      const envelope = await exportPortabilityEnvelope(commerce, {
+        domains: ['customers', 'orders'],
+      });
       assert.equal(envelope.format_version, 1);
       assert.equal(envelope.counts.customers, 1);
-      assert.ok(BACKEND_PARITY_MATRIX.some((d) => d.domain === 'vector' && d.postgres === 'unsupported'));
+      assert.ok(
+        BACKEND_PARITY_MATRIX.some((d) => d.domain === 'vector' && d.postgres === 'unsupported'),
+      );
 
       // Round-trip import into a fresh store
       const targetCommerce = new Commerce(':memory:');
@@ -197,7 +208,14 @@ describe('StateSet Studio, Accounting Exports & DB Portability', () => {
       new ApprovalChain({
         name: 'Studio Escalation',
         domain: 'orders',
-        tiers: [new ApprovalTier({ level: 1, name: 'Ops', approvers: ['ops:lead'], requiredApprovals: 1 })],
+        tiers: [
+          new ApprovalTier({
+            level: 1,
+            name: 'Ops',
+            approvers: ['ops:lead'],
+            requiredApprovals: 1,
+          }),
+        ],
       }),
     );
     const secret = 'studio-callback-secret';
@@ -259,7 +277,11 @@ describe('StateSet Studio, Accounting Exports & DB Portability', () => {
       const decideRes = await fetch(`${info.url}/api/approvals/decide`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ requestId: suspended2.requestId, decision: 'reject', reason: 'Over budget' }),
+        body: JSON.stringify({
+          requestId: suspended2.requestId,
+          decision: 'reject',
+          reason: 'Over budget',
+        }),
       });
       assert.equal(decideRes.status, 200);
       const decideJson = await decideRes.json();
@@ -278,9 +300,11 @@ describe('StateSet Studio, Accounting Exports & DB Portability', () => {
         tax: { jurisdiction: 'US-CA', tax_collected: { amount: '8.25', currency: 'USD' } },
       };
       const precheck = verifyEconomicReceiptSignatures(unsignedReceipt);
-      const sigHex = cryptoSign(null, Buffer.from(precheck.signingSha256, 'hex'), privateKey).toString(
-        'hex',
-      );
+      const sigHex = cryptoSign(
+        null,
+        Buffer.from(precheck.signingSha256, 'hex'),
+        privateKey,
+      ).toString('hex');
       const signedReceipt = {
         ...unsignedReceipt,
         signatures: [
@@ -306,6 +330,103 @@ describe('StateSet Studio, Accounting Exports & DB Portability', () => {
       assert.equal(badVerify.allSignaturesValid, false);
     } finally {
       await studio.stop();
+    }
+  });
+
+  it('exports a live, consistent, SHA-256 verified SQLite store.db snapshot from Studio', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-studio-db-export-'));
+    const liveDbPath = path.join(tmp, 'live.db');
+    const commerce = new Commerce(liveDbPath);
+    const studio = createStudioServer({
+      commerce,
+      dbLabel: liveDbPath,
+      host: '127.0.0.1',
+      port: 0,
+    });
+    const info = await studio.start();
+    try {
+      const cust = await commerce.customers.create({
+        email: 'snapshot@example.com',
+        firstName: 'Grace',
+        lastName: 'Snapshot',
+      });
+      const product = await commerce.products.create({
+        name: 'Snapshot Widget',
+        variants: [{ sku: 'SNAP-1', name: 'Default', price: 49.5 }],
+      });
+      await commerce.products.activate(product.id);
+      const order = await commerce.orders.create({
+        customerId: cust.id,
+        items: [
+          {
+            productId: product.id,
+            sku: 'SNAP-1',
+            name: 'Snapshot Widget',
+            quantity: 1,
+            unitPriceExact: '49.50',
+          },
+        ],
+        currency: 'USD',
+      });
+
+      const res = await fetch(`${info.url}/api/export/store.db`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type'), 'application/x-sqlite3');
+      const shaHeader = res.headers.get('x-stateset-backup-sha256');
+      assert.ok(shaHeader && shaHeader.length === 64);
+
+      const bytes = Buffer.from(await res.arrayBuffer());
+      assert.equal(bytes.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), shaHeader);
+
+      const downloadedPath = path.join(tmp, 'downloaded.db');
+      fs.writeFileSync(downloadedPath, bytes);
+      const reopened = new Commerce(downloadedPath);
+      try {
+        const persisted = await reopened.orders.get(order.id);
+        assert.ok(persisted, 'downloaded SQLite snapshot must contain live order');
+        assert.equal(persisted.totalAmountExact, '49.50');
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await studio.stop();
+      await commerce.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // Even an ephemeral :memory: store can be downloaded as a real SQLite 3 store.db file
+    const memCommerce = new Commerce(':memory:');
+    const memStudio = createStudioServer({
+      commerce: memCommerce,
+      dbLabel: ':memory:',
+      host: '127.0.0.1',
+      port: 0,
+    });
+    const memInfo = await memStudio.start();
+    try {
+      const res = await fetch(`${memInfo.url}/api/export/store.db`);
+      assert.equal(res.status, 200);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      assert.equal(bytes.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+    } finally {
+      await memStudio.stop();
+      await memCommerce.close();
+    }
+
+    // Backends without maintenance backup support fail cleanly with HTTP 400
+    const noBackupStudio = createStudioServer({
+      commerce: { maintenance: { supportsBackup: async () => false } },
+      dbLabel: 'postgres://readonly',
+      host: '127.0.0.1',
+      port: 0,
+    });
+    const noBackupInfo = await noBackupStudio.start();
+    try {
+      const res = await fetch(`${noBackupInfo.url}/api/export/store.db`);
+      assert.equal(res.status, 400);
+    } finally {
+      await noBackupStudio.stop();
     }
   });
 });

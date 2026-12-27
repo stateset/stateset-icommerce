@@ -14,7 +14,10 @@
  *   - Read-only against store records; zero unauthenticated mutations.
  */
 
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { createHash, createPublicKey, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
 import {
   exportXeroSalesCsv,
@@ -247,6 +250,7 @@ async function loadView(view) {
         '<div class="card"><div class="label">Returns</div><div class="val">' + esc(data.counts.returns) + '</div></div>' +
       '</div>' +
       '<div class="actions">' +
+        '<a class="btn" href="/api/export/store.db" download="stateset-store.db">Download SQLite store.db</a>' +
         '<a class="btn" href="/api/export/accounting?format=xero">Export Xero CSV</a>' +
         '<a class="btn" href="/api/export/accounting?format=quickbooks">Export QuickBooks IIF</a>' +
         '<a class="btn" href="/api/export/accounting?format=packet">Download Audit Packet JSON</a>' +
@@ -653,6 +657,38 @@ export function createStudioServer({
           kernelAuditVerifier,
         });
         return sendJson(res, 200, report);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/export/store.db') {
+        const maint = commerce?.maintenance;
+        const canBackup =
+          maint && typeof maint.supportsBackup === 'function'
+            ? await maint.supportsBackup()
+            : false;
+        if (!canBackup || typeof maint.backup !== 'function') {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'SQLite store.db snapshot export requires a file-backed store (not :memory:)',
+          });
+        }
+        const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-studio-snap-'));
+        try {
+          const snapPath = path.join(snapDir, 'stateset-store.db');
+          const report = await maint.backup(snapPath);
+          const bytes = fs.readFileSync(report.backupPath);
+          res.writeHead(200, {
+            'content-type': 'application/x-sqlite3',
+            'content-length': String(bytes.length),
+            'content-disposition': 'attachment; filename="stateset-store.db"',
+            'x-stateset-backup-sha256': report.manifest.checksum,
+            'x-stateset-schema-version': report.manifest.schemaVersion,
+            'cache-control': 'no-store',
+          });
+          res.end(bytes);
+          return;
+        } finally {
+          fs.rmSync(snapDir, { recursive: true, force: true });
+        }
       }
 
       if (req.method === 'GET' && pathname === '/api/export/accounting') {

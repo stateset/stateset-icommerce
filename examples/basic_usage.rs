@@ -127,30 +127,11 @@ fn main() -> Result<(), CommerceError> {
     // 5. Process the order
     println!("\n5. Processing order...");
 
-    // Reserve inventory
-    let reservation = commerce.inventory().reserve(
-        "WIDGET-001",
-        dec!(2),
-        "order",
-        &order.id.to_string(),
-        Some(3600),
-    )?;
-    println!("   Reserved 2x WIDGET-001 for order");
-
-    // Update order status
+    // Update order status (order creation already reserved stock automatically)
     let order = commerce.orders().update_status(order.id, OrderStatus::Confirmed)?;
     println!("   Order status: {:?}", order.status);
 
-    // Adjust inventory (fulfill)
-    commerce.inventory().adjust("WIDGET-001", dec!(-2), "Order fulfillment")?;
-    commerce.inventory().adjust("GADGET-001", dec!(-1), "Order fulfillment")?;
-    println!("   Inventory adjusted");
-
-    // Confirm reservation
-    commerce.inventory().confirm_reservation(reservation.id)?;
-    println!("   Reservation confirmed");
-
-    // Ship the order
+    // Ship the order (atomically confirms reservations and deducts physical stock)
     let order = commerce.orders().ship(order.id, Some("TRACK123456"))?;
     println!("   Order shipped with tracking: {:?}", order.tracking_number);
 

@@ -14,7 +14,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -130,10 +130,17 @@ const HTML = `<!doctype html>
   .price{font:700 1.35rem ui-monospace,monospace;color:#6ee7b7;margin:.4rem 0}
   button{background:linear-gradient(135deg,#0ea5e9,#10b981);color:#04131c;border:0;border-radius:8px;padding:.55rem .9rem;font-weight:700;cursor:pointer}
   button:disabled{opacity:.4;cursor:not-allowed}
+  .bar{display:flex;flex-wrap:wrap;gap:.6rem;margin-bottom:1.25rem}
+  a.dl{display:inline-block;background:#101c2d;color:#6ee7b7;border:1px solid rgba(110,231,183,.35);border-radius:8px;padding:.5rem .85rem;font-size:.86rem;font-weight:600;text-decoration:none}
+  a.dl:hover{background:#15253b}
   pre{background:#0b111c;border:1px solid rgba(148,163,184,.2);border-radius:10px;padding:1rem;overflow:auto;font-size:.82rem;color:#a7f3d0}
 </style></head><body>
 <h1>StateSet Single-File Store</h1>
 <p class="sub">1 JS file · 1 SQLite DB · Zero frameworks · Atomic stock + exact decimal checkout + SHA-256 receipts.</p>
+<div class="bar">
+  <a class="dl" href="/api/export/store.db" download="stateset-store.db">⬇ Download My store.db (Real SQLite File)</a>
+  <a class="dl" href="/api/audit?download=1" download="stateset-audit-bundle.json">⬇ Download Offline Audit Bundle</a>
+</div>
 <div class="grid" id="catalog"></div>
 <h3>Live Governed Receipt &amp; Offline Audit Verification</h3>
 <pre id="out">Click "Buy 1" on any product to execute a real Rust + SQLite checkout...</pre>
@@ -297,7 +304,43 @@ export async function startSingleFileStore({ dbPath, port = 4175, host = '127.0.
 
       if (req.method === 'GET' && urlPath === '/api/audit') {
         const bundle = JSON.parse(await commerce.kernelAudit.exportBundle());
+        const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        if (parsedUrl.searchParams.get('download') === '1') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="stateset-audit-bundle.json"',
+          });
+          res.end(JSON.stringify(bundle, null, 2));
+          return;
+        }
         sendJson(res, 200, { verification: verifyAuditBundle(bundle), bundle });
+        return;
+      }
+
+      if (req.method === 'GET' && urlPath === '/api/export/store.db') {
+        const canBackup = await commerce.maintenance.supportsBackup();
+        if (!canBackup) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'SQLite file export requires a file-backed store (not :memory:)',
+          });
+        }
+        const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-1file-snap-'));
+        try {
+          const snapPath = path.join(snapDir, 'stateset-store.db');
+          const report = await commerce.maintenance.backup(snapPath);
+          const bytes = fs.readFileSync(report.backupPath);
+          res.writeHead(200, {
+            'Content-Type': 'application/x-sqlite3',
+            'Content-Length': String(bytes.length),
+            'Content-Disposition': 'attachment; filename="stateset-store.db"',
+            'X-StateSet-Backup-SHA256': report.manifest.checksum,
+            'X-StateSet-Schema-Version': report.manifest.schemaVersion,
+          });
+          res.end(bytes);
+        } finally {
+          fs.rmSync(snapDir, { recursive: true, force: true });
+        }
         return;
       }
 
@@ -394,6 +437,9 @@ export async function startSingleFileStore({ dbPath, port = 4175, host = '127.0.
             '/api/audit': {
               get: { summary: 'Export and verify offline sha256-jcs-v1 audit bundle' },
             },
+            '/api/export/store.db': {
+              get: { summary: 'Download a consistent, self-contained SQLite 3 store.db snapshot' },
+            },
           },
         });
         return;
@@ -453,13 +499,35 @@ if (isMain) {
       });
       assert.equal(oversell.status, 400);
 
+      // Download real self-contained SQLite store.db artifact and reopen it independently
+      const dbRes = await fetch(`${store.url}/api/export/store.db`);
+      assert.equal(dbRes.status, 200);
+      assert.equal(dbRes.headers.get('content-type'), 'application/x-sqlite3');
+      const checksumHeader = dbRes.headers.get('x-stateset-backup-sha256');
+      assert.ok(checksumHeader && checksumHeader.length === 64);
+      const dbBytes = Buffer.from(await dbRes.arrayBuffer());
+      assert.equal(dbBytes.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+      assert.equal(createHash('sha256').update(dbBytes).digest('hex'), checksumHeader);
+
+      const downloadedPath = path.join(tmp, 'downloaded-store.db');
+      fs.writeFileSync(downloadedPath, dbBytes);
+      const reopened = new Commerce(downloadedPath);
+      try {
+        const persistedOrder = await reopened.orders.get(checkout.orderId);
+        assert.ok(persistedOrder, 'downloaded store.db must contain the visitor order');
+        const downloadedBundle = JSON.parse(await reopened.kernelAudit.exportBundle());
+        assert.equal(verifyAuditBundle(downloadedBundle).valid, true);
+      } finally {
+        await reopened.close();
+      }
+
       // Personal Agent Protocol (Poppy v1.0) readiness must score 100/100 (A+)
       const poppyAudit = await auditPoppyOrigin(store.url, { timeoutMs: 3000 });
       assert.equal(poppyAudit.score, 100, `Expected 100/100 Poppy score, got ${poppyAudit.score}`);
       assert.equal(poppyAudit.grade, 'A+');
 
       console.log(
-        `SINGLE-FILE STORE SELF-TEST: PASS (order=${checkout.orderId}, stock 12->10, ${checkout.offlineAuditVerification.entries} SHA-256 receipts verified, Poppy ${poppyAudit.score}/100 ${poppyAudit.grade})`,
+        `SINGLE-FILE STORE SELF-TEST: PASS (order=${checkout.orderId}, stock 12->10, store.db=${Math.round(dbBytes.length / 1024)}KB sha256 verified, ${checkout.offlineAuditVerification.entries} SHA-256 receipts verified, Poppy ${poppyAudit.score}/100 ${poppyAudit.grade})`,
       );
     } finally {
       await store.stop();
