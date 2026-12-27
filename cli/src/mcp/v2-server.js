@@ -25,7 +25,7 @@ import {
   fromJsonSchema,
   isInputRequiredResult,
 } from '@modelcontextprotocol/server';
-import { z } from 'zod';
+import { createToolInputSchema } from '../tool-schema.js';
 import { zodToInputJsonSchema } from './zod-json-schema.js';
 import { CLI_VERSION } from '../config.js';
 import { attachContractToResponse, normalizeToolError } from './tool-result-contract.js';
@@ -74,7 +74,7 @@ function standardSchemaFor(inputSchema) {
     ? null
     : isZodType(inputSchema)
       ? inputSchema
-      : z.object(inputSchema);
+      : createToolInputSchema(inputSchema);
   // Reused sub-schemas are inlined: MCP clients expect a self-contained
   // schema per tool, not one with cross-references.
   const converted = {

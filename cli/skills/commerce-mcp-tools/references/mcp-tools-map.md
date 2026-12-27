@@ -162,7 +162,7 @@ Example:
 
 #### ship_order
 
-Mark an order as shipped with optional tracking number.
+Mark selected order lines as shipped, or omit lines to ship all remaining units.
 
 Params:
 
@@ -170,11 +170,13 @@ Params:
 | --- | --- | --- | --- |
 | orderId | string | yes | Order ID (UUID) |
 | trackingNumber | string | no | Shipping tracking number |
+| lines | array | no | Nonempty selection. Each line takes an orderItemId (or order_item_id) and a positive integer quantity to ship now. |
 
 Example:
 ```json
 {
-  "orderId": "<uuid>"
+  "orderId": "<uuid>",
+  "lines": [{ "orderItemId": "<order-item-uuid>", "quantity": 1 }]
 }
 ```
 

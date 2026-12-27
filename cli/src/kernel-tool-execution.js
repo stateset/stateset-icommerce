@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { HOST_CAPABILITY_BY_TOOL, prepareHostEffect } from './kernel-host-catalog.js';
 import { executeHostEffect } from './kernel-host-effects.js';
 import { repositoryCommands } from './kernel-repository-commands.js';
+import { parseShipOrder } from './tools/orders.js';
 
 import { createConfiguredProofApprover } from './kernel-proof-approver.js';
 
@@ -240,12 +241,16 @@ function payloadFor(toolName, params, issuedAt = new Date(), actorAddress = null
         // (`commerce.payment_status_derived`), so none is ever forwarded.
         payment_status: null,
       };
-    case 'ship_order':
+    case 'ship_order': {
+      const { orderId, trackingNumber, lines } = parseShipOrder(params);
       return {
-        order_id: params.orderId,
-        tracking_number: params.trackingNumber || null,
-        lines: params.lines || null,
+        order_id: orderId,
+        tracking_number: trackingNumber || null,
+        lines:
+          lines?.map(({ orderItemId, quantity }) => ({ order_item_id: orderItemId, quantity })) ??
+          null,
       };
+    }
     case 'approve_return':
     case 'reject_return':
     case 'mark_return_received':
