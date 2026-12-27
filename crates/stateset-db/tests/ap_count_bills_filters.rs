@@ -38,15 +38,40 @@ fn make_bill(
 
 #[test]
 fn sqlite_count_bills_matches_list_bills_across_filters() {
+    use stateset_core::{
+        CreatePurchaseOrder, CreatePurchaseOrderItem, CreateSupplier, PurchaseOrderRepository,
+    };
+
     let db = SqliteDatabase::in_memory().expect("in-memory sqlite");
     let ap = db.accounts_payable();
+    let po_repo = db.purchase_orders();
 
-    let supplier_a = uuid::Uuid::new_v4();
-    let supplier_b = uuid::Uuid::new_v4();
-    let po = uuid::Uuid::new_v4();
-    make_bill(&ap, supplier_a, Some(po), dec!(100.00));
+    let supplier_a = po_repo
+        .create_supplier(CreateSupplier { name: "Supplier A".into(), ..Default::default() })
+        .expect("sA")
+        .id;
+    let supplier_b = po_repo
+        .create_supplier(CreateSupplier { name: "Supplier B".into(), ..Default::default() })
+        .expect("sB")
+        .id;
+    let po_a: uuid::Uuid = po_repo
+        .create(CreatePurchaseOrder {
+            supplier_id: supplier_a,
+            items: vec![CreatePurchaseOrderItem {
+                sku: "SKU-A".into(),
+                name: "Item A".into(),
+                quantity: dec!(1),
+                unit_cost: dec!(100),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("po A")
+        .id
+        .into();
+    make_bill(&ap, supplier_a, Some(po_a), dec!(100.00));
     make_bill(&ap, supplier_a, None, dec!(300.00));
-    make_bill(&ap, supplier_b, Some(po), dec!(50.00));
+    make_bill(&ap, supplier_b, None, dec!(50.00));
 
     // For every filter, the count must equal the length of the filtered list.
     let check = |label: &str, filter: BillFilter, expected: u64| {
@@ -58,7 +83,7 @@ fn sqlite_count_bills_matches_list_bills_across_filters() {
 
     check("no filter", BillFilter::default(), 3);
     check("supplier_a", BillFilter { supplier_id: Some(supplier_a), ..Default::default() }, 2);
-    check("purchase_order", BillFilter { purchase_order_id: Some(po), ..Default::default() }, 2);
+    check("purchase_order", BillFilter { purchase_order_id: Some(po_a), ..Default::default() }, 1);
     check("min_amount>=100", BillFilter { min_amount: Some(dec!(100)), ..Default::default() }, 2);
     check("max_amount<=100", BillFilter { max_amount: Some(dec!(100)), ..Default::default() }, 2);
     check(

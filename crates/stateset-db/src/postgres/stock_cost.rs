@@ -43,10 +43,40 @@ pub(super) async fn post(
     let date = now.date_naive().to_string();
     let item = sqlx::query_as::<_, (String, Decimal, Decimal, String)>("SELECT cost_method, standard_cost, average_cost, currency FROM item_costs WHERE sku = $1 FOR UPDATE").bind(movement.sku).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
     let mut receipt = None;
+    let mut receipt_landed_total = Decimal::ZERO;
+    let mut receipt_landed_currency: Option<String> = None;
     if movement.reference_type == Some("put_away") {
         let id =
             movement.reference_id.ok_or_else(|| invalid("Receipt movement needs its put-away"))?;
-        let (amount, currency) = sqlx::query_as::<_, (Option<String>, Option<String>)>("SELECT CAST(i.unit_cost AS TEXT), p.currency FROM put_aways a JOIN receipt_items i ON i.id = a.receipt_item_id LEFT JOIN purchase_order_items pi ON pi.id = i.po_line_id LEFT JOIN purchase_orders p ON p.id = pi.purchase_order_id WHERE a.id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
+        let (amount, currency, allocated, received, rejected, expected) = sqlx::query_as::<
+            _,
+            (Option<String>, Option<String>, Option<String>, Decimal, Decimal, Decimal),
+        >(
+            "SELECT CAST(i.unit_cost AS TEXT), p.currency, CAST(i.allocated_landed_cost AS TEXT), i.received_quantity, i.rejected_quantity, i.expected_quantity
+             FROM put_aways a
+             JOIN receipt_items i ON i.id = a.receipt_item_id
+             LEFT JOIN purchase_order_items pi ON pi.id = i.po_line_id
+             LEFT JOIN purchase_orders p ON p.id = pi.purchase_order_id
+             WHERE a.id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let allocated = allocated.as_deref().map(decimal).transpose()?.unwrap_or(Decimal::ZERO);
+        if allocated < Decimal::ZERO {
+            return Err(invalid("Allocated landed cost cannot be negative"));
+        }
+        if allocated > Decimal::ZERO {
+            let accepted = (received - rejected).max(Decimal::ZERO);
+            let basis = if accepted > Decimal::ZERO { accepted } else { expected };
+            receipt_landed_total = if basis <= Decimal::ZERO || movement.quantity == basis {
+                allocated
+            } else {
+                div(mul(allocated, movement.quantity)?, basis)?
+            };
+            receipt_landed_currency = currency.clone();
+        }
         if let Some(amount) = amount {
             receipt = Some((decimal(&amount)?, currency));
         }
@@ -160,7 +190,7 @@ pub(super) async fn post(
         } else {
             average.max(standard)
         };
-        let (raw, receipt_currency) = receipt.unwrap_or((default, None));
+        let (raw, receipt_currency) = receipt.unwrap_or((default, receipt_landed_currency));
         if raw < Decimal::ZERO {
             return Err(invalid("Receipt cost cannot be negative"));
         }
@@ -170,7 +200,8 @@ pub(super) async fn post(
             .parse()
             .map_err(|_| invalid("Invalid receipt currency"))?;
         let receipt_rate = super::ledger_fx::rate_as_of(tx, receipt_currency, base, &date).await?;
-        actual = mul(mul(raw, movement.quantity)?, receipt_rate)?;
+        let line_subtotal = add(mul(raw, movement.quantity)?, receipt_landed_total)?;
+        actual = mul(line_subtotal, receipt_rate)?;
         if kind == "receipt" {
             settlement_currency = receipt_currency;
             settlement_rate = receipt_rate;

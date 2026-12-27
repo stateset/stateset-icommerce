@@ -153,11 +153,21 @@ impl Payments {
     /// This records the payment timestamp and marks the transaction as successful.
     #[tracing::instrument(skip(self), fields(payment_id = %id))]
     pub fn mark_completed(&self, id: PaymentId) -> Result<Payment> {
-        tracing::info!("marking payment as completed");
-        let payment = self.db.payments().mark_completed(id)?;
+        self.capture(id, None)
+    }
+
+    /// Capture a payment in full (`amount = None`) or partially (`amount = Some(partial)`).
+    ///
+    /// Partial captures persist `amount_captured < amount`; subsequent refunds,
+    /// order payment-status derivation, and GL cash-receipt posting use the
+    /// captured amount rather than the original authorization.
+    #[tracing::instrument(skip(self), fields(payment_id = %id))]
+    pub fn capture(&self, id: PaymentId, amount: Option<Decimal>) -> Result<Payment> {
+        tracing::info!("capturing payment");
+        let payment = self.db.payments().capture(id, amount)?;
         self.metrics.record_payment_completed(
             &payment.id.to_string(),
-            payment.amount.to_f64().unwrap_or(0.0),
+            payment.captured_amount().to_f64().unwrap_or(0.0),
         );
         Ok(payment)
     }
@@ -232,14 +242,14 @@ impl Payments {
 
     /// Move previously held funds through an upstream processor.
     ///
-    /// The second half of real card capture. `amount` must be `None` or the
-    /// full payment amount: the payment row has no captured-amount column, so
-    /// a partial capture would record money that never moved and is refused.
-    /// The upstream reference recorded at authorize time is reused; when the
-    /// payment has none yet (record-only row), `authorize_with_provider` runs
-    /// first with `payment_method`, and capture only follows a hold —
-    /// a 3-D Secure challenge, an immediate capture, or a decline is returned
-    /// as-is for the caller to act on.
+    /// The second half of real card capture. When `amount` is `Some(partial)`,
+    /// performs a partial capture (`0 < partial <= payment.amount`) and records
+    /// `amount_captured = partial` on the payment row. The upstream reference
+    /// recorded at authorize time is reused; when the payment has none yet
+    /// (record-only row), `authorize_with_provider` runs first with
+    /// `payment_method`, and capture only follows a hold — a 3-D Secure
+    /// challenge, an immediate capture, or a decline is returned as-is for the
+    /// caller to act on.
     #[cfg(feature = "events")]
     pub fn capture_with_provider(
         &self,
@@ -253,11 +263,19 @@ impl Payments {
             .payments()
             .get(id)?
             .ok_or_else(|| CommerceError::Payment(PaymentError::NotFound(id.into())))?;
-        if amount.is_some_and(|amount| amount != payment.amount) {
-            return Err(CommerceError::ValidationError(format!(
-                "partial capture is not supported: capture amount must equal the payment amount {}",
-                payment.amount
-            )));
+        if let Some(partial) = amount {
+            if partial <= Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "capture amount must be greater than zero".into(),
+                ));
+            }
+            if partial > payment.amount {
+                return Err(CommerceError::ValidationError(format!(
+                    "capture amount {partial} exceeds authorized payment amount {}",
+                    payment.amount
+                )));
+            }
+            stateset_core::validate_money_scale(payment.currency, partial)?;
         }
         let reference = match payment.external_id.clone() {
             Some(reference) => {
@@ -289,7 +307,39 @@ impl Payments {
             Some(amount) => provider.capture(&reference, Some(amount), &currency)?,
             None => provider.capture_full(&reference, payment.amount, &currency)?,
         };
-        self.persist_provider_decision(id, &decision)?;
+        self.persist_provider_decision_with_amount(id, &decision, amount)?;
+        Ok(decision)
+    }
+
+    /// Release/cancel an unsettled authorization hold through an upstream
+    /// processor and cancel the local payment when the void succeeds.
+    #[cfg(feature = "events")]
+    pub fn void_with_provider(
+        &self,
+        id: PaymentId,
+        provider: &dyn PaymentProvider,
+    ) -> Result<ProviderDecision> {
+        let payment = self
+            .db
+            .payments()
+            .get(id)?
+            .ok_or_else(|| CommerceError::Payment(PaymentError::NotFound(id.into())))?;
+        if !payment.status.is_in_progress() {
+            return Err(CommerceError::Conflict(format!(
+                "payment {id} cannot be voided in status {}",
+                payment.status
+            )));
+        }
+        let reference = payment.external_id.clone().ok_or_else(|| {
+            CommerceError::ValidationError(
+                "payment has no upstream authorization reference to void".into(),
+            )
+        })?;
+        let idempotency_key = format!("void-{}", payment.payment_number);
+        let decision = provider.void(&reference, &idempotency_key)?;
+        if matches!(decision, ProviderDecision::Voided { .. }) {
+            self.cancel(id)?;
+        }
         Ok(decision)
     }
 
@@ -349,6 +399,16 @@ impl Payments {
     /// Persist one provider outcome onto the payment row.
     #[cfg(feature = "events")]
     fn persist_provider_decision(&self, id: PaymentId, decision: &ProviderDecision) -> Result<()> {
+        self.persist_provider_decision_with_amount(id, decision, None)
+    }
+
+    #[cfg(feature = "events")]
+    fn persist_provider_decision_with_amount(
+        &self,
+        id: PaymentId,
+        decision: &ProviderDecision,
+        captured_amount: Option<Decimal>,
+    ) -> Result<()> {
         match decision {
             ProviderDecision::Authorized { reference }
             | ProviderDecision::Captured { reference } => {
@@ -357,10 +417,17 @@ impl Payments {
                     UpdatePayment { external_id: Some(reference.clone()), ..Default::default() },
                 )?;
                 if matches!(decision, ProviderDecision::Captured { .. }) {
-                    self.mark_completed(id)?;
+                    self.capture(id, captured_amount)?;
                 } else {
                     self.mark_processing(id)?;
                 }
+            }
+            ProviderDecision::Voided { reference } => {
+                self.db.payments().update(
+                    id,
+                    UpdatePayment { external_id: Some(reference.clone()), ..Default::default() },
+                )?;
+                self.cancel(id)?;
             }
             ProviderDecision::RequiresAction { reference, .. }
             | ProviderDecision::Pending { reference } => {

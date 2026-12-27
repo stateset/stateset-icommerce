@@ -637,6 +637,11 @@ fn provider_decision_output(decision: ProviderDecision) -> RouteCardOutputDto {
             action_url,
             ..Default::default()
         },
+        ProviderDecision::Voided { reference } => RouteCardOutputDto {
+            state: "voided".to_string(),
+            reference: Some(reference),
+            ..Default::default()
+        },
         ProviderDecision::Declined { code, message } => RouteCardOutputDto {
             state: "declined".to_string(),
             code: Some(code),

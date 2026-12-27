@@ -730,10 +730,71 @@ impl PgFulfillmentRepository {
     /// Shared by `create_pick_async` and `create_picks_for_order_async` so a
     /// multi-line order's picks are created by the same statement in one
     /// transaction.
+    async fn in_flight_pick_quantity_on(
+        conn: &mut sqlx::PgConnection,
+        order_item_id: Uuid,
+    ) -> Result<Decimal> {
+        let rows: Vec<(String, Decimal, Decimal, Decimal)> = sqlx::query_as(
+            "SELECT p.status, p.quantity_requested, p.quantity_picked, COALESCE(c.quantity_shipped, 0)
+             FROM pick_tasks p
+             LEFT JOIN pick_stock_custody c ON c.pick_id = p.id
+             WHERE p.order_item_id = $1 AND p.status != 'cancelled'",
+        )
+        .bind(order_item_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+        let mut total = Decimal::ZERO;
+        for (status, requested, picked, shipped) in rows {
+            if matches!(status.as_str(), "completed" | "short") {
+                total += (picked - shipped).max(Decimal::ZERO);
+            } else {
+                total += requested;
+            }
+        }
+        Ok(total)
+    }
+
     async fn insert_pick_on(
         conn: &mut sqlx::PgConnection,
         input: &CreatePickTask,
     ) -> Result<PickTask> {
+        if input.quantity_requested <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Pick requested quantity must be greater than zero".into(),
+            ));
+        }
+        let order_line: Option<(Uuid, String, i32, i32)> = sqlx::query_as(
+            "SELECT order_id, sku, quantity, shipped_quantity FROM order_items WHERE id = $1 FOR UPDATE",
+        )
+        .bind(input.order_item_id.into_uuid())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+        if let Some((line_order_id, line_sku, ordered, shipped)) = order_line {
+            if line_order_id != input.order_id.into_uuid() {
+                return Err(CommerceError::ValidationError(format!(
+                    "Order item {} does not belong to order {}",
+                    input.order_item_id, input.order_id
+                )));
+            }
+            if line_sku != input.sku {
+                return Err(CommerceError::ValidationError(format!(
+                    "Pick SKU '{}' does not match order item SKU '{line_sku}'",
+                    input.sku
+                )));
+            }
+            let in_flight =
+                Self::in_flight_pick_quantity_on(conn, input.order_item_id.into_uuid()).await?;
+            let remaining =
+                (Decimal::from(ordered) - Decimal::from(shipped) - in_flight).max(Decimal::ZERO);
+            if input.quantity_requested > remaining {
+                return Err(CommerceError::ValidationError(format!(
+                    "Pick quantity {} exceeds remaining unpicked/unshipped quantity {remaining} for order item {}",
+                    input.quantity_requested, input.order_item_id
+                )));
+            }
+        }
         super::stock_guard::ensure_pick_location(
             conn,
             input.warehouse_id,
@@ -2124,6 +2185,114 @@ impl PgFulfillmentRepository {
                 now,
             )
             .await?;
+
+            // Synchronize linked shipment and order/order_items on carrier handoff.
+            sqlx::query(
+                "UPDATE shipments
+                 SET status = 'shipped',
+                     version = version + 1,
+                     tracking_number = COALESCE(tracking_number, $1),
+                     shipped_at = COALESCE(shipped_at, $2),
+                     updated_at = $2
+                 WHERE id = $3 AND status NOT IN ('shipped', 'in_transit', 'out_for_delivery', 'delivered', 'cancelled')",
+            )
+            .bind(&input.tracking_number)
+            .bind(now)
+            .bind(ship.shipment_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            let order_status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM orders WHERE id = $1 FOR UPDATE")
+                    .bind(ship.order_id)
+                    .fetch_optional(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            if let Some(order_status) = order_status
+                && !matches!(
+                    order_status.as_str(),
+                    "shipped" | "delivered" | "cancelled" | "refunded"
+                )
+            {
+                let carton_items: Vec<(String, Decimal)> = sqlx::query_as(
+                    "SELECT ci.sku, ci.quantity FROM carton_items ci
+                     JOIN cartons c ON c.id = ci.carton_id
+                     WHERE c.pack_task_id = $1 ORDER BY ci.id",
+                )
+                .bind(ship.pack_task_id)
+                .fetch_all(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+
+                for (sku, qty) in carton_items {
+                    let mut rem = qty.trunc().to_string().parse::<i32>().unwrap_or(0);
+                    if rem <= 0 {
+                        continue;
+                    }
+                    let lines: Vec<(Uuid, i32, i32)> = sqlx::query_as(
+                        "SELECT id, quantity, shipped_quantity FROM order_items
+                         WHERE order_id = $1 AND sku = $2 AND shipped_quantity < quantity
+                         ORDER BY id FOR UPDATE",
+                    )
+                    .bind(ship.order_id)
+                    .bind(&sku)
+                    .fetch_all(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+                    for (line_id, ordered, shipped_so_far) in lines {
+                        if rem <= 0 {
+                            break;
+                        }
+                        let take = rem.min(ordered - shipped_so_far);
+                        if take <= 0 {
+                            continue;
+                        }
+                        sqlx::query(
+                            "UPDATE order_items SET shipped_quantity = shipped_quantity + $1 WHERE id = $2",
+                        )
+                        .bind(take)
+                        .bind(line_id)
+                        .execute(tx.as_mut())
+                        .await
+                        .map_err(map_db_error)?;
+                        rem -= take;
+                    }
+                }
+
+                let (total_ordered, total_shipped): (i64, i64) = sqlx::query_as(
+                    "SELECT COALESCE(SUM(quantity), 0)::BIGINT, COALESCE(SUM(shipped_quantity), 0)::BIGINT
+                     FROM order_items WHERE order_id = $1",
+                )
+                .bind(ship.order_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+                if total_ordered > 0 && total_shipped > 0 {
+                    let (next_status, next_fulfillment) = if total_shipped >= total_ordered {
+                        ("shipped", "fulfilled")
+                    } else {
+                        ("partially_shipped", "partially_fulfilled")
+                    };
+                    sqlx::query(
+                        "UPDATE orders
+                         SET status = $1,
+                             fulfillment_status = $2,
+                             tracking_number = COALESCE(tracking_number, $3),
+                             updated_at = $4,
+                             version = version + 1
+                         WHERE id = $5",
+                    )
+                    .bind(next_status)
+                    .bind(next_fulfillment)
+                    .bind(&input.tracking_number)
+                    .bind(now)
+                    .bind(ship.order_id)
+                    .execute(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+                }
+            }
         }
 
         Self::transition_result_tx(
@@ -2236,52 +2405,138 @@ impl PgFulfillmentRepository {
         order_id: Uuid,
         warehouse_id: i32,
     ) -> Result<Vec<PickTask>> {
-        let rows = sqlx::query_as::<_, (Uuid, String, Option<String>, i32)>(
-            "SELECT id, sku, name, quantity FROM order_items WHERE order_id = $1",
+        let now = Utc::now();
+        let order_ref = order_id.to_string();
+        let rows = sqlx::query_as::<_, (Uuid, String, Option<String>, i32, i32)>(
+            "SELECT id, sku, name, quantity, shipped_quantity FROM order_items WHERE order_id = $1 ORDER BY id FOR UPDATE",
         )
         .bind(order_id)
         .fetch_all(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
+        let mut planned_from_bin: std::collections::HashMap<(i32, String, Uuid), Decimal> =
+            std::collections::HashMap::new();
         let mut picks = Vec::new();
-        for (item_id, sku, name, qty) in rows {
-            let location_id = sqlx::query_as::<_, (i32,)>(
-                r#"
-                SELECT l.id FROM locations l
-                JOIN location_inventory li ON l.id = li.location_id
-                WHERE l.warehouse_id = $1 AND li.sku = $2 AND l.is_pickable = true
-                LIMIT 1
-                "#,
+        for (item_id, sku, name, qty, shipped) in rows {
+            let in_flight = Self::in_flight_pick_quantity_on(tx.as_mut(), item_id).await?;
+            let remaining_needed =
+                (Decimal::from(qty) - Decimal::from(shipped) - in_flight).max(Decimal::ZERO);
+            if remaining_needed <= Decimal::ZERO {
+                continue;
+            }
+
+            super::stock_placement::materialize(tx, warehouse_id, &sku, now).await?;
+
+            let candidates: Vec<(i32, Uuid, Decimal, Decimal)> = sqlx::query_as(
+                "SELECT li.location_id, li.lot_id, li.quantity_on_hand, li.quantity_reserved
+                 FROM location_inventory li
+                 JOIN locations l ON l.id = li.location_id
+                 LEFT JOIN lots lt ON li.lot_id != '00000000-0000-0000-0000-000000000000'::uuid AND lt.id = li.lot_id
+                 WHERE l.warehouse_id = $1 AND li.sku = $2 AND l.is_active = TRUE AND l.is_pickable = TRUE
+                 ORDER BY lt.expiration_date ASC NULLS LAST,
+                          lt.created_at ASC NULLS LAST,
+                          li.location_id ASC,
+                          li.lot_id ASC",
             )
             .bind(warehouse_id)
             .bind(&sku)
-            .fetch_optional(tx.as_mut())
+            .fetch_all(tx.as_mut())
             .await
-            .map_err(map_db_error)?
-            .map(|row| row.0)
-            .unwrap_or(1);
+            .map_err(map_db_error)?;
 
-            let pick = Self::insert_pick_on(
-                tx.as_mut(),
-                &CreatePickTask {
-                    wave_id: None,
-                    order_id: order_id.into(),
-                    order_item_id: item_id.into(),
-                    warehouse_id,
+            let mut still_needed = remaining_needed;
+            for (location_id, lot_key, on_hand, reserved) in candidates {
+                if still_needed <= Decimal::ZERO {
+                    break;
+                }
+                let lot_id = (!lot_key.is_nil()).then_some(lot_key);
+                match super::stock_guard::ensure_sellable(
+                    tx.as_mut(),
+                    &sku,
+                    lot_id,
+                    None,
+                    Some(location_id),
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(CommerceError::Conflict(_)) | Err(CommerceError::NotPermitted(_)) => {
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                }
+                let order_reserved_here: Decimal = sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(irs.quantity), 0)
+                     FROM inventory_reservation_stock irs
+                     JOIN inventory_reservations r ON r.id = irs.reservation_id
+                     WHERE r.reference_type = 'order'
+                       AND r.reference_id = $1
+                       AND r.status IN ('pending', 'confirmed', 'allocated')
+                       AND irs.location_id = $2
+                       AND irs.lot_id = $3",
+                )
+                .bind(&order_ref)
+                .bind(location_id)
+                .bind(lot_key)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+
+                let open_picks_here: Decimal = sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(quantity_requested), 0) FROM pick_tasks
+                     WHERE source_location_id = $1 AND sku = $2
+                       AND COALESCE(lot_id, '00000000-0000-0000-0000-000000000000'::uuid) = $3
+                       AND status IN ('pending', 'assigned', 'in_progress')",
+                )
+                .bind(location_id)
+                .bind(&sku)
+                .bind(lot_key)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+
+                let bin_key = (location_id, sku.clone(), lot_key);
+                let already_planned =
+                    planned_from_bin.get(&bin_key).copied().unwrap_or(Decimal::ZERO);
+                let avail = ((on_hand - reserved).max(Decimal::ZERO) + order_reserved_here
+                    - open_picks_here
+                    - already_planned)
+                    .max(Decimal::ZERO);
+                let take = still_needed.min(avail);
+                if take <= Decimal::ZERO {
+                    continue;
+                }
+                *planned_from_bin.entry(bin_key).or_insert(Decimal::ZERO) += take;
+                let pick = Self::insert_pick_on(
+                    tx.as_mut(),
+                    &CreatePickTask {
+                        wave_id: None,
+                        order_id: order_id.into(),
+                        order_item_id: item_id.into(),
+                        warehouse_id,
+                        sku: sku.clone(),
+                        product_name: name.clone(),
+                        source_location_id: location_id,
+                        quantity_requested: take,
+                        lot_id,
+                        serial_number: None,
+                        priority: None,
+                        notes: None,
+                    },
+                )
+                .await?;
+                picks.push(pick);
+                still_needed -= take;
+            }
+
+            if still_needed > Decimal::ZERO {
+                return Err(CommerceError::InsufficientStock {
                     sku,
-                    product_name: name,
-                    source_location_id: location_id,
-                    quantity_requested: Decimal::from(qty),
-                    lot_id: None,
-                    serial_number: None,
-                    priority: None,
-                    notes: None,
-                },
-            )
-            .await?;
-
-            picks.push(pick);
+                    requested: remaining_needed.to_string(),
+                    available: (remaining_needed - still_needed).to_string(),
+                });
+            }
         }
 
         Ok(picks)

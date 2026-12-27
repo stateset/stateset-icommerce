@@ -31,7 +31,7 @@ pub(super) async fn rate_as_of(
     if currency == base {
         return Ok(Decimal::ONE);
     }
-    let rates = sqlx::query_as::<_, (String, Decimal)>("SELECT base_currency, rate FROM (SELECT id, base_currency, quote_currency, rate, rate_at FROM exchange_rate_history WHERE source != 'seed' UNION ALL SELECT id, base_currency, quote_currency, rate, rate_at FROM exchange_rates WHERE source != 'seed') r WHERE ((base_currency = $1 AND quote_currency = $2) OR (base_currency = $2 AND quote_currency = $1)) AND substr(CAST(rate_at AS TEXT),1,10) <= $3 ORDER BY rate_at DESC, id DESC LIMIT 1").bind(currency.as_str()).bind(base.as_str()).bind(date).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
+    let rates = sqlx::query_as::<_, (String, Decimal)>("SELECT base_currency, rate FROM (SELECT id, base_currency, quote_currency, rate, rate_at, created_at FROM exchange_rate_history WHERE source != 'seed' UNION ALL SELECT id, base_currency, quote_currency, rate, rate_at, updated_at AS created_at FROM exchange_rates WHERE source != 'seed') r WHERE ((base_currency = $1 AND quote_currency = $2) OR (base_currency = $2 AND quote_currency = $1)) AND substr(CAST(rate_at AS TEXT),1,10) <= $3 ORDER BY rate_at DESC, created_at DESC, id DESC LIMIT 1").bind(currency.as_str()).bind(base.as_str()).bind(date).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
     let (from, rate) = rates.ok_or_else(|| {
         invalid(&format!("No historical exchange rate for {currency} -> {base} on {date}"))
     })?;
@@ -43,6 +43,141 @@ pub(super) async fn rate_as_of(
     } else {
         Decimal::ONE.checked_div(rate).ok_or_else(|| invalid("Inverse exchange rate overflow"))
     }
+}
+
+pub(super) async fn resolve_fx_account(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> stateset_core::Result<Uuid> {
+    let configured = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+        "SELECT fx_gain_loss_account_id, bad_debt_expense_account_id FROM gl_auto_posting_config WHERE is_active = TRUE ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(tx.as_mut())
+    .await
+    .map_err(map_db_error)?;
+    if let Some((Some(id), _)) = configured {
+        return Ok(id);
+    }
+    let bad_debt_id = configured.and_then(|(_, bd)| bd);
+    let fallback = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM gl_accounts WHERE status = 'active' AND is_posting = TRUE AND account_sub_type = 'foreign_exchange_gain_loss' ORDER BY account_number LIMIT 1",
+    )
+    .fetch_optional(tx.as_mut())
+    .await
+    .map_err(map_db_error)?;
+    match fallback {
+        Some(id) if Some(id) != bad_debt_id => Ok(id),
+        _ => Err(invalid(
+            "No FX gain/loss account configured; set fx_gain_loss_account_id on auto-posting config or create a foreign_exchange_gain_loss account",
+        )),
+    }
+}
+
+pub(super) async fn frozen_or_as_of_rate(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    source_type: &str,
+    source_id: Uuid,
+    currency: CurrencyCode,
+    base: CurrencyCode,
+    fallback_date: &str,
+) -> stateset_core::Result<Decimal> {
+    if currency == base {
+        return Ok(Decimal::ONE);
+    }
+    let saved = sqlx::query_scalar::<_, Decimal>(
+        "SELECT exchange_rate FROM gl_document_exchange_rates WHERE source_type = $1 AND source_id = $2 AND transaction_currency = $3 AND base_currency = $4",
+    )
+    .bind(source_type)
+    .bind(source_id)
+    .bind(currency.as_str())
+    .bind(base.as_str())
+    .fetch_optional(tx.as_mut())
+    .await
+    .map_err(map_db_error)?;
+    match saved {
+        Some(rate) => Ok(rate),
+        None => rate_as_of(tx, currency, base, fallback_date).await,
+    }
+}
+
+/// Post a realized FX gain/loss adjusting entry for an AR or AP settlement.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn post_realized_fx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &super::general_ledger::PgGeneralLedgerRepository,
+    source_type: &str,
+    source_id: Uuid,
+    entry_date: chrono::NaiveDate,
+    control_account_id: Uuid,
+    currency: CurrencyCode,
+    control_account_delta_debit: Decimal,
+    description: String,
+) -> stateset_core::Result<Option<stateset_core::JournalEntry>> {
+    if control_account_delta_debit.is_zero() {
+        return Ok(None);
+    }
+    if let Some(existing) =
+        super::general_ledger::PgGeneralLedgerRepository::existing_entry_for_source_tx(
+            tx,
+            source_type,
+            source_id,
+        )
+        .await?
+    {
+        return crate::rules::general_ledger::ensure_auto_post_reusable(existing).map(Some);
+    }
+    let fx_account = resolve_fx_account(tx).await?;
+    let ref_type = Some(format!("fx_realized/{currency}"));
+    let abs_delta = control_account_delta_debit.abs();
+    let lines = if control_account_delta_debit > Decimal::ZERO {
+        vec![
+            stateset_core::CreateJournalEntryLine {
+                account_id: control_account_id,
+                description: Some(format!("Realized FX settlement adjustment ({currency})")),
+                debit_amount: abs_delta,
+                credit_amount: Decimal::ZERO,
+                reference_type: ref_type,
+                reference_id: Some(source_id),
+            },
+            stateset_core::CreateJournalEntryLine {
+                account_id: fx_account,
+                description: Some(format!("Realized FX gain ({currency})")),
+                debit_amount: Decimal::ZERO,
+                credit_amount: abs_delta,
+                reference_type: Some("fx_realized".into()),
+                reference_id: Some(source_id),
+            },
+        ]
+    } else {
+        vec![
+            stateset_core::CreateJournalEntryLine {
+                account_id: fx_account,
+                description: Some(format!("Realized FX loss ({currency})")),
+                debit_amount: abs_delta,
+                credit_amount: Decimal::ZERO,
+                reference_type: Some("fx_realized".into()),
+                reference_id: Some(source_id),
+            },
+            stateset_core::CreateJournalEntryLine {
+                account_id: control_account_id,
+                description: Some(format!("Realized FX settlement adjustment ({currency})")),
+                debit_amount: Decimal::ZERO,
+                credit_amount: abs_delta,
+                reference_type: ref_type,
+                reference_id: Some(source_id),
+            },
+        ]
+    };
+    let input = CreateJournalEntry {
+        entry_date,
+        entry_type: Some(stateset_core::JournalEntryType::Adjusting),
+        description,
+        lines,
+        source_document_type: Some(source_type.into()),
+        source_document_id: Some(source_id),
+        auto_post: Some(true),
+        fx: None,
+    };
+    repo.create_posted_entry_tx(tx, &input, "system").await.map(Some)
 }
 pub(super) async fn prepare(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -65,6 +200,7 @@ pub(super) async fn prepare(
 "invoice" => Some(sqlx::query_as::<_, (String, String, String, String)>("SELECT 'invoice', CAST(id AS TEXT), currency, substr(CAST(invoice_date AS TEXT),1,10) FROM invoices WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?),
 "refund" => Some(sqlx::query_as::<_, (String, String, String, String)>("SELECT 'refund', CAST(id AS TEXT), currency, substr(CAST(COALESCE(refunded_at,created_at) AS TEXT),1,10) FROM refunds WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?),
 "payment" => Some(sqlx::query_as::<_, (String, String, String, String)>("SELECT 'payment', CAST(id AS TEXT), currency, substr(CAST(COALESCE(paid_at, created_at) AS TEXT),1,10) FROM payments WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?),
+"invoice_direct_payment" => Some(sqlx::query_as::<_, (String, String, String, String)>("SELECT 'invoice_direct_payment', CAST(d.payment_id AS TEXT), i.currency, substr(CAST(d.recorded_at AS TEXT),1,10) FROM invoice_direct_payments d JOIN invoices i ON i.id = d.invoice_id WHERE d.payment_id = $1 LIMIT 1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?),
 "bill" => Some(sqlx::query_as::<_, (String, String, String, String)>("SELECT 'bill', CAST(id AS TEXT), currency, substr(CAST(bill_date AS TEXT),1,10) FROM ap_bills WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?),
 "bill_payment" => Some(sqlx::query_as::<_, (String, String, String, String)>("SELECT 'bill_payment', CAST(id AS TEXT), currency, substr(CAST(payment_date AS TEXT),1,10) FROM ap_payments WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?),
 "credit_memo" => Some(sqlx::query_as::<_, (String, String, String, String)>("SELECT CASE WHEN i.id IS NULL THEN 'credit_memo' ELSE 'invoice' END, CAST(COALESCE(i.id,c.id) AS TEXT), COALESCE(i.currency,(SELECT base_currency FROM store_currency_settings LIMIT 1),'USD'), substr(CAST(COALESCE(i.invoice_date,c.issue_date) AS TEXT),1,10) FROM ar_credit_memos c LEFT JOIN invoices i ON i.id = c.original_invoice_id WHERE c.id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?),
@@ -120,6 +256,7 @@ _ => None,
         input.source_document_type.as_deref(),
         Some(
             "payment"
+                | "invoice_direct_payment"
                 | "bill_payment"
                 | "refund"
                 | "fixed_asset_acquisition"
@@ -308,8 +445,7 @@ pub(super) async fn revalue(
         sqlx::query("INSERT INTO gl_fx_revaluation_runs (run_key,id,as_of_date,base_currency) VALUES ($1,$2,$3,$4)").bind(&key).bind(run_id).bind(as_of_date).bind(base_code.as_str()).execute(tx.as_mut()).await.map_err(map_db_error)?;
     }
     let journal_entry = if lines.iter().any(|line| !line.adjustment.is_zero()) {
-        let configured = sqlx::query_scalar::<_, Option<Uuid>>("SELECT fx_gain_loss_account_id FROM gl_auto_posting_config WHERE is_active = TRUE ORDER BY created_at DESC LIMIT 1").fetch_optional(tx.as_mut()).await.map_err(map_db_error)?.flatten();
-        let fx_account = match configured { Some(id) => id, None => sqlx::query_scalar::<_, Uuid>("SELECT id FROM gl_accounts WHERE status = 'active' AND is_posting = TRUE AND account_sub_type IN ('other_expense','other_revenue') ORDER BY account_number LIMIT 1").fetch_optional(tx.as_mut()).await.map_err(map_db_error)?.ok_or_else(|| invalid("No FX gain/loss account configured for revaluation"))? };
+        let fx_account = resolve_fx_account(tx).await?;
         let input = CreateJournalEntry {
             entry_date: as_of_date,
             entry_type: Some(stateset_core::JournalEntryType::Adjusting),

@@ -46,6 +46,12 @@ pub(crate) struct CreateFixedAssetRequest {
     pub acquisition_offset_account_id: Option<String>,
     pub disposal_gain_loss_account_id: Option<String>,
     pub currency: Option<String>,
+    /// Optional total estimated production units (for `units_of_production`).
+    pub total_estimated_units: Option<String>,
+    /// Optional opening accumulated depreciation for migrated assets.
+    pub opening_accumulated_depreciation: Option<String>,
+    /// Optional opening depreciated periods for migrated assets.
+    pub opening_depreciated_periods: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema, Default)]
@@ -61,6 +67,11 @@ pub(crate) struct UpdateFixedAssetRequest {
     pub depreciation_expense_account_id: Option<String>,
     pub acquisition_offset_account_id: Option<String>,
     pub disposal_gain_loss_account_id: Option<String>,
+    /// Decimal opening accumulated depreciation as a string.
+    pub opening_accumulated_depreciation: Option<String>,
+    pub opening_depreciated_periods: Option<u32>,
+    /// Decimal total estimated production units as a string.
+    pub total_estimated_units: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -91,6 +102,14 @@ pub(crate) struct PostDepreciationRequest {
     pub periods: Option<u32>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub(crate) struct PostUsageDepreciationRequest {
+    /// Units produced or consumed during the period (decimal string).
+    pub units: String,
+    /// Accounting date for the usage depreciation posting (`YYYY-MM-DD`).
+    pub period_end: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Default, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct FixedAssetFilterParams {
@@ -115,6 +134,10 @@ pub(crate) struct FixedAssetResponse {
     pub salvage_value: String,
     pub useful_life_months: u32,
     pub accumulated_depreciation: String,
+    pub opening_accumulated_depreciation: String,
+    pub opening_depreciated_periods: u32,
+    pub total_estimated_units: Option<String>,
+    pub units_produced: String,
     pub book_value: String,
     pub currency: String,
     pub in_service_date: Option<String>,
@@ -174,6 +197,10 @@ fn to_resp(a: &stateset_core::FixedAsset) -> FixedAssetResponse {
         salvage_value: a.salvage_value.to_string(),
         useful_life_months: a.useful_life_months,
         accumulated_depreciation: a.accumulated_depreciation.to_string(),
+        opening_accumulated_depreciation: a.opening_accumulated_depreciation.to_string(),
+        opening_depreciated_periods: a.opening_depreciated_periods,
+        total_estimated_units: a.total_estimated_units.map(|u| u.to_string()),
+        units_produced: a.units_produced.to_string(),
         book_value: a.book_value().to_string(),
         currency: a.currency.to_string(),
         in_service_date: a.in_service_date.map(|d| d.to_string()),
@@ -232,6 +259,7 @@ pub fn router() -> Router<AppState> {
         .route("/fixed-assets/{id}/write-off", post(write_off))
         .route("/fixed-assets/{id}/schedule", post(generate_schedule).get(get_schedule))
         .route("/fixed-assets/{id}/post-depreciation", post(post_depreciation))
+        .route("/fixed-assets/{id}/depreciate-usage", post(depreciate_usage))
 }
 
 #[utoipa::path(post, operation_id = "fixed_assets_create", path = "/api/v1/fixed-assets", tag = "fixed_assets",
@@ -299,7 +327,31 @@ pub(crate) async fn create(
                     .transpose()?,
                 currency: req.currency.as_deref().map(|v| parse_id(v, "currency")).transpose()?,
             };
-            let a = c.fixed_assets().create(input)?;
+            let opening_accum = req
+                .opening_accumulated_depreciation
+                .as_deref()
+                .map(|v| parse_decimal(v, "opening_accumulated_depreciation"))
+                .transpose()?;
+            let total_estimated_units = req
+                .total_estimated_units
+                .as_deref()
+                .map(|v| parse_decimal(v, "total_estimated_units"))
+                .transpose()?;
+            let mut a = c.fixed_assets().create(input)?;
+            if opening_accum.is_some()
+                || req.opening_depreciated_periods.is_some()
+                || total_estimated_units.is_some()
+            {
+                a = c.fixed_assets().update(
+                    a.id,
+                    stateset_core::UpdateFixedAsset {
+                        opening_accumulated_depreciation: opening_accum,
+                        opening_depreciated_periods: req.opening_depreciated_periods,
+                        total_estimated_units,
+                        ..Default::default()
+                    },
+                )?;
+            }
             Ok((StatusCode::CREATED, Json(to_resp(&a))))
         })
         .await
@@ -441,6 +493,17 @@ pub(crate) async fn update(
                     .as_deref()
                     .map(|v| parse_id(v, "disposal_gain_loss_account_id"))
                     .transpose()?,
+                opening_accumulated_depreciation: req
+                    .opening_accumulated_depreciation
+                    .as_deref()
+                    .map(|v| parse_decimal(v, "opening_accumulated_depreciation"))
+                    .transpose()?,
+                opening_depreciated_periods: req.opening_depreciated_periods,
+                total_estimated_units: req
+                    .total_estimated_units
+                    .as_deref()
+                    .map(|v| parse_decimal(v, "total_estimated_units"))
+                    .transpose()?,
                 ..Default::default()
             };
             Ok(Json(to_resp(&c.fixed_assets().update(id, input)?)))
@@ -561,6 +624,27 @@ pub(crate) async fn post_depreciation(
     state
         .run_blocking(tid.as_deref(), move |c| {
             Ok(Json(to_resp(&c.fixed_assets().post_depreciation(id, req.periods.unwrap_or(1))?)))
+        })
+        .await
+}
+
+#[utoipa::path(post, operation_id = "fixed_assets_depreciate_usage", path = "/api/v1/fixed-assets/{id}/depreciate-usage", tag = "fixed_assets",
+    request_body = PostUsageDepreciationRequest,
+    params(("id" = String, Path, description = "Fixed asset ID")),
+    responses((status = 200, body = FixedAssetResponse), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn depreciate_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PostUsageDepreciationRequest>,
+) -> Result<Json<FixedAssetResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let units = parse_decimal(&req.units, "units")?;
+            let period_end = parse_date(&req.period_end, "period_end")?;
+            Ok(Json(to_resp(&c.fixed_assets().post_usage_depreciation(id, units, period_end)?)))
         })
         .await
 }

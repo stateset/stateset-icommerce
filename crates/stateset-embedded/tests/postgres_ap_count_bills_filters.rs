@@ -55,8 +55,32 @@ async fn postgres_count_bills_matches_list_bills_across_filters() {
     let commerce = AsyncCommerce::connect(&url).await.expect("connect + migrate");
 
     // Fresh supplier keeps this test isolated on a shared database.
-    let supplier = uuid::Uuid::new_v4();
-    let po = uuid::Uuid::new_v4();
+    let supplier = commerce
+        .purchase_orders()
+        .create_supplier(stateset_core::CreateSupplier {
+            name: "PG Count Filter Supplier".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("supplier")
+        .id;
+    let po: uuid::Uuid = commerce
+        .purchase_orders()
+        .create(stateset_core::CreatePurchaseOrder {
+            supplier_id: supplier,
+            items: vec![stateset_core::CreatePurchaseOrderItem {
+                sku: "PG-CNT".into(),
+                name: "PG Count Item".into(),
+                quantity: dec!(1),
+                unit_cost: dec!(100),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .expect("po")
+        .id
+        .into();
     make_bill(&commerce, supplier, Some(po), dec!(100.00)).await;
     make_bill(&commerce, supplier, None, dec!(300.00)).await;
     make_bill(&commerce, supplier, Some(po), dec!(50.00)).await;

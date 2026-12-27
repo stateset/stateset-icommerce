@@ -374,6 +374,8 @@ pub struct CreditMemo {
     pub amount: Decimal,
     pub applied_amount: Decimal,
     pub unapplied_amount: Decimal,
+    #[serde(default)]
+    pub currency: stateset_primitives::CurrencyCode,
     pub status: CreditMemoStatus,
     pub notes: Option<String>,
     pub issue_date: DateTime<Utc>,
@@ -694,6 +696,7 @@ mod tests {
             amount: dec!(100.00),
             applied_amount: dec!(100.00) - unapplied,
             unapplied_amount: unapplied,
+            currency: stateset_primitives::CurrencyCode::USD,
             status,
             notes: None,
             issue_date: now,

@@ -38,6 +38,22 @@ fn order_with_item(db: &SqliteDatabase, sku: &str, quantity: i32) -> stateset_co
         .products()
         .create(CreateProduct { name: format!("Widget {unique}"), ..Default::default() })
         .expect("create product");
+    // If the SKU is inventory-tracked, seed stock in a dedicated fulfillment
+    // warehouse so atomic shipping deducts real on-hand stock back to 0 without
+    // touching the test's returns warehouse or its bin levels.
+    if let Some(inv_item) = db.inventory().get_item_by_sku(sku).expect("lookup sku") {
+        let ship_wh = warehouse(db);
+        db.inventory()
+            .adjust(stateset_core::AdjustInventory {
+                sku: inv_item.sku,
+                location_id: Some(ship_wh),
+                quantity: rust_decimal::Decimal::from(quantity),
+                reason: "seed stock for shipped order".into(),
+                reference_type: None,
+                reference_id: None,
+            })
+            .expect("seed stock");
+    }
     let order = db
         .orders()
         .create(CreateOrder {

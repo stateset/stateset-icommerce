@@ -314,6 +314,7 @@ impl AccountsPayable {
 
         let receipts = self.db.receiving().list_receipts(stateset_core::ReceiptFilter {
             reference_id: Some(po_id),
+            limit: Some(1000),
             ..Default::default()
         })?;
         let mut receipt_items = Vec::new();
@@ -321,13 +322,73 @@ impl AccountsPayable {
             if receipt.status == stateset_core::ReceiptStatus::Cancelled {
                 continue;
             }
-            receipt_items.extend(self.db.receiving().get_receipt_items(receipt.id)?);
+            if receipt.reference_type.as_deref() == Some("purchase_order")
+                || receipt.receipt_type == stateset_core::ReceiptType::PurchaseOrder
+            {
+                receipt_items.extend(self.db.receiving().get_receipt_items(receipt.id)?);
+            }
         }
 
-        let result = stateset_core::perform_three_way_match(
-            &po_items,
-            &receipt_items,
-            &bill_lines,
+        // Accumulate quantities already billed on prior approved bills for the
+        // same PO so preview matches approval enforcement (partial billing +
+        // cumulative over-billing cap + prior price-override isolation).
+        let mut prior_billed_by_po_line = std::collections::HashMap::<Uuid, Decimal>::new();
+        let po_bills = self.db.accounts_payable().list_bills(BillFilter {
+            purchase_order_id: Some(po_id),
+            limit: Some(1000),
+            ..Default::default()
+        })?;
+        for other in po_bills {
+            if other.id == bill_id {
+                continue;
+            }
+            if matches!(
+                other.status,
+                BillStatus::Approved
+                    | BillStatus::PartiallyPaid
+                    | BillStatus::Paid
+                    | BillStatus::Overdue
+            ) {
+                for line in self.db.accounts_payable().get_bill_items(other.id)? {
+                    if let Some(po_line_id) = line.po_line_id {
+                        *prior_billed_by_po_line.entry(po_line_id).or_insert(Decimal::ZERO) +=
+                            line.quantity;
+                    }
+                }
+            }
+        }
+
+        let match_po: Vec<_> = po_items
+            .iter()
+            .map(|p| stateset_core::MatchPurchaseLine {
+                id: p.id,
+                quantity_ordered: p.quantity_ordered,
+                unit_cost: p.unit_cost,
+            })
+            .collect();
+        let match_receipts: Vec<_> = receipt_items
+            .iter()
+            .map(|r| stateset_core::MatchReceiptLine {
+                po_line_id: r.po_line_id,
+                received_quantity: r.received_quantity - r.rejected_quantity,
+            })
+            .collect();
+        let match_bill: Vec<_> = bill_lines
+            .iter()
+            .map(|b| stateset_core::MatchBillLine {
+                id: b.id,
+                po_line_id: b.po_line_id,
+                description: b.description.clone(),
+                quantity: b.quantity,
+                unit_price: b.unit_price,
+            })
+            .collect();
+
+        let result = stateset_core::perform_three_way_match_with_prior(
+            &match_po,
+            &match_receipts,
+            &match_bill,
+            &prior_billed_by_po_line,
             tolerance_percent.unwrap_or(Decimal::ZERO),
         );
         #[cfg(feature = "events")]
@@ -405,6 +466,16 @@ impl AccountsPayable {
     /// Reverses the effect of the payment on associated bills.
     pub fn void_payment(&self, id: Uuid) -> Result<BillPayment> {
         self.db.accounts_payable().void_payment(id)
+    }
+
+    /// Mark a pending payment as processed/disbursed (auto-posting to GL when configured).
+    pub fn process_payment(&self, id: Uuid) -> Result<BillPayment> {
+        self.db.accounts_payable().process_payment(id)
+    }
+
+    /// Mark an in-flight payment as failed, releasing bill allocations and reversing GL entries.
+    pub fn fail_payment(&self, id: Uuid, reason: Option<&str>) -> Result<BillPayment> {
+        self.db.accounts_payable().fail_payment(id, reason)
     }
 
     /// Mark a payment as cleared (e.g., check cleared the bank).
@@ -644,6 +715,21 @@ impl AccountsPayable {
     /// ```
     pub fn get_aging_summary(&self) -> Result<ApAgingSummary> {
         self.db.accounts_payable().get_aging_summary()
+    }
+
+    /// Get AP aging summary filtered to a single currency (excluding drafts/pending/disputed).
+    pub fn get_aging_summary_for_currency(
+        &self,
+        currency: stateset_core::CurrencyCode,
+    ) -> Result<ApAgingSummary> {
+        self.db.accounts_payable().get_aging_summary_for_currency(currency)
+    }
+
+    /// Get AP aging summary grouped by currency (excluding drafts/pending/disputed).
+    pub fn get_aging_summary_by_currency(
+        &self,
+    ) -> Result<std::collections::BTreeMap<stateset_core::CurrencyCode, ApAgingSummary>> {
+        self.db.accounts_payable().get_aging_summary_by_currency()
     }
 
     /// Get AP summary for a specific supplier.

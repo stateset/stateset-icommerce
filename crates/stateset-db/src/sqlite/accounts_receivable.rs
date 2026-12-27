@@ -6,7 +6,7 @@ use crate::sqlite::parse_helpers::{
 use crate::sqlite::{
     map_db_error, parse_datetime_opt_row, parse_datetime_row, parse_decimal_opt_row,
     parse_decimal_row, parse_enum_row, parse_uuid, parse_uuid_opt_row, parse_uuid_row,
-    sum_decimal_query, with_immediate_transaction,
+    resolve_currency_in_tx, sum_decimal_query, with_immediate_transaction,
 };
 use chrono::Utc;
 use r2d2::Pool;
@@ -151,15 +151,61 @@ impl SqliteAccountsReceivableRepository {
         let notes = Some(format!("Sent {letter_type} dunning letter"));
         let performed_by = sent_by.map(std::string::ToString::to_string);
 
-        let customer_str: String = tx.query_row(
-            "SELECT customer_id FROM invoices WHERE id = ?1",
+        let (customer_str, invoice_status, balance_str, due_date_str, current_coll_str): (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+        ) = tx.query_row(
+            "SELECT customer_id, status, balance_due, due_date, collection_status FROM invoices WHERE id = ?1",
             params![&invoice_str],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )?;
         let customer_id = parse_uuid_row(&customer_str, "invoice", "customer_id")?;
+        if !matches!(
+            invoice_status.as_str(),
+            "sent" | "viewed" | "overdue" | "partially_paid" | "disputed"
+        ) {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
+                "Cannot send dunning letter for invoice {} in status {invoice_status}",
+                invoice_uuid
+            ))));
+        }
+        let balance_due = parse_decimal_row(&balance_str, "invoice", "balance_due")?;
+        if balance_due <= Decimal::ZERO {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(
+                "Cannot send dunning letter for invoice with no balance due".into(),
+            )));
+        }
+        let due_date = parse_datetime_row(&due_date_str, "invoice", "due_date")?;
+        if due_date >= now {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Cannot send dunning letter for invoice that is not yet past due".into(),
+            )));
+        }
+        let rank = |status: CollectionStatus| -> Option<u8> {
+            match status {
+                CollectionStatus::None => Some(0),
+                CollectionStatus::Reminder1Sent => Some(1),
+                CollectionStatus::Reminder2Sent => Some(2),
+                CollectionStatus::Reminder3Sent => Some(3),
+                CollectionStatus::InCollections | CollectionStatus::SentToAgency => Some(4),
+                _ => None,
+            }
+        };
+        if let Some(cur_str) = current_coll_str.as_deref()
+            && let Ok(cur_status) = cur_str.parse::<CollectionStatus>()
+            && let (Some(cur_rank), Some(next_rank)) = (rank(cur_status), rank(new_status))
+            && next_rank < cur_rank
+        {
+            return Err(super::bins::smuggle(stateset_core::CommerceError::Conflict(format!(
+                "Cannot regress dunning status from {cur_status} to {new_status}"
+            ))));
+        }
         let rows = tx.execute(
-            "UPDATE invoices SET last_dunning_date = datetime('now'), dunning_count = COALESCE(dunning_count, 0) + 1, collection_status = ?1 WHERE id = ?2",
-            params![new_status.to_string(), &invoice_str],
+            "UPDATE invoices SET last_dunning_date = ?1, dunning_count = COALESCE(dunning_count, 0) + 1, collection_status = ?2 WHERE id = ?3",
+            params![&now_str, new_status.to_string(), &invoice_str],
         )?;
         if rows != 1 {
             return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -334,17 +380,26 @@ impl SqliteAccountsReceivableRepository {
             )));
         }
 
-        // Re-read the invoice balance and status under the same lock: a
-        // credit memo must not be applied to a terminal invoice.
-        let (balance_str, invoice_status): (String, String) = tx.query_row(
-            "SELECT balance_due, status FROM invoices WHERE id = ?1",
-            params![invoice_id_str],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        // Re-read the invoice balance, status, and currency under the same lock:
+        // a credit memo must not be applied to a terminal invoice or across currencies.
+        let (balance_str, invoice_status, invoice_currency_str): (String, String, String) = tx
+            .query_row(
+                "SELECT balance_due, status, currency FROM invoices WHERE id = ?1",
+                params![invoice_id_str],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
         if matches!(invoice_status.as_str(), "voided" | "cancelled" | "written_off") {
             return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(format!(
                 "Cannot apply credit memo to invoice {} with status {invoice_status}",
                 input.invoice_id
+            ))));
+        }
+        let invoice_currency: stateset_core::CurrencyCode =
+            parse_enum_row(&invoice_currency_str, "invoice", "currency")?;
+        if invoice_currency != cm.currency {
+            return Err(to_rusqlite(stateset_core::CommerceError::ValidationError(format!(
+                "Credit memo currency ({}) does not match invoice currency ({invoice_currency})",
+                cm.currency
             ))));
         }
         let balance_due =
@@ -448,13 +503,52 @@ impl SqliteAccountsReceivableRepository {
             return Err(stateset_core::CommerceError::NotFound);
         }
 
+        let currency = if let Some(orig_inv_id) = input.original_invoice_id {
+            let orig_row: Option<(String, String, String, String, String)> = tx
+                .query_row(
+                    "SELECT customer_id, status, invoice_type, total, currency FROM invoices WHERE id = ?1",
+                    params![orig_inv_id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                )
+                .optional()
+                .map_err(map_db_error)?;
+            let Some((owner_str, status, invoice_type, total_str, curr_str)) = orig_row else {
+                return Err(stateset_core::CommerceError::NotFound);
+            };
+            let owner = parse_uuid(&owner_str, "invoice", "customer_id")?;
+            if owner != input.customer_id
+                || matches!(status.as_str(), "draft" | "voided" | "cancelled" | "written_off")
+                || matches!(invoice_type.as_str(), "credit_memo" | "proforma")
+            {
+                return Err(stateset_core::CommerceError::ValidationError(
+                    "Credit memo requires an issued, live invoice belonging to its customer".into(),
+                ));
+            }
+            let orig_total = parse_decimal_safe(&total_str, "invoice", "total")?;
+            let already_credited = sum_decimal_query(
+                tx,
+                "SELECT amount FROM ar_credit_memos WHERE original_invoice_id = ?1 AND status != 'voided'",
+                &[&orig_inv_id.to_string() as &dyn rusqlite::ToSql],
+                "ar_credit_memos",
+                "amount",
+            )?;
+            if already_credited + input.amount > orig_total {
+                return Err(stateset_core::CommerceError::ValidationError(
+                    "Total credit memos exceed the original invoice value".into(),
+                ));
+            }
+            parse_enum_row(&curr_str, "invoice", "currency").map_err(map_db_error)?
+        } else {
+            resolve_currency_in_tx(None, tx).map_err(map_db_error)?
+        };
+
         let id = Uuid::new_v4();
         let now = Utc::now();
         let credit_memo_number = generate_credit_memo_number();
 
         tx.execute(
-            "INSERT INTO ar_credit_memos (id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '0', ?7, 'open', ?8, ?9, ?10, ?11)",
+            "INSERT INTO ar_credit_memos (id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, currency, status, notes, issue_date, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '0', ?7, ?8, 'open', ?9, ?10, ?11, ?12)",
             params![
                 id.to_string(),
                 credit_memo_number,
@@ -463,6 +557,7 @@ impl SqliteAccountsReceivableRepository {
                 input.reason.to_string(),
                 input.amount.to_string(),
                 input.amount.to_string(), // unapplied = full amount initially
+                currency.as_str(),
                 input.notes,
                 now.to_rfc3339(),
                 now.to_rfc3339(),
@@ -650,6 +745,18 @@ impl SqliteAccountsReceivableRepository {
         )?;
 
         Self::recalculate_invoice_with_conn(tx, input.invoice_id.into()).map_err(to_rusqlite)?;
+        let gl_journal_entry_id = if super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(tx)?
+            .is_some()
+        {
+            Some(
+                super::general_ledger::SqliteGeneralLedgerRepository::auto_post_write_off_tx(
+                    tx, id,
+                )?
+                .id,
+            )
+        } else {
+            None
+        };
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx,
@@ -680,14 +787,14 @@ impl SqliteAccountsReceivableRepository {
             approved_by: input.approved_by.clone(),
             approved_at: input.approved_by.as_ref().map(|_| now),
             reversed_at: None,
-            gl_journal_entry_id: None,
+            gl_journal_entry_id,
             created_at: now,
         })
     }
 
     fn read_credit_memo_on(conn: &rusqlite::Connection, id: Uuid) -> rusqlite::Result<CreditMemo> {
         conn.query_row(
-            "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id, created_at, updated_at
+            "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id, created_at, updated_at, currency
              FROM ar_credit_memos WHERE id = ?1",
             params![id.to_string()],
             Self::map_credit_memo_row,
@@ -819,6 +926,7 @@ impl SqliteAccountsReceivableRepository {
                 "credit_memo",
                 "unapplied_amount",
             )?,
+            currency: parse_enum_row(&row.get::<_, String>(14)?, "credit_memo", "currency")?,
             status: parse_enum_row(&row.get::<_, String>(8)?, "credit_memo", "status")?,
             notes: row.get(9)?,
             issue_date: parse_datetime_row(
@@ -1051,6 +1159,125 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             total: current + days_1_30 + days_31_60 + days_61_90 + days_over_90,
             as_of_date: now,
         })
+    }
+
+    fn get_aging_summary_for_currency(
+        &self,
+        currency: stateset_core::CurrencyCode,
+    ) -> Result<ArAgingSummary> {
+        let conn = self
+            .pool
+            .get()
+            .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
+
+        let now = Utc::now();
+        let cutoff_30 = now - chrono::Duration::days(30);
+        let cutoff_60 = now - chrono::Duration::days(60);
+        let cutoff_90 = now - chrono::Duration::days(90);
+
+        let mut current = Decimal::ZERO;
+        let mut days_1_30 = Decimal::ZERO;
+        let mut days_31_60 = Decimal::ZERO;
+        let mut days_61_90 = Decimal::ZERO;
+        let mut days_over_90 = Decimal::ZERO;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT due_date, balance_due FROM invoices WHERE currency = ?1 AND status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')",
+            )
+            .map_err(map_db_error)?;
+        let mut rows = stmt.query(params![currency.as_str()]).map_err(map_db_error)?;
+
+        while let Some(row) = rows.next().map_err(map_db_error)? {
+            let due_date_str: String = row.get(0).map_err(map_db_error)?;
+            let due_date = parse_datetime_safe(&due_date_str, "invoice", "due_date")?;
+            let balance_str: String = row.get(1).map_err(map_db_error)?;
+            let balance = parse_decimal_safe(&balance_str, "invoice", "balance_due")?;
+            if balance <= Decimal::ZERO {
+                continue;
+            }
+            if due_date >= now {
+                current += balance;
+            } else if due_date >= cutoff_30 {
+                days_1_30 += balance;
+            } else if due_date >= cutoff_60 {
+                days_31_60 += balance;
+            } else if due_date >= cutoff_90 {
+                days_61_90 += balance;
+            } else {
+                days_over_90 += balance;
+            }
+        }
+
+        Ok(ArAgingSummary {
+            current,
+            days_1_30,
+            days_31_60,
+            days_61_90,
+            days_over_90,
+            total: current + days_1_30 + days_31_60 + days_61_90 + days_over_90,
+            as_of_date: now,
+        })
+    }
+
+    fn get_aging_summary_by_currency(
+        &self,
+    ) -> Result<std::collections::BTreeMap<stateset_core::CurrencyCode, ArAgingSummary>> {
+        let conn = self
+            .pool
+            .get()
+            .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
+
+        let now = Utc::now();
+        let cutoff_30 = now - chrono::Duration::days(30);
+        let cutoff_60 = now - chrono::Duration::days(60);
+        let cutoff_90 = now - chrono::Duration::days(90);
+
+        let mut by_currency: std::collections::BTreeMap<
+            stateset_core::CurrencyCode,
+            ArAgingSummary,
+        > = std::collections::BTreeMap::new();
+        let mut stmt = conn
+            .prepare(
+                "SELECT currency, due_date, balance_due FROM invoices WHERE status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')",
+            )
+            .map_err(map_db_error)?;
+        let mut rows = stmt.query([]).map_err(map_db_error)?;
+
+        while let Some(row) = rows.next().map_err(map_db_error)? {
+            let currency_str: String = row.get(0).map_err(map_db_error)?;
+            let currency: stateset_core::CurrencyCode =
+                parse_enum_row(&currency_str, "invoice", "currency").map_err(map_db_error)?;
+            let due_date_str: String = row.get(1).map_err(map_db_error)?;
+            let due_date = parse_datetime_safe(&due_date_str, "invoice", "due_date")?;
+            let balance_str: String = row.get(2).map_err(map_db_error)?;
+            let balance = parse_decimal_safe(&balance_str, "invoice", "balance_due")?;
+            if balance <= Decimal::ZERO {
+                continue;
+            }
+            let entry = by_currency.entry(currency).or_insert_with(|| ArAgingSummary {
+                current: Decimal::ZERO,
+                days_1_30: Decimal::ZERO,
+                days_31_60: Decimal::ZERO,
+                days_61_90: Decimal::ZERO,
+                days_over_90: Decimal::ZERO,
+                total: Decimal::ZERO,
+                as_of_date: now,
+            });
+            if due_date >= now {
+                entry.current += balance;
+            } else if due_date >= cutoff_30 {
+                entry.days_1_30 += balance;
+            } else if due_date >= cutoff_60 {
+                entry.days_31_60 += balance;
+            } else if due_date >= cutoff_90 {
+                entry.days_61_90 += balance;
+            } else {
+                entry.days_over_90 += balance;
+            }
+            entry.total += balance;
+        }
+        Ok(by_currency)
     }
 
     fn get_customer_aging(&self, customer_id: Uuid) -> Result<Option<CustomerArAging>> {
@@ -1423,16 +1650,19 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
         // CAST(... AS REAL) comparison coerces to IEEE-754 floats); the exact
         // `Decimal` filter is applied after parsing, below.
         let mut stmt = conn.prepare(
-            "SELECT id, invoice_number, order_id, customer_id, status, invoice_date, due_date, subtotal, tax_amount, shipping_amount, discount_amount, total, amount_paid, balance_due, currency, notes, terms, created_at, updated_at
+            "SELECT id, invoice_number, order_id, customer_id, status, invoice_type, invoice_date, due_date, payment_terms, subtotal, tax_amount, tax_rate, shipping_amount, discount_amount, discount_percent, total, amount_paid, balance_due, currency, billing_name, billing_email, billing_address, billing_city, billing_state, billing_postal_code, billing_country, po_number, notes, terms, footer, sent_at, viewed_at, paid_at, voided_at, created_at, updated_at
              FROM invoices
              WHERE status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')
-               AND due_date < datetime('now')
-               AND (last_dunning_date IS NULL OR last_dunning_date < datetime('now', '-7 days'))
+               AND due_date < ?1
+               AND (last_dunning_date IS NULL OR last_dunning_date < ?2)
              ORDER BY due_date ASC"
         ).map_err(map_db_error)?;
+        let now = Utc::now();
+        let cutoff_7d = (now - chrono::Duration::days(7)).to_rfc3339();
+        let now_str = now.to_rfc3339();
 
         let rows = stmt
-            .query_map([], |row| {
+            .query_map(params![&now_str, &cutoff_7d], |row| {
                 Ok(Invoice {
                     id: InvoiceId::from(parse_uuid_row(
                         &row.get::<_, String>(0)?,
@@ -1452,67 +1682,95 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
                         "customer_id",
                     )?),
                     status: parse_enum_row(&row.get::<_, String>(4)?, "invoice", "status")?,
-                    invoice_type: stateset_core::InvoiceType::Standard,
-                    invoice_date: parse_datetime_row(
+                    invoice_type: parse_enum_row(
                         &row.get::<_, String>(5)?,
+                        "invoice",
+                        "invoice_type",
+                    )?,
+                    invoice_date: parse_datetime_row(
+                        &row.get::<_, String>(6)?,
                         "invoice",
                         "invoice_date",
                     )?,
-                    due_date: parse_datetime_row(&row.get::<_, String>(6)?, "invoice", "due_date")?,
-                    payment_terms: None,
-                    subtotal: parse_decimal_row(&row.get::<_, String>(7)?, "invoice", "subtotal")?,
+                    due_date: parse_datetime_row(&row.get::<_, String>(7)?, "invoice", "due_date")?,
+                    payment_terms: row.get(8)?,
+                    subtotal: parse_decimal_row(&row.get::<_, String>(9)?, "invoice", "subtotal")?,
                     tax_amount: parse_decimal_row(
-                        &row.get::<_, String>(8)?,
+                        &row.get::<_, String>(10)?,
                         "invoice",
                         "tax_amount",
                     )?,
-                    tax_rate: None,
+                    tax_rate: parse_decimal_opt_row(
+                        row.get::<_, Option<String>>(11)?,
+                        "invoice",
+                        "tax_rate",
+                    )?,
                     shipping_amount: parse_decimal_row(
-                        &row.get::<_, String>(9)?,
+                        &row.get::<_, String>(12)?,
                         "invoice",
                         "shipping_amount",
                     )?,
                     discount_amount: parse_decimal_row(
-                        &row.get::<_, String>(10)?,
+                        &row.get::<_, String>(13)?,
                         "invoice",
                         "discount_amount",
                     )?,
-                    discount_percent: None,
-                    total: parse_decimal_row(&row.get::<_, String>(11)?, "invoice", "total")?,
+                    discount_percent: parse_decimal_opt_row(
+                        row.get::<_, Option<String>>(14)?,
+                        "invoice",
+                        "discount_percent",
+                    )?,
+                    total: parse_decimal_row(&row.get::<_, String>(15)?, "invoice", "total")?,
                     amount_paid: parse_decimal_row(
-                        &row.get::<_, String>(12)?,
+                        &row.get::<_, String>(16)?,
                         "invoice",
                         "amount_paid",
                     )?,
                     balance_due: parse_decimal_row(
-                        &row.get::<_, String>(13)?,
+                        &row.get::<_, String>(17)?,
                         "invoice",
                         "balance_due",
                     )?,
-                    currency: row.get(14)?,
-                    billing_name: None,
-                    billing_email: None,
-                    billing_address: None,
-                    billing_city: None,
-                    billing_state: None,
-                    billing_postal_code: None,
-                    billing_country: None,
-                    po_number: None,
-                    notes: row.get(15)?,
-                    terms: row.get(16)?,
-                    footer: None,
-                    sent_at: None,
-                    viewed_at: None,
-                    paid_at: None,
-                    voided_at: None,
+                    currency: row.get(18)?,
+                    billing_name: row.get(19)?,
+                    billing_email: row.get(20)?,
+                    billing_address: row.get(21)?,
+                    billing_city: row.get(22)?,
+                    billing_state: row.get(23)?,
+                    billing_postal_code: row.get(24)?,
+                    billing_country: row.get(25)?,
+                    po_number: row.get(26)?,
+                    notes: row.get(27)?,
+                    terms: row.get(28)?,
+                    footer: row.get(29)?,
+                    sent_at: parse_datetime_opt_row(
+                        row.get::<_, Option<String>>(30)?,
+                        "invoice",
+                        "sent_at",
+                    )?,
+                    viewed_at: parse_datetime_opt_row(
+                        row.get::<_, Option<String>>(31)?,
+                        "invoice",
+                        "viewed_at",
+                    )?,
+                    paid_at: parse_datetime_opt_row(
+                        row.get::<_, Option<String>>(32)?,
+                        "invoice",
+                        "paid_at",
+                    )?,
+                    voided_at: parse_datetime_opt_row(
+                        row.get::<_, Option<String>>(33)?,
+                        "invoice",
+                        "voided_at",
+                    )?,
                     items: vec![],
                     created_at: parse_datetime_row(
-                        &row.get::<_, String>(17)?,
+                        &row.get::<_, String>(34)?,
                         "invoice",
                         "created_at",
                     )?,
                     updated_at: parse_datetime_row(
-                        &row.get::<_, String>(18)?,
+                        &row.get::<_, String>(35)?,
                         "invoice",
                         "updated_at",
                     )?,
@@ -1625,7 +1883,7 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
 
         let result = conn.query_row(
-            "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id, created_at, updated_at
+            "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id, created_at, updated_at, currency
              FROM ar_credit_memos WHERE credit_memo_number = ?1",
             params![number],
             Self::map_credit_memo_row,
@@ -1645,7 +1903,7 @@ impl AccountsReceivableRepository for SqliteAccountsReceivableRepository {
             .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
 
         let mut sql = String::from(
-            "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id, created_at, updated_at
+            "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount, applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id, created_at, updated_at, currency
              FROM ar_credit_memos WHERE 1=1"
         );
         let mut params_vec: Vec<Value> = Vec::new();

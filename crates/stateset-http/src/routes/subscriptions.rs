@@ -39,6 +39,8 @@ pub(crate) struct SubscriptionFilterParams {
 pub(crate) struct SubscriptionResponse {
     pub id: String,
     pub customer_id: String,
+    pub plan_id: String,
+    pub pending_plan_id: Option<String>,
     pub status: String,
     pub billing_interval: String,
     #[schema(value_type = String)]
@@ -46,6 +48,42 @@ pub(crate) struct SubscriptionResponse {
     pub currency: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub(crate) struct ChangeSubscriptionPlanRequest {
+    #[schema(value_type = String, format = "uuid")]
+    pub new_plan_id: Uuid,
+    pub prorate: Option<bool>,
+    pub immediate: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub(crate) struct BillingCycleResponse {
+    pub id: String,
+    pub subscription_id: String,
+    pub cycle_number: i32,
+    pub status: String,
+    pub period_start: String,
+    pub period_end: String,
+    #[schema(value_type = String)]
+    pub subtotal: Decimal,
+    #[schema(value_type = String)]
+    pub discount: Decimal,
+    #[schema(value_type = String)]
+    pub tax: Decimal,
+    #[schema(value_type = String)]
+    pub total: Decimal,
+    pub currency: String,
+    pub failure_reason: Option<String>,
+    pub retry_count: i32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub(crate) struct BillingCycleListResponse {
+    pub billing_cycles: Vec<BillingCycleResponse>,
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -58,12 +96,33 @@ fn sub_to_response(s: &stateset_core::Subscription) -> SubscriptionResponse {
     SubscriptionResponse {
         id: s.id.to_string(),
         customer_id: s.customer_id.to_string(),
+        plan_id: s.plan_id.to_string(),
+        pending_plan_id: s.pending_plan_id.map(|id| id.to_string()),
         status: s.status.to_string(),
         billing_interval: s.billing_interval.to_string(),
         price: s.price,
         currency: s.currency.as_str().to_string(),
         created_at: s.created_at.to_rfc3339(),
         updated_at: s.updated_at.to_rfc3339(),
+    }
+}
+
+fn cycle_to_response(c: &stateset_core::BillingCycle) -> BillingCycleResponse {
+    BillingCycleResponse {
+        id: c.id.to_string(),
+        subscription_id: c.subscription_id.to_string(),
+        cycle_number: c.cycle_number,
+        status: c.status.to_string(),
+        period_start: c.period_start.to_rfc3339(),
+        period_end: c.period_end.to_rfc3339(),
+        subtotal: c.subtotal,
+        discount: c.discount,
+        tax: c.tax,
+        total: c.total,
+        currency: c.currency.as_str().to_string(),
+        failure_reason: c.failure_reason.clone(),
+        retry_count: c.retry_count,
+        created_at: c.created_at.to_rfc3339(),
     }
 }
 
@@ -74,6 +133,8 @@ pub fn router() -> Router<AppState> {
         .route("/subscriptions/{id}/pause", patch(pause_subscription))
         .route("/subscriptions/{id}/resume", patch(resume_subscription))
         .route("/subscriptions/{id}/cancel", patch(cancel_subscription))
+        .route("/subscriptions/{id}/change-plan", post(change_subscription_plan))
+        .route("/subscriptions/{id}/billing-cycles", get(list_subscription_billing_cycles))
 }
 
 #[utoipa::path(post, path = "/api/v1/subscriptions", tag = "subscriptions",
@@ -205,6 +266,64 @@ pub(crate) async fn cancel_subscription(
                 .subscriptions()
                 .cancel(id, stateset_core::CancelSubscription::default())?;
             Ok(Json(sub_to_response(&sub)))
+        })
+        .await
+}
+
+#[utoipa::path(post, path = "/api/v1/subscriptions/{id}/change-plan", tag = "subscriptions",
+    params(("id" = String, Path, description = "Subscription ID")),
+    request_body = ChangeSubscriptionPlanRequest,
+    responses((status = 200, body = SubscriptionResponse), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn change_subscription_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<SubscriptionId>,
+    Json(req): Json<ChangeSubscriptionPlanRequest>,
+) -> Result<Json<SubscriptionResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            let sub = commerce.subscriptions().change_plan(
+                id,
+                stateset_core::ChangeSubscriptionPlan {
+                    new_plan_id: req.new_plan_id,
+                    prorate: req.prorate,
+                    immediate: req.immediate,
+                },
+            )?;
+            Ok(Json(sub_to_response(&sub)))
+        })
+        .await
+}
+
+#[utoipa::path(get, path = "/api/v1/subscriptions/{id}/billing-cycles", tag = "subscriptions",
+    params(("id" = String, Path, description = "Subscription ID")),
+    responses((status = 200, body = BillingCycleListResponse), (status = 404, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn list_subscription_billing_cycles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<SubscriptionId>,
+) -> Result<Json<BillingCycleListResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            let _ = commerce
+                .subscriptions()
+                .get(id)?
+                .ok_or_else(|| HttpError::NotFound(format!("Subscription {id} not found")))?;
+            let cycles = commerce.subscriptions().list_billing_cycles(
+                stateset_core::BillingCycleFilter {
+                    subscription_id: Some(id),
+                    ..Default::default()
+                },
+            )?;
+            let total = cycles.len();
+            Ok(Json(BillingCycleListResponse {
+                billing_cycles: cycles.iter().map(cycle_to_response).collect(),
+                total,
+            }))
         })
         .await
 }

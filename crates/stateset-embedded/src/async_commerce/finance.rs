@@ -1,6 +1,7 @@
 //! Finance accessors: AP, cost accounting, credit, backorders, AR, general ledger.
 
 use super::*;
+use stateset_core::CurrencyCode;
 
 /// Async accounts payable operations.
 pub struct AsyncAccountsPayable {
@@ -92,6 +93,14 @@ impl AsyncAccountsPayable {
         self.db.accounts_payable().void_payment_async(id).await
     }
 
+    pub async fn process_payment(&self, id: Uuid) -> Result<BillPayment> {
+        self.db.accounts_payable().process_payment_async(id).await
+    }
+
+    pub async fn fail_payment(&self, id: Uuid, reason: Option<&str>) -> Result<BillPayment> {
+        self.db.accounts_payable().fail_payment_async(id, reason).await
+    }
+
     pub async fn clear_payment(&self, id: Uuid) -> Result<BillPayment> {
         self.db.accounts_payable().clear_payment_async(id).await
     }
@@ -141,6 +150,19 @@ impl AsyncAccountsPayable {
 
     pub async fn get_aging_summary(&self) -> Result<ApAgingSummary> {
         self.db.accounts_payable().get_aging_summary_async().await
+    }
+
+    pub async fn get_aging_summary_for_currency(
+        &self,
+        currency: CurrencyCode,
+    ) -> Result<ApAgingSummary> {
+        self.db.accounts_payable().get_aging_summary_for_currency_async(currency).await
+    }
+
+    pub async fn get_aging_summary_by_currency(
+        &self,
+    ) -> Result<std::collections::BTreeMap<CurrencyCode, ApAgingSummary>> {
+        self.db.accounts_payable().get_aging_summary_by_currency_async().await
     }
 
     pub async fn get_supplier_summary(
@@ -648,6 +670,19 @@ impl AsyncAccountsReceivable {
         self.db.accounts_receivable().get_aging_summary_async().await
     }
 
+    pub async fn get_aging_summary_for_currency(
+        &self,
+        currency: CurrencyCode,
+    ) -> Result<ArAgingSummary> {
+        self.db.accounts_receivable().get_aging_summary_for_currency_async(currency).await
+    }
+
+    pub async fn get_aging_summary_by_currency(
+        &self,
+    ) -> Result<std::collections::BTreeMap<CurrencyCode, ArAgingSummary>> {
+        self.db.accounts_receivable().get_aging_summary_by_currency_async().await
+    }
+
     pub async fn get_customer_aging(&self, customer_id: Uuid) -> Result<Option<CustomerArAging>> {
         self.db.accounts_receivable().get_customer_aging_async(customer_id).await
     }
@@ -989,22 +1024,20 @@ impl AsyncGeneralLedger {
         self.db.general_ledger().run_period_close_async(period_id, closed_by).await
     }
 
-    /// Re-close a period that was reopened for adjustments: void the standing
-    /// closing entry (or entries), then run the close again. The period must
-    /// be open. Mirrors the sync facade.
+    /// Re-close a period that was reopened for adjustments: atomically void the
+    /// standing closing entry (or entries) and post the replacement close.
     pub async fn reclose_period(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry> {
-        let standing = self
-            .list_journal_entries(stateset_core::JournalEntryFilter {
-                source_document_type: Some("period_close".into()),
-                source_document_id: Some(period_id),
-                status: Some(stateset_core::JournalEntryStatus::Posted),
-                ..Default::default()
-            })
-            .await?;
-        for entry in standing {
-            self.void_journal_entry(entry.id).await?;
-        }
-        self.run_period_close(period_id, closed_by).await
+        self.db.general_ledger().reclose_period_async(period_id, closed_by).await
+    }
+
+    /// Run transactional month-end close orchestration (depreciation, revenue
+    /// recognition, FX revaluation, pre-close tie-outs, and period close).
+    pub async fn close_month(
+        &self,
+        period_id: Uuid,
+        options: stateset_core::CloseMonthOptions,
+    ) -> Result<stateset_core::CloseMonthReport> {
+        self.db.general_ledger().close_month_async(period_id, options).await
     }
 
     pub async fn create_accounts_batch(

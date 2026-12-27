@@ -870,10 +870,15 @@ impl AsyncPayments {
 
     /// Mark payment as completed.
     pub async fn mark_completed(&self, id: Uuid) -> Result<Payment> {
-        let payment = self.db.payments().mark_completed_async(id).await?;
+        self.capture(id, None).await
+    }
+
+    /// Capture a payment in full (`None`) or partially (`Some(amount)`).
+    pub async fn capture(&self, id: Uuid, amount: Option<Decimal>) -> Result<Payment> {
+        let payment = self.db.payments().capture_async(id, amount).await?;
         self.metrics.record_payment_completed(
             &payment.id.to_string(),
-            payment.amount.to_f64().unwrap_or(0.0),
+            payment.captured_amount().to_f64().unwrap_or(0.0),
         );
         Ok(payment)
     }

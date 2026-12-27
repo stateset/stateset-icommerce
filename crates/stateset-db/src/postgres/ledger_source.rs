@@ -63,6 +63,18 @@ pub(super) async fn validate(
                 return Err(invalid(&format!("Cannot post {kind} in status {status}")));
             }
         }
+        "invoice_direct_payment" => {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM invoice_direct_payments WHERE payment_id = $1",
+            )
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            if exists == 0 {
+                return Err(invalid("Direct invoice payment record not found"));
+            }
+        }
         "bill" => {
             let status = sqlx::query_scalar::<_, String>(
                 "SELECT status FROM ap_bills WHERE id = $1 FOR UPDATE",

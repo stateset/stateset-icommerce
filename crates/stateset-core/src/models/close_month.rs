@@ -14,33 +14,52 @@ use uuid::Uuid;
 
 use super::general_ledger::{JournalEntry, PeriodStatus};
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Options controlling a month-end close run.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloseMonthOptions {
     /// Compute what WOULD happen (counts and amounts per step) without
     /// writing anything.
+    #[serde(default)]
     pub dry_run: bool,
     /// Skip posting scheduled fixed-asset depreciation.
+    #[serde(default)]
     pub skip_depreciation: bool,
     /// Skip recognizing deferred revenue through period end.
+    #[serde(default)]
     pub skip_revenue_recognition: bool,
     /// Skip FX revaluation of foreign-currency accounts.
+    #[serde(default)]
     pub skip_fx_revaluation: bool,
     /// Skip the final period close (closing entries + close period).
-    pub skip_period_close: bool,
-    /// Refuse to write anything when any step reports warnings.
-    ///
-    /// With this set, a wet run first evaluates the close as a dry run: if
-    /// that evaluation reports warnings the call returns
-    /// [`crate::CommerceError::ValidationError`] before writing anything.
-    /// Warnings that can only surface while posting (e.g. a post that fails
-    /// after candidates were computed) abort the run before the final
-    /// period close instead. Defaults to `false` (historical lenient mode:
-    /// warnings are collected on the report and the close proceeds).
     #[serde(default)]
+    pub skip_period_close: bool,
+    /// Refuse to commit when any step or pre-close tie-out reports warnings.
+    ///
+    /// Defaults to `true` (strict close: any missing schedule, posting failure,
+    /// draft journal entry, or unposted subledger document aborts and rolls
+    /// back the entire transaction). Set to `false` for lenient opt-out.
+    #[serde(default = "default_true")]
     pub fail_on_warnings: bool,
     /// Actor recorded as the closer. Defaults to `system`.
     pub closed_by: Option<String>,
+}
+
+impl Default for CloseMonthOptions {
+    fn default() -> Self {
+        Self {
+            dry_run: false,
+            skip_depreciation: false,
+            skip_revenue_recognition: false,
+            skip_fx_revaluation: false,
+            skip_period_close: false,
+            fail_on_warnings: true,
+            closed_by: None,
+        }
+    }
 }
 
 /// Outcome of one step in a month-end close run.
@@ -200,7 +219,7 @@ mod tests {
         assert!(!options.skip_revenue_recognition);
         assert!(!options.skip_fx_revaluation);
         assert!(!options.skip_period_close);
-        assert!(!options.fail_on_warnings);
+        assert!(options.fail_on_warnings);
         assert!(options.closed_by.is_none());
     }
 
@@ -260,6 +279,6 @@ mod tests {
             "closed_by": null,
         }))
         .expect("options json");
-        assert!(!options.fail_on_warnings);
+        assert!(options.fail_on_warnings);
     }
 }

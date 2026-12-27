@@ -18,6 +18,9 @@ pub(super) async fn acquire(
     else {
         return Ok(());
     };
+    if !config.auto_post_depreciation {
+        return Ok(());
+    }
     let input = crate::asset_accounting::acquisition(asset, &config)?;
     repo.create_posted_entry_tx(tx, &input, "system").await?;
     Ok(())
@@ -26,6 +29,11 @@ pub(super) async fn require_acquired(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     asset: &FixedAsset,
 ) -> stateset_core::Result<()> {
+    if asset.opening_accumulated_depreciation > Decimal::ZERO
+        || asset.opening_depreciated_periods > 0
+    {
+        return Ok(());
+    }
     let original = sqlx::query_scalar::<_, Uuid>("SELECT id FROM gl_journal_entries WHERE source_document_type = 'fixed_asset_acquisition' AND source_document_id = $1 AND status = 'posted'").bind(asset.id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
     if original.is_none() {
         return Err(invalid(
@@ -48,14 +56,35 @@ pub(super) async fn dispose(
     else {
         return Ok(());
     };
+    if !config.auto_post_depreciation {
+        return Ok(());
+    }
     require_acquired(tx, asset).await?;
-    let periods = sqlx::query_scalar::<_, i32>("SELECT period FROM fixed_asset_depreciation_entries WHERE asset_id = $1 AND status = 'posted' ORDER BY period DESC LIMIT 1").bind(asset.id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
-    if periods
-        .is_some_and(|p| asset.depreciation_period_end(p as u32).is_some_and(|end| end > date))
-    {
-        return Err(invalid(
-            "Reverse depreciation dated after the disposal before disposing the asset",
-        ));
+    if matches!(asset.depreciation_method, stateset_core::DepreciationMethod::UnitsOfProduction) {
+        let last_je_date: Option<chrono::NaiveDate> = sqlx::query_scalar(
+            "SELECT MAX(entry_date) FROM gl_journal_entries
+             WHERE source_document_type = 'fixed_asset_depreciation'
+               AND source_document_id = $1
+               AND status = 'posted'",
+        )
+        .bind(asset.id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if last_je_date.is_some_and(|end| end > date) {
+            return Err(invalid(
+                "Reverse depreciation dated after the disposal before disposing the asset",
+            ));
+        }
+    } else {
+        let periods = sqlx::query_scalar::<_, i32>("SELECT period FROM fixed_asset_depreciation_entries WHERE asset_id = $1 AND status = 'posted' ORDER BY period DESC LIMIT 1").bind(asset.id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
+        if periods
+            .is_some_and(|p| asset.depreciation_period_end(p as u32).is_some_and(|end| end > date))
+        {
+            return Err(invalid(
+                "Reverse depreciation dated after the disposal before disposing the asset",
+            ));
+        }
     }
     for input in crate::asset_accounting::disposal(asset, &config, date, proceeds)? {
         repo.create_posted_entry_tx(tx, &input, "system").await?;

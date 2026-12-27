@@ -1,6 +1,6 @@
 //! PostgreSQL implementation of Accounts Receivable repository
 
-use super::{block_on, map_db_error};
+use super::{block_on, map_db_error, resolve_currency_with_executor};
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
@@ -68,6 +68,7 @@ struct CreditMemoRow {
     amount: Decimal,
     applied_amount: Decimal,
     unapplied_amount: Decimal,
+    currency: CurrencyCode,
     status: String,
     notes: Option<String>,
     issue_date: NaiveDate,
@@ -244,6 +245,7 @@ impl PgAccountsReceivableRepository {
             amount,
             applied_amount,
             unapplied_amount,
+            currency,
             status,
             notes,
             issue_date,
@@ -268,6 +270,7 @@ impl PgAccountsReceivableRepository {
             amount,
             applied_amount,
             unapplied_amount,
+            currency,
             status,
             notes,
             issue_date: from_date(issue_date),
@@ -496,6 +499,84 @@ impl PgAccountsReceivableRepository {
             total: current + days_1_30 + days_31_60 + days_61_90 + days_over_90,
             as_of_date: Utc::now(),
         })
+    }
+
+    pub async fn get_aging_summary_for_currency_async(
+        &self,
+        currency: CurrencyCode,
+    ) -> Result<ArAgingSummary> {
+        let (current, days_1_30, days_31_60, days_61_90, days_over_90): (
+            Decimal,
+            Decimal,
+            Decimal,
+            Decimal,
+            Decimal,
+        ) = sqlx::query_as(
+            "SELECT
+                COALESCE(SUM(CASE WHEN due_date >= NOW() THEN balance_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < NOW() AND due_date >= NOW() - INTERVAL '30 days' THEN balance_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < NOW() - INTERVAL '30 days' AND due_date >= NOW() - INTERVAL '60 days' THEN balance_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < NOW() - INTERVAL '60 days' AND due_date >= NOW() - INTERVAL '90 days' THEN balance_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < NOW() - INTERVAL '90 days' THEN balance_due ELSE 0 END), 0)
+             FROM invoices
+             WHERE currency = $1
+               AND status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')
+               AND balance_due > 0",
+        )
+        .bind(currency)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        Ok(ArAgingSummary {
+            current,
+            days_1_30,
+            days_31_60,
+            days_61_90,
+            days_over_90,
+            total: current + days_1_30 + days_31_60 + days_61_90 + days_over_90,
+            as_of_date: Utc::now(),
+        })
+    }
+
+    pub async fn get_aging_summary_by_currency_async(
+        &self,
+    ) -> Result<std::collections::BTreeMap<CurrencyCode, ArAgingSummary>> {
+        let rows: Vec<(CurrencyCode, Decimal, Decimal, Decimal, Decimal, Decimal)> = sqlx::query_as(
+            "SELECT
+                currency,
+                COALESCE(SUM(CASE WHEN due_date >= NOW() THEN balance_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < NOW() AND due_date >= NOW() - INTERVAL '30 days' THEN balance_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < NOW() - INTERVAL '30 days' AND due_date >= NOW() - INTERVAL '60 days' THEN balance_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < NOW() - INTERVAL '60 days' AND due_date >= NOW() - INTERVAL '90 days' THEN balance_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < NOW() - INTERVAL '90 days' THEN balance_due ELSE 0 END), 0)
+             FROM invoices
+             WHERE status NOT IN ('draft', 'paid', 'voided', 'written_off', 'cancelled')
+               AND balance_due > 0
+             GROUP BY currency
+             ORDER BY currency",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+
+        let as_of_date = Utc::now();
+        let mut out = std::collections::BTreeMap::new();
+        for (currency, current, days_1_30, days_31_60, days_61_90, days_over_90) in rows {
+            out.insert(
+                currency,
+                ArAgingSummary {
+                    current,
+                    days_1_30,
+                    days_31_60,
+                    days_61_90,
+                    days_over_90,
+                    total: current + days_1_30 + days_31_60 + days_61_90 + days_over_90,
+                    as_of_date,
+                },
+            );
+        }
+        Ok(out)
     }
 
     pub async fn get_customer_aging_async(
@@ -876,13 +957,58 @@ impl PgAccountsReceivableRepository {
         let notes = Some(format!("Sent {} dunning letter", letter_type));
         let performed_by = sent_by.map(|s| s.to_string());
 
-        let customer_id: Uuid =
-            sqlx::query_scalar("SELECT customer_id FROM invoices WHERE id = $1 FOR UPDATE")
-                .bind(invoice_id)
-                .fetch_optional(tx.as_mut())
-                .await
-                .map_err(map_db_error)?
-                .ok_or(CommerceError::NotFound)?;
+        let (customer_id, invoice_status, balance_due, due_date, current_coll_str): (
+            Uuid,
+            String,
+            Decimal,
+            DateTime<Utc>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT customer_id, status, balance_due, due_date, collection_status FROM invoices WHERE id = $1 FOR UPDATE",
+        )
+        .bind(invoice_id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .ok_or(CommerceError::NotFound)?;
+
+        if !matches!(
+            invoice_status.as_str(),
+            "sent" | "viewed" | "overdue" | "partially_paid" | "disputed"
+        ) {
+            return Err(CommerceError::Conflict(format!(
+                "Cannot send dunning letter for invoice {invoice_id} in status {invoice_status}"
+            )));
+        }
+        if balance_due <= Decimal::ZERO {
+            return Err(CommerceError::Conflict(
+                "Cannot send dunning letter for invoice with no balance due".into(),
+            ));
+        }
+        if due_date >= now {
+            return Err(CommerceError::ValidationError(
+                "Cannot send dunning letter for invoice that is not yet past due".into(),
+            ));
+        }
+        let rank = |status: CollectionStatus| -> Option<u8> {
+            match status {
+                CollectionStatus::None => Some(0),
+                CollectionStatus::Reminder1Sent => Some(1),
+                CollectionStatus::Reminder2Sent => Some(2),
+                CollectionStatus::Reminder3Sent => Some(3),
+                CollectionStatus::InCollections | CollectionStatus::SentToAgency => Some(4),
+                _ => None,
+            }
+        };
+        if let Some(cur_str) = current_coll_str.as_deref()
+            && let Ok(cur_status) = cur_str.parse::<CollectionStatus>()
+            && let (Some(cur_rank), Some(next_rank)) = (rank(cur_status), rank(new_status))
+            && next_rank < cur_rank
+        {
+            return Err(CommerceError::Conflict(format!(
+                "Cannot regress dunning status from {cur_status} to {new_status}"
+            )));
+        }
 
         let updated = sqlx::query(
             "UPDATE invoices SET last_dunning_date = NOW(), dunning_count = COALESCE(dunning_count, 0) + 1, collection_status = $1
@@ -952,13 +1078,14 @@ impl PgAccountsReceivableRepository {
 
     pub async fn create_write_off_async(&self, input: CreateWriteOff) -> Result<WriteOff> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let result = Self::create_write_off_tx(&mut tx, input).await?;
+        let result = Self::create_write_off_tx(&mut tx, &self.pool, input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
     }
 
     pub(super) async fn create_write_off_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &PgPool,
         input: CreateWriteOff,
     ) -> Result<WriteOff> {
         if input.amount <= Decimal::ZERO {
@@ -1026,6 +1153,20 @@ impl PgAccountsReceivableRepository {
         .map_err(map_db_error)?;
 
         Self::recalculate_invoice_tx(tx, input.invoice_id).await?;
+        let gl_journal_entry_id =
+            if super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
+                .await?
+                .is_some()
+            {
+                Some(
+                    super::general_ledger::PgGeneralLedgerRepository::new(pool.clone())
+                        .auto_post_write_off_tx(tx, id)
+                        .await?
+                        .id,
+                )
+            } else {
+                None
+            };
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -1057,7 +1198,7 @@ impl PgAccountsReceivableRepository {
             approved_by: input.approved_by,
             approved_at,
             reversed_at: None,
-            gl_journal_entry_id: None,
+            gl_journal_entry_id,
             created_at: now,
         })
     }
@@ -1253,15 +1394,51 @@ impl PgAccountsReceivableRepository {
             return Err(CommerceError::NotFound);
         }
 
+        let currency = if let Some(orig_inv_id) = input.original_invoice_id {
+            let orig_row: Option<(Uuid, String, String, Decimal, CurrencyCode)> = sqlx::query_as(
+                "SELECT customer_id, status, invoice_type, total, currency FROM invoices WHERE id = $1 FOR UPDATE",
+            )
+            .bind(orig_inv_id)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            let Some((owner, status, invoice_type, orig_total, inv_currency)) = orig_row else {
+                return Err(CommerceError::NotFound);
+            };
+            if owner != input.customer_id
+                || matches!(status.as_str(), "draft" | "voided" | "cancelled" | "written_off")
+                || matches!(invoice_type.as_str(), "credit_memo" | "proforma")
+            {
+                return Err(CommerceError::ValidationError(
+                    "Credit memo requires an issued, live invoice belonging to its customer".into(),
+                ));
+            }
+            let already_credited: Decimal = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(amount), 0) FROM ar_credit_memos WHERE original_invoice_id = $1 AND status <> 'voided'",
+            )
+            .bind(orig_inv_id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            if already_credited + input.amount > orig_total {
+                return Err(CommerceError::ValidationError(
+                    "Total credit memos exceed the original invoice value".into(),
+                ));
+            }
+            inv_currency
+        } else {
+            resolve_currency_with_executor(None, tx.as_mut()).await?
+        };
+
         let id = Uuid::new_v4();
         let now = Utc::now();
         let credit_memo_number = generate_credit_memo_number();
 
         sqlx::query(
             "INSERT INTO ar_credit_memos (id, credit_memo_number, customer_id, original_invoice_id,
-                reason, amount, applied_amount, unapplied_amount, status, notes, issue_date,
+                reason, amount, applied_amount, unapplied_amount, currency, status, notes, issue_date,
                 created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, 0, $7, 'open', $8, $9, $10, $11)",
+             VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, 'open', $9, $10, $11, $12)",
         )
         .bind(id)
         .bind(&credit_memo_number)
@@ -1270,6 +1447,7 @@ impl PgAccountsReceivableRepository {
         .bind(input.reason.to_string())
         .bind(input.amount)
         .bind(input.amount)
+        .bind(currency)
         .bind(input.notes.clone())
         .bind(to_date(now))
         .bind(now)
@@ -1322,7 +1500,7 @@ impl PgAccountsReceivableRepository {
     ) -> Result<Option<CreditMemo>> {
         let row = sqlx::query_as::<_, CreditMemoRow>(
             "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount,
-                    applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id,
+                    applied_amount, unapplied_amount, currency, status, notes, issue_date, gl_journal_entry_id,
                     created_at, updated_at
              FROM ar_credit_memos WHERE id = $1",
         )
@@ -1340,7 +1518,7 @@ impl PgAccountsReceivableRepository {
     ) -> Result<Option<CreditMemo>> {
         let row = sqlx::query_as::<_, CreditMemoRow>(
             "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount,
-                    applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id,
+                    applied_amount, unapplied_amount, currency, status, notes, issue_date, gl_journal_entry_id,
                     created_at, updated_at
              FROM ar_credit_memos WHERE credit_memo_number = $1",
         )
@@ -1358,7 +1536,7 @@ impl PgAccountsReceivableRepository {
     ) -> Result<Vec<CreditMemo>> {
         let mut builder = QueryBuilder::<Postgres>::new(
             "SELECT id, credit_memo_number, customer_id, original_invoice_id, reason, amount,
-                    applied_amount, unapplied_amount, status, notes, issue_date, gl_journal_entry_id,
+                    applied_amount, unapplied_amount, currency, status, notes, issue_date, gl_journal_entry_id,
                     created_at, updated_at
              FROM ar_credit_memos WHERE 1=1",
         );
@@ -1455,17 +1633,26 @@ impl PgAccountsReceivableRepository {
         // Lock the invoice row too: the memo FOR UPDATE above only serializes
         // applications of the SAME memo. Two DIFFERENT memos applied to the same
         // invoice would otherwise both read a stale balance and over-apply. Also
-        // read the status: a credit memo must not be applied to a terminal invoice.
-        let (balance_due, invoice_status): (Decimal, String) =
-            sqlx::query_as("SELECT balance_due, status FROM invoices WHERE id = $1 FOR UPDATE")
-                .bind(input.invoice_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
+        // read the status and currency: a credit memo must not be applied to a
+        // terminal invoice or across currencies.
+        let (balance_due, invoice_status, invoice_currency): (Decimal, String, CurrencyCode) =
+            sqlx::query_as(
+                "SELECT balance_due, status, currency FROM invoices WHERE id = $1 FOR UPDATE",
+            )
+            .bind(input.invoice_id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
         if matches!(invoice_status.as_str(), "voided" | "cancelled" | "written_off") {
             return Err(CommerceError::ValidationError(format!(
                 "Cannot apply credit memo to invoice {} with status {invoice_status}",
                 input.invoice_id
+            )));
+        }
+        if invoice_currency != cm.currency {
+            return Err(CommerceError::ValidationError(format!(
+                "Credit memo currency ({}) does not match invoice currency ({invoice_currency})",
+                cm.currency
             )));
         }
         if input.amount > balance_due {
@@ -1623,7 +1810,7 @@ impl PgAccountsReceivableRepository {
         input: ApplyPaymentToInvoices,
     ) -> Result<Vec<ArPaymentApplication>> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let result = super::ar_settlement::apply_payment(&mut tx, &input).await?;
+        let result = super::ar_settlement::apply_payment(&mut tx, &self.pool, &input).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
     }
@@ -1646,7 +1833,7 @@ impl PgAccountsReceivableRepository {
 
     pub async fn unapply_payment_async(&self, application_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::ar_settlement::unapply_payment(&mut tx, application_id).await?;
+        super::ar_settlement::unapply_payment(&mut tx, &self.pool, application_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(())
     }
@@ -1767,6 +1954,16 @@ impl PgAccountsReceivableRepository {
 impl AccountsReceivableRepository for PgAccountsReceivableRepository {
     fn get_aging_summary(&self) -> Result<ArAgingSummary> {
         block_on(self.get_aging_summary_async())
+    }
+
+    fn get_aging_summary_for_currency(&self, currency: CurrencyCode) -> Result<ArAgingSummary> {
+        block_on(self.get_aging_summary_for_currency_async(currency))
+    }
+
+    fn get_aging_summary_by_currency(
+        &self,
+    ) -> Result<std::collections::BTreeMap<CurrencyCode, ArAgingSummary>> {
+        block_on(self.get_aging_summary_by_currency_async())
     }
 
     fn get_customer_aging(&self, customer_id: Uuid) -> Result<Option<CustomerArAging>> {

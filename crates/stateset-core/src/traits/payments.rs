@@ -1,6 +1,8 @@
 //! Payment, subscription, currency, tax, fraud, payment-obligation, and prepayment repositories.
 
 use super::*;
+use crate::{ChangeSubscriptionPlan, CommerceError};
+use rust_decimal::Decimal;
 
 /// Payment repository trait
 #[auto_impl::auto_impl(&, Box, Arc)]
@@ -63,6 +65,16 @@ pub trait PaymentRepository: Send + Sync {
 
     /// Mark payment as completed (paid)
     fn mark_completed(&self, id: PaymentId) -> Result<Payment>;
+
+    /// Capture a payment (full when `amount` is `None`, or partial when `Some(amt)`).
+    fn capture(&self, id: PaymentId, amount: Option<Decimal>) -> Result<Payment> {
+        if amount.is_some() {
+            return Err(CommerceError::ValidationError(
+                "This backend does not support partial payment capture".into(),
+            ));
+        }
+        self.mark_completed(id)
+    }
 
     /// Mark payment as failed
     fn mark_failed(&self, id: PaymentId, reason: &str, code: Option<&str>) -> Result<Payment>;
@@ -193,6 +205,17 @@ pub trait SubscriptionRepository: Send + Sync {
     ) -> Result<Subscription>;
     /// Resume a paused subscription
     fn resume_subscription(&self, id: SubscriptionId) -> Result<Subscription>;
+    /// Change a subscription's plan (immediately with optional proration, or
+    /// scheduled for the next renewal via `pending_plan_id`).
+    fn change_plan(
+        &self,
+        _id: SubscriptionId,
+        _input: ChangeSubscriptionPlan,
+    ) -> Result<Subscription> {
+        Err(crate::CommerceError::ValidationError(
+            "This backend does not support subscription plan changes".into(),
+        ))
+    }
 
     /// Create a billing cycle
     fn create_billing_cycle(&self, input: CreateBillingCycle) -> Result<BillingCycle>;
@@ -269,6 +292,29 @@ pub trait CurrencyRepository: Send + Sync {
 
     /// Set an exchange rate
     fn set_rate(&self, input: SetExchangeRate) -> Result<ExchangeRate>;
+
+    /// Set an effective-dated exchange rate (historical or spot).
+    ///
+    /// Always records an entry in `exchange_rate_history` at `rate_at` and only
+    /// updates the live spot quote when `rate_at` is at least as recent as the
+    /// stored spot quote.
+    fn set_rate_at(
+        &self,
+        input: SetExchangeRate,
+        _rate_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ExchangeRate> {
+        self.set_rate(input)
+    }
+
+    /// Look up the effective exchange rate between two currencies on or before `as_of`.
+    fn get_rate_as_of(
+        &self,
+        from: Currency,
+        to: Currency,
+        _as_of: chrono::NaiveDate,
+    ) -> Result<Option<ExchangeRate>> {
+        self.get_rate(from, to)
+    }
 
     /// Set multiple exchange rates at once
     fn set_rates(&self, rates: Vec<SetExchangeRate>) -> Result<Vec<ExchangeRate>>;

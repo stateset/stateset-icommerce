@@ -31,21 +31,111 @@ const RENEWAL_INTERVAL: Duration = Duration::from_secs(3600);
 const TRACEABILITY_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 
 // ---------------------------------------------------------------------------
+// SubscriptionBiller (plug-in for BillingTickJob & SubscriptionRenewalJob)
+// ---------------------------------------------------------------------------
+
+/// Hook that executes real subscription renewal and dunning work when
+/// [`BillingTickJob`] or [`SubscriptionRenewalJob`] runs.
+pub trait SubscriptionBiller: Send + Sync {
+    /// Claim and process up to `limit` subscriptions due at `now`.
+    /// Returns structured counters (`renewed`, `dunning_retried`, `expired`, etc.).
+    fn process_due(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        limit: u32,
+    ) -> Result<serde_json::Value, String>;
+}
+
+type BillFn =
+    dyn Fn(chrono::DateTime<chrono::Utc>, u32) -> Result<serde_json::Value, String> + Send + Sync;
+
+/// A [`SubscriptionBiller`] built from a closure.
+pub struct FnSubscriptionBiller {
+    process_due: Box<BillFn>,
+}
+
+impl FnSubscriptionBiller {
+    /// Wrap a due-subscription billing callback.
+    pub fn new<F>(process_due: F) -> Self
+    where
+        F: Fn(chrono::DateTime<chrono::Utc>, u32) -> Result<serde_json::Value, String>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self { process_due: Box::new(process_due) }
+    }
+}
+
+impl std::fmt::Debug for FnSubscriptionBiller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FnSubscriptionBiller").finish_non_exhaustive()
+    }
+}
+
+impl SubscriptionBiller for FnSubscriptionBiller {
+    fn process_due(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        limit: u32,
+    ) -> Result<serde_json::Value, String> {
+        (self.process_due)(now, limit)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // BillingTickJob
 // ---------------------------------------------------------------------------
 
-/// Periodically checks for billing events that need processing.
-#[derive(Debug, Clone)]
+/// Periodically checks for billing events that need processing and executes
+/// subscription renewals/dunning when wired with a [`SubscriptionBiller`].
+#[derive(Clone)]
 pub struct BillingTickJob {
     /// How often to check for billing events.
     pub check_interval: Duration,
+    /// Maximum subscriptions processed per tick.
+    pub batch_size: u32,
+    /// Optional billing worker callback.
+    pub biller: Option<Arc<dyn SubscriptionBiller>>,
+}
+
+impl std::fmt::Debug for BillingTickJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BillingTickJob")
+            .field("check_interval", &self.check_interval)
+            .field("batch_size", &self.batch_size)
+            .field("has_biller", &self.biller.is_some())
+            .finish()
+    }
 }
 
 impl BillingTickJob {
     /// Create a billing tick job with the default interval (1 hour).
     #[must_use]
     pub const fn new() -> Self {
-        Self { check_interval: BILLING_INTERVAL }
+        Self { check_interval: BILLING_INTERVAL, batch_size: 100, biller: None }
+    }
+
+    /// Attach a [`SubscriptionBiller`] so each tick charges due renewals and
+    /// processes dunning retries.
+    #[must_use]
+    pub fn with_biller(mut self, biller: Arc<dyn SubscriptionBiller>) -> Self {
+        self.biller = Some(biller);
+        self
+    }
+
+    /// Override the tick interval.
+    #[must_use]
+    pub const fn with_interval(mut self, interval: Duration) -> Self {
+        self.check_interval = interval;
+        self
+    }
+
+    /// Override the maximum subscriptions processed per tick.
+    #[must_use]
+    pub const fn with_batch_size(mut self, batch_size: u32) -> Self {
+        self.batch_size = batch_size;
+        self
     }
 
     /// Create a [`JobDefinition`] for this built-in.
@@ -65,8 +155,20 @@ impl Default for BillingTickJob {
 }
 
 impl JobHandler for BillingTickJob {
-    fn execute<'a>(&'a self, _ctx: &'a JobContext) -> BoxFuture<'a, Result<JobOutput, JobError>> {
-        Box::pin(async { Ok(JobOutput::new("billing tick completed")) })
+    fn execute<'a>(&'a self, ctx: &'a JobContext) -> BoxFuture<'a, Result<JobOutput, JobError>> {
+        let biller = self.biller.clone();
+        let batch_size = self.batch_size;
+        let now = ctx.scheduled_at;
+        Box::pin(async move {
+            match biller {
+                Some(biller) => {
+                    let data =
+                        biller.process_due(now, batch_size).map_err(JobError::ExecutionFailed)?;
+                    Ok(JobOutput::with_data("billing tick completed", data))
+                }
+                None => Ok(JobOutput::new("billing tick completed")),
+            }
+        })
     }
 
     fn name(&self) -> &'static str {
@@ -256,18 +358,41 @@ impl JobHandler for LowStockAlertJob {
 // SubscriptionRenewalJob
 // ---------------------------------------------------------------------------
 
-/// Checks for subscriptions due for renewal within a lookahead window.
-#[derive(Debug, Clone)]
+/// Checks for subscriptions due for renewal within a lookahead window and
+/// processes due renewals when wired with a [`SubscriptionBiller`].
+#[derive(Clone)]
 pub struct SubscriptionRenewalJob {
     /// How far ahead to look for subscriptions due for renewal.
     pub lookahead: Duration,
+    /// Maximum subscriptions processed per run.
+    pub batch_size: u32,
+    /// Optional billing worker callback.
+    pub biller: Option<Arc<dyn SubscriptionBiller>>,
+}
+
+impl std::fmt::Debug for SubscriptionRenewalJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubscriptionRenewalJob")
+            .field("lookahead", &self.lookahead)
+            .field("batch_size", &self.batch_size)
+            .field("has_biller", &self.biller.is_some())
+            .finish()
+    }
 }
 
 impl SubscriptionRenewalJob {
     /// Create a subscription renewal job with default lookahead (24 hours).
     #[must_use]
     pub const fn new() -> Self {
-        Self { lookahead: Duration::from_secs(24 * 3600) }
+        Self { lookahead: Duration::from_secs(24 * 3600), batch_size: 100, biller: None }
+    }
+
+    /// Attach a [`SubscriptionBiller`] so renewal runs execute real charges and
+    /// dunning retries.
+    #[must_use]
+    pub fn with_biller(mut self, biller: Arc<dyn SubscriptionBiller>) -> Self {
+        self.biller = Some(biller);
+        self
     }
 
     /// Create a [`JobDefinition`] for this built-in.
@@ -294,9 +419,20 @@ impl Default for SubscriptionRenewalJob {
 }
 
 impl JobHandler for SubscriptionRenewalJob {
-    fn execute<'a>(&'a self, _ctx: &'a JobContext) -> BoxFuture<'a, Result<JobOutput, JobError>> {
+    fn execute<'a>(&'a self, ctx: &'a JobContext) -> BoxFuture<'a, Result<JobOutput, JobError>> {
         let lookahead_hours = self.lookahead.as_secs() / 3600;
+        let biller = self.biller.clone();
+        let batch_size = self.batch_size;
+        let now = ctx.scheduled_at;
         Box::pin(async move {
+            if let Some(biller) = biller {
+                let mut data =
+                    biller.process_due(now, batch_size).map_err(JobError::ExecutionFailed)?;
+                if let Some(map) = data.as_object_mut() {
+                    map.insert("lookahead_hours".into(), serde_json::json!(lookahead_hours));
+                }
+                return Ok(JobOutput::with_data("subscription renewal check completed", data));
+            }
             Ok(JobOutput::with_data(
                 "subscription renewal check completed",
                 serde_json::json!({

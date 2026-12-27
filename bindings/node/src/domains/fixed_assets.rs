@@ -493,6 +493,7 @@ impl FixedAssets {
                         input.depreciation_expense_account_id,
                         "depreciation_expense_account_id",
                     )?,
+                    ..Default::default()
                 },
             )
             .map_err(|e| wrap(ErrCode::Internal, "Failed to update fixed asset", e))?;

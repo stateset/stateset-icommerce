@@ -22,7 +22,7 @@ pub(super) async fn post(
         )
         .await?
     {
-        return Ok(existing);
+        return crate::rules::general_ledger::ensure_auto_post_reusable(existing);
     }
     let config = super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
         .await?
@@ -64,14 +64,27 @@ pub(super) async fn post(
                 .await?;
         lines = crate::ledger_posting::credit_memo_lines(&original_entry, amount)?;
         let credited: Decimal = sqlx::query_scalar("SELECT COALESCE(SUM(amount),0) FROM ar_credit_memos WHERE original_invoice_id = $1 AND status != 'voided'").bind(invoice).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
+        let cancelled_deferred: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(e.total_debits), 0) FROM gl_journal_entries e
+             JOIN revenue_contracts c ON c.id = e.source_document_id
+             WHERE c.invoice_id = $1
+               AND e.source_document_type = 'revenue_contract_cancellation'
+               AND e.status = 'posted'",
+        )
+        .bind(invoice)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
         let original_total: rust_decimal::Decimal =
             original_entry.lines.iter().filter_map(|line| line.transaction_debit_amount).sum();
-        if credited > original_total {
-            return Err(invalid("Total credit memos exceed the original invoice value"));
+        if credited + cancelled_deferred > original_total {
+            return Err(invalid(
+                "Total credit memos and contract cancellations exceed the original invoice value",
+            ));
         }
 
         let deferred = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM revenue_contracts WHERE invoice_id = $1 LIMIT 1",
+            "SELECT id FROM revenue_contracts WHERE invoice_id = $1 AND status != 'cancelled' LIMIT 1",
         )
         .bind(invoice)
         .fetch_optional(tx.as_mut())

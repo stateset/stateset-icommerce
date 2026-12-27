@@ -117,6 +117,23 @@ pub(crate) struct ApPaymentResponse {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub(crate) struct ApPaymentListResponse {
+    pub payments: Vec<ApPaymentResponse>,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ApPaymentFilterParams {
+    pub supplier_id: Option<String>,
+    /// One of `pending`, `processed`, `cleared`, `voided`, `failed`.
+    pub status: Option<String>,
+    pub payment_method: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 pub(crate) struct CreateApPaymentRunRequest {
     /// RFC 3339 payment date.
@@ -156,6 +173,24 @@ pub(crate) struct ApAgingResponse {
     pub days_61_90: String,
     pub days_over_90: String,
     pub total: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ApAgingParams {
+    /// Optional ISO-4217 currency code to filter aging to a single denomination (e.g. `USD`, `EUR`).
+    pub currency: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub(crate) struct ApAgingCurrencyEntry {
+    pub currency: String,
+    pub aging: ApAgingResponse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub(crate) struct ApAgingByCurrencyResponse {
+    pub currencies: Vec<ApAgingCurrencyEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, IntoParams)]
@@ -264,13 +299,18 @@ pub fn router() -> Router<AppState> {
         .route("/ap/bills/{id}/dispute", post(dispute_bill))
         .route("/ap/bills/{id}/resolve-dispute", post(resolve_bill_dispute))
         .route("/ap/bills/{id}/three-way-match", get(three_way_match_bill))
-        .route("/ap/payments", post(create_payment))
+        .route("/ap/payments", post(create_payment).get(list_payments))
+        .route("/ap/payments/{id}", get(get_payment))
+        .route("/ap/payments/{id}/process", post(process_payment))
+        .route("/ap/payments/{id}/clear", post(clear_payment))
+        .route("/ap/payments/{id}/fail", post(fail_payment))
         .route("/ap/payments/{id}/void", post(void_payment))
         .route("/ap/payment-runs", post(create_payment_run))
         .route("/ap/payment-runs/{id}/approve", post(approve_payment_run))
         .route("/ap/payment-runs/{id}/process", post(process_payment_run))
         .route("/ap/payment-runs/{id}/cancel", post(cancel_payment_run))
         .route("/ap/aging", get(aging))
+        .route("/ap/aging/by-currency", get(aging_by_currency))
 }
 
 // ============================================================================
@@ -577,6 +617,130 @@ pub(crate) async fn create_payment(
         .await
 }
 
+#[utoipa::path(get, operation_id = "ap_list_payments", path = "/api/v1/ap/payments", tag = "accounts_payable",
+    params(ApPaymentFilterParams),
+    responses((status = 200, body = ApPaymentListResponse), (status = 400, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn list_payments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<ApPaymentFilterParams>,
+) -> Result<Json<ApPaymentListResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let supplier_id = params
+                .supplier_id
+                .as_deref()
+                .map(|s| parse_id::<Uuid>(s, "supplier_id"))
+                .transpose()?;
+            let status = params.status.as_deref().map(|s| parse_id(s, "status")).transpose()?;
+            let payment_method = params
+                .payment_method
+                .as_deref()
+                .map(|s| parse_id(s, "payment_method"))
+                .transpose()?;
+            let base = stateset_core::BillPaymentFilter {
+                supplier_id,
+                status,
+                payment_method,
+                ..Default::default()
+            };
+            let total = c.accounts_payable().count_payments(base.clone())?;
+            let filter = stateset_core::BillPaymentFilter {
+                limit: Some(params.limit.unwrap_or(50).clamp(1, 200)),
+                offset: Some(params.offset.unwrap_or(0)),
+                ..base
+            };
+            let payments = c.accounts_payable().list_payments(filter)?;
+            Ok(Json(ApPaymentListResponse {
+                payments: payments.iter().map(payment_resp).collect(),
+                total,
+            }))
+        })
+        .await
+}
+
+#[utoipa::path(get, operation_id = "ap_get_payment", path = "/api/v1/ap/payments/{id}", tag = "accounts_payable",
+    params(("id" = String, Path, description = "Payment ID")),
+    responses((status = 200, body = ApPaymentResponse), (status = 404, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn get_payment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApPaymentResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let payment = c
+                .accounts_payable()
+                .get_payment(id)?
+                .ok_or_else(|| HttpError::NotFound(format!("Payment {id} not found")))?;
+            Ok(Json(payment_resp(&payment)))
+        })
+        .await
+}
+
+#[utoipa::path(post, operation_id = "ap_process_payment", path = "/api/v1/ap/payments/{id}/process", tag = "accounts_payable",
+    params(("id" = String, Path, description = "Payment ID")),
+    responses((status = 200, body = ApPaymentResponse), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn process_payment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApPaymentResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            Ok(Json(payment_resp(&c.accounts_payable().process_payment(id)?)))
+        })
+        .await
+}
+
+#[utoipa::path(post, operation_id = "ap_clear_payment", path = "/api/v1/ap/payments/{id}/clear", tag = "accounts_payable",
+    params(("id" = String, Path, description = "Payment ID")),
+    responses((status = 200, body = ApPaymentResponse), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn clear_payment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApPaymentResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            Ok(Json(payment_resp(&c.accounts_payable().clear_payment(id)?)))
+        })
+        .await
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default, ToSchema)]
+pub(crate) struct FailApPaymentRequest {
+    pub reason: Option<String>,
+}
+
+#[utoipa::path(post, operation_id = "ap_fail_payment", path = "/api/v1/ap/payments/{id}/fail", tag = "accounts_payable",
+    request_body = Option<FailApPaymentRequest>,
+    params(("id" = String, Path, description = "Payment ID")),
+    responses((status = 200, body = ApPaymentResponse), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn fail_payment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    req: Option<Json<FailApPaymentRequest>>,
+) -> Result<Json<ApPaymentResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    let reason = req.and_then(|Json(r)| r.reason);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            Ok(Json(payment_resp(&c.accounts_payable().fail_payment(id, reason.as_deref())?)))
+        })
+        .await
+}
+
 #[utoipa::path(post, operation_id = "ap_void_payment", path = "/api/v1/ap/payments/{id}/void", tag = "accounts_payable",
     params(("id" = String, Path, description = "Payment ID")),
     responses((status = 200, body = ApPaymentResponse), (status = 409, body = ErrorBody)))]
@@ -688,16 +852,24 @@ pub(crate) async fn cancel_payment_run(
 // ============================================================================
 
 #[utoipa::path(get, operation_id = "ap_aging", path = "/api/v1/ap/aging", tag = "accounts_payable",
-    responses((status = 200, body = ApAgingResponse)))]
+    params(ApAgingParams),
+    responses((status = 200, body = ApAgingResponse), (status = 400, body = ErrorBody)))]
 #[tracing::instrument(skip(state, headers))]
 pub(crate) async fn aging(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(params): Query<ApAgingParams>,
 ) -> Result<Json<ApAgingResponse>, HttpError> {
     let tid = tenant_id_from_headers(&headers);
     state
         .run_blocking(tid.as_deref(), move |c| {
-            let a = c.accounts_payable().get_aging_summary()?;
+            let a = match params.currency.as_deref() {
+                Some(code) => {
+                    let currency = parse_id(code, "currency")?;
+                    c.accounts_payable().get_aging_summary_for_currency(currency)?
+                }
+                None => c.accounts_payable().get_aging_summary()?,
+            };
             Ok(Json(ApAgingResponse {
                 current: a.current.to_string(),
                 days_1_30: a.days_1_30.to_string(),
@@ -706,6 +878,36 @@ pub(crate) async fn aging(
                 days_over_90: a.days_over_90.to_string(),
                 total: a.total.to_string(),
             }))
+        })
+        .await
+}
+
+#[utoipa::path(get, operation_id = "ap_aging_by_currency", path = "/api/v1/ap/aging/by-currency", tag = "accounts_payable",
+    responses((status = 200, body = ApAgingByCurrencyResponse)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn aging_by_currency(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<ApAgingByCurrencyResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let map = c.accounts_payable().get_aging_summary_by_currency()?;
+            let currencies = map
+                .into_iter()
+                .map(|(currency, a)| ApAgingCurrencyEntry {
+                    currency: currency.to_string(),
+                    aging: ApAgingResponse {
+                        current: a.current.to_string(),
+                        days_1_30: a.days_1_30.to_string(),
+                        days_31_60: a.days_31_60.to_string(),
+                        days_61_90: a.days_61_90.to_string(),
+                        days_over_90: a.days_over_90.to_string(),
+                        total: a.total.to_string(),
+                    },
+                })
+                .collect();
+            Ok(Json(ApAgingByCurrencyResponse { currencies }))
         })
         .await
 }

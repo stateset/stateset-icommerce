@@ -124,6 +124,9 @@ pub(crate) struct ReceiptResponse {
     pub expected_quantity: String,
     pub received_quantity: String,
     pub put_away_quantity: String,
+    pub freight_cost: String,
+    pub duty_cost: String,
+    pub other_landed_cost: String,
     pub created_at: String,
 }
 
@@ -144,6 +147,7 @@ pub(crate) struct ReceiptItemResponse {
     pub received_quantity: String,
     pub rejected_quantity: String,
     pub unit_cost: Option<String>,
+    pub allocated_landed_cost: String,
     pub lot_number: Option<String>,
     pub status: String,
 }
@@ -191,6 +195,9 @@ fn receipt_resp(r: &stateset_core::Receipt) -> ReceiptResponse {
         expected_quantity: r.expected_quantity.to_string(),
         received_quantity: r.received_quantity.to_string(),
         put_away_quantity: r.put_away_quantity.to_string(),
+        freight_cost: r.freight_cost.to_string(),
+        duty_cost: r.duty_cost.to_string(),
+        other_landed_cost: r.other_landed_cost.to_string(),
         created_at: r.created_at.to_rfc3339(),
     }
 }
@@ -206,6 +213,7 @@ fn receipt_item_resp(i: &stateset_core::ReceiptItem) -> ReceiptItemResponse {
         received_quantity: i.received_quantity.to_string(),
         rejected_quantity: i.rejected_quantity.to_string(),
         unit_cost: i.unit_cost.map(|c| c.to_string()),
+        allocated_landed_cost: i.allocated_landed_cost.to_string(),
         lot_number: i.lot_number.clone(),
         status: i.status.to_string(),
     }

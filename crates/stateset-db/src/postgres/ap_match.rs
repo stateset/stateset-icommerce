@@ -61,8 +61,8 @@ pub(super) async fn approve(
                 received_quantity: received - rejected,
             })
             .collect::<Vec<_>>();
-        let lines=sqlx::query_as::<_, (Uuid, Option<Uuid>, String, Decimal, Decimal)>("SELECT i.id,i.po_line_id,i.description,i.quantity,i.unit_price FROM ap_bill_items i JOIN ap_bills b ON b.id=i.bill_id WHERE b.purchase_order_id=$1 AND (b.id=$2 OR b.status IN ('approved','partially_paid','paid','overdue') OR (b.status='disputed' AND b.disputed_from_status NOT IN ('draft','pending'))) ORDER BY b.id,i.line_number").bind(po).bind(bill).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
-        let lines = lines
+        let current_lines=sqlx::query_as::<_, (Uuid, Option<Uuid>, String, Decimal, Decimal)>("SELECT i.id,i.po_line_id,i.description,i.quantity,i.unit_price FROM ap_bill_items i WHERE i.bill_id=$1 ORDER BY i.line_number").bind(bill).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
+        let current_lines = current_lines
             .into_iter()
             .map(|(id, po_line_id, description, quantity, unit_price)| MatchBillLine {
                 id,
@@ -72,7 +72,18 @@ pub(super) async fn approve(
                 unit_price,
             })
             .collect::<Vec<_>>();
-        result = perform_three_way_match_values(&purchases, &receipts, &lines, Decimal::ZERO);
+        let prior_rows=sqlx::query_as::<_, (Uuid, Decimal)>("SELECT i.po_line_id,i.quantity FROM ap_bill_items i JOIN ap_bills b ON b.id=i.bill_id WHERE b.purchase_order_id=$1 AND b.id!=$2 AND i.po_line_id IS NOT NULL AND (b.status IN ('approved','partially_paid','paid','overdue') OR (b.status='disputed' AND b.disputed_from_status NOT IN ('draft','pending')))").bind(po).bind(bill).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
+        let mut prior_billed_by_po_line = std::collections::HashMap::<Uuid, Decimal>::new();
+        for (po_line_id, qty) in prior_rows {
+            *prior_billed_by_po_line.entry(po_line_id).or_insert(Decimal::ZERO) += qty;
+        }
+        result = perform_three_way_match_with_prior(
+            &purchases,
+            &receipts,
+            &current_lines,
+            &prior_billed_by_po_line,
+            Decimal::ZERO,
+        );
         if !matches!(result.match_status, MatchStatus::Matched) && override_reason.is_none() {
             return Err(conflict(
                 "Three-way match did not pass; resolve the variance or provide an explicit approval override reason",

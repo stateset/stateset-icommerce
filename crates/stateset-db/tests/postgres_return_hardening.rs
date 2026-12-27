@@ -72,6 +72,34 @@ async fn shipped_order(
         })
         .await
         .expect("create product");
+    if let Some(inv_item) = db.inventory().get_item_by_sku_async(sku).await.expect("lookup sku") {
+        let ship_wh = db
+            .warehouse()
+            .create_warehouse_async(stateset_core::CreateWarehouse {
+                code: format!("SHIP-{}", &Uuid::new_v4().simple().to_string()[..6]),
+                name: "Fulfillment DC".into(),
+                warehouse_type: stateset_core::WarehouseType::Distribution,
+                address: stateset_core::WarehouseAddress {
+                    country: "US".into(),
+                    ..Default::default()
+                },
+                timezone: None,
+            })
+            .await
+            .expect("create fulfillment warehouse")
+            .id;
+        db.inventory()
+            .adjust_async(stateset_core::AdjustInventory {
+                sku: inv_item.sku,
+                location_id: Some(ship_wh),
+                quantity: Decimal::from(quantity),
+                reason: "seed stock for shipped order".into(),
+                reference_type: None,
+                reference_id: None,
+            })
+            .await
+            .expect("seed stock");
+    }
     let order = db
         .orders()
         .create_async(CreateOrder {

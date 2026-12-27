@@ -268,6 +268,13 @@ impl Payments {
                     self.first_route_record(&refusal, json!({ "code": code }))?;
                     last_decline = Some(decision);
                 }
+                ProviderDecision::Voided { .. } => {
+                    self.persist_provider_decision(id, &decision)?;
+                    return Ok(RoutedAuthorization::Decision {
+                        account: Some(route.account.into()),
+                        decision,
+                    });
+                }
                 ProviderDecision::Authorized { reference }
                 | ProviderDecision::Captured { reference }
                 | ProviderDecision::Pending { reference }
@@ -476,8 +483,8 @@ impl Payments {
                 }
                 Ok(refund)
             }
-            ProviderDecision::Authorized { .. } => {
-                Err(invalid("Unexpected authorization during refund"))
+            ProviderDecision::Authorized { .. } | ProviderDecision::Voided { .. } => {
+                Err(invalid("Unexpected authorization or void during refund"))
             }
         }
     }

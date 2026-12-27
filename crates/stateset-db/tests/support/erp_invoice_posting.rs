@@ -83,18 +83,22 @@ pub(crate) fn invoice_posting(db: &dyn Database) {
             ..Default::default()
         })
         .unwrap();
-    db.invoices().send(invoice.id).unwrap();
     assert!(
-        gl.auto_post_invoice(invoice.id).is_err(),
-        "Missing tax account must refuse atomically"
+        db.invoices().send(invoice.id).is_err(),
+        "Missing tax account must refuse atomically on send"
     );
+    assert_eq!(db.invoices().get(invoice.id).unwrap().unwrap().status, InvoiceStatus::Draft);
     assert_eq!(gl.get_account(acct("1100")).unwrap().unwrap().current_balance, dec!(0));
     config.sales_tax_payable_account_id = Some(tax);
     gl.set_auto_posting_config(config.clone()).unwrap();
-    assert!(gl.auto_post_invoice(invoice.id).is_err(), "Shipping also needs an explicit account");
+    assert!(
+        db.invoices().send(invoice.id).is_err(),
+        "Shipping also needs an explicit account on send"
+    );
     config.shipping_revenue_account_id = Some(shipping);
     let saved = gl.set_auto_posting_config(config.clone()).unwrap();
     assert_eq!(saved.sales_tax_payable_account_id, Some(tax));
+    db.invoices().send(invoice.id).unwrap();
     let entry = gl.auto_post_invoice(invoice.id).unwrap();
     let credit = |account| {
         entry
@@ -144,7 +148,6 @@ pub(crate) fn invoice_posting(db: &dyn Database) {
             ..Default::default()
         })
         .unwrap();
-    db.invoices().send(service.id).unwrap();
     assert!(
         db.revenue_recognition()
             .create_contract(make_contract(Some(service.id.into()), dec!(1199)))
@@ -177,6 +180,7 @@ pub(crate) fn invoice_posting(db: &dyn Database) {
         db.revenue_recognition().recognize_period(obligation, period.end_date).is_err(),
         "Recognition must wait for the invoice to fund deferred revenue"
     );
+    db.invoices().send(service.id).unwrap();
     let entry = gl.auto_post_invoice(service.id).unwrap();
     assert!(entry.lines.iter().any(|l| l.account_id == deferred && l.credit_amount == dec!(1200)));
     assert!(!entry.lines.iter().any(|l| l.account_id == acct("4010")));

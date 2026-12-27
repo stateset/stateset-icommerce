@@ -1,9 +1,9 @@
 //! SQLite implementation of currency repository
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use rust_decimal::{Decimal, RoundingStrategy};
 use stateset_core::{
     CommerceError, ConversionResult, ConvertCurrency, Currency, ExchangeRate, ExchangeRateFilter,
@@ -80,6 +80,20 @@ impl SqliteCurrencyRepository {
         tx: &rusqlite::Transaction<'_>,
         input: SetExchangeRate,
     ) -> rusqlite::Result<ExchangeRate> {
+        self.set_rate_at_in_tx(tx, input, Utc::now())
+    }
+
+    pub(super) fn set_rate_at_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: SetExchangeRate,
+        rate_at: DateTime<Utc>,
+    ) -> rusqlite::Result<ExchangeRate> {
+        if input.rate <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Exchange rate must be positive".into(),
+            )));
+        }
         let id = Uuid::new_v4();
         let now = Utc::now();
         let source = input.source.unwrap_or_else(|| "manual".into());
@@ -88,52 +102,68 @@ impl SqliteCurrencyRepository {
         // high-precision rate converts identically on both backends.
         let rate =
             input.rate.round_dp_with_strategy(RATE_SCALE, RoundingStrategy::MidpointAwayFromZero);
+        let rate_at_str = rate_at.to_rfc3339();
+        let now_str = now.to_rfc3339();
 
-        // The current quote and its history record are one publication. A
-        // failed history insert must roll back the upsert, and the returned
-        // quote must be the one this call actually published.
+        // Always record in history with the requested effective timestamp.
+        let history_id = Uuid::new_v4();
         tx.execute(
+            "INSERT INTO exchange_rate_history (id, base_currency, quote_currency, rate, source, rate_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![
+                history_id.to_string(),
+                input.base_currency.code(),
+                input.quote_currency.code(),
+                rate.to_string(),
+                &source,
+                &rate_at_str,
+                &now_str
+            ],
+        )?;
+
+        // Only advance the live spot quote when this rate is at least as recent
+        // as the existing spot quote, so backfilling historical rates never
+        // clobbers current spot pricing.
+        let spot_updated = tx.execute(
             "INSERT INTO exchange_rates (id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (base_currency, quote_currency) DO UPDATE SET
                 rate = excluded.rate,
                 source = excluded.source,
                 rate_at = excluded.rate_at,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at
+             WHERE exchange_rates.source = 'seed' OR excluded.rate_at >= exchange_rates.rate_at",
             params![
                 id.to_string(),
                 input.base_currency.code(),
                 input.quote_currency.code(),
                 rate.to_string(),
                 &source,
-                now.to_rfc3339(),
-                now.to_rfc3339(),
-                now.to_rfc3339()
+                &rate_at_str,
+                &now_str,
+                &now_str
             ],
-        )
-        ?;
-
-        // Record in history
-        tx.execute(
-            "INSERT INTO exchange_rate_history (id, base_currency, quote_currency, rate, source, rate_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
-            params![
-                Uuid::new_v4().to_string(),
-                input.base_currency.code(),
-                input.quote_currency.code(),
-                rate.to_string(),
-                &source,
-                now.to_rfc3339()
-            ],
-        )
-        ?;
-
-        let saved = tx.query_row(
-            "SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
-             FROM exchange_rates WHERE base_currency = ? AND quote_currency = ?",
-            params![input.base_currency.code(), input.quote_currency.code()],
-            Self::row_to_exchange_rate,
         )?;
+
+        let saved = if spot_updated > 0 {
+            tx.query_row(
+                "SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
+                 FROM exchange_rates WHERE base_currency = ? AND quote_currency = ?",
+                params![input.base_currency.code(), input.quote_currency.code()],
+                Self::row_to_exchange_rate,
+            )?
+        } else {
+            ExchangeRate {
+                id: history_id,
+                base_currency: input.base_currency,
+                quote_currency: input.quote_currency,
+                rate,
+                source,
+                rate_at,
+                created_at: now,
+                updated_at: now,
+            }
+        };
 
         let rate_id = saved.id.to_string();
         super::kernel_outbox::record_outbox_fact(
@@ -147,6 +177,7 @@ impl SqliteCurrencyRepository {
                     "base_currency": saved.base_currency.code(),
                     "quote_currency": saved.quote_currency.code(),
                     "rate": saved.rate.to_string(),
+                    "rate_at": saved.rate_at.to_rfc3339(),
                     "source": &saved.source,
                 }),
             },
@@ -406,6 +437,68 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
         with_immediate_transaction(&self.pool, |tx| self.set_rate_in_tx(tx, input.clone()))
     }
 
+    fn set_rate_at(&self, input: SetExchangeRate, rate_at: DateTime<Utc>) -> Result<ExchangeRate> {
+        with_immediate_transaction(&self.pool, |tx| {
+            self.set_rate_at_in_tx(tx, input.clone(), rate_at)
+        })
+    }
+
+    fn get_rate_as_of(
+        &self,
+        from: Currency,
+        to: Currency,
+        as_of: chrono::NaiveDate,
+    ) -> Result<Option<ExchangeRate>> {
+        if from == to {
+            let now = Utc::now();
+            return Ok(Some(ExchangeRate {
+                id: Uuid::nil(),
+                base_currency: from,
+                quote_currency: to,
+                rate: Decimal::ONE,
+                source: "identity".into(),
+                rate_at: now,
+                created_at: now,
+                updated_at: now,
+            }));
+        }
+        let conn = self.pool.get().map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+        let date_str = as_of.to_string();
+        let row = conn
+            .query_row(
+                "SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
+                 FROM (
+                     SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, created_at AS updated_at
+                     FROM exchange_rate_history
+                     WHERE source != 'seed'
+                     UNION ALL
+                     SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
+                     FROM exchange_rates
+                     WHERE source != 'seed'
+                 ) r
+                 WHERE ((base_currency = ?1 AND quote_currency = ?2) OR (base_currency = ?2 AND quote_currency = ?1))
+                   AND substr(CAST(rate_at AS TEXT), 1, 10) <= ?3
+                 ORDER BY rate_at DESC, created_at DESC, id DESC
+                 LIMIT 1",
+                params![from.code(), to.code(), &date_str],
+                Self::row_to_exchange_rate,
+            )
+            .optional()
+            .map_err(map_db_error)?;
+        match row {
+            Some(mut r) if r.base_currency == to && r.quote_currency == from => {
+                if r.rate.is_zero() {
+                    return Ok(None);
+                }
+                r.base_currency = from;
+                r.quote_currency = to;
+                r.rate = Decimal::ONE / r.rate;
+                Ok(Some(r))
+            }
+            other => Ok(other),
+        }
+    }
+
     fn set_rates(&self, rates: Vec<SetExchangeRate>) -> Result<Vec<ExchangeRate>> {
         rates.into_iter().map(|r| self.set_rate(r)).collect()
     }
@@ -474,6 +567,11 @@ impl stateset_core::CurrencyRepository for SqliteCurrencyRepository {
         let mut results: Vec<ExchangeRate> = Vec::with_capacity(rates.len());
 
         for input in &rates {
+            if input.rate <= Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Exchange rate must be positive".into(),
+                ));
+            }
             let id = Uuid::new_v4();
             let source = input.source.clone().unwrap_or_else(|| "manual".into());
 

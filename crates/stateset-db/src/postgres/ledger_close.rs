@@ -14,7 +14,18 @@ pub(super) async fn close(
     period_id: Uuid,
     closed_by: &str,
 ) -> stateset_core::Result<JournalEntry> {
-    close_period(tx, repo, period_id, closed_by, false).await
+    close_period(tx, repo, period_id, closed_by, false, false)
+        .await?
+        .ok_or_else(|| invalid("No net income to close"))
+}
+
+pub(super) async fn close_optional(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &super::general_ledger::PgGeneralLedgerRepository,
+    period_id: Uuid,
+    closed_by: &str,
+) -> stateset_core::Result<Option<JournalEntry>> {
+    close_period(tx, repo, period_id, closed_by, false, true).await
 }
 
 pub(super) async fn reclose(
@@ -23,7 +34,9 @@ pub(super) async fn reclose(
     period_id: Uuid,
     closed_by: &str,
 ) -> stateset_core::Result<JournalEntry> {
-    close_period(tx, repo, period_id, closed_by, true).await
+    close_period(tx, repo, period_id, closed_by, true, false)
+        .await?
+        .ok_or_else(|| invalid("No net income to close"))
 }
 
 async fn close_period(
@@ -32,7 +45,8 @@ async fn close_period(
     period_id: Uuid,
     closed_by: &str,
     replace_closing_entries: bool,
-) -> stateset_core::Result<JournalEntry> {
+    allow_empty: bool,
+) -> stateset_core::Result<Option<JournalEntry>> {
     let (name,status,end) = sqlx::query_as::<_, (String, String, String)>("SELECT period_name, status, CAST(end_date AS TEXT) FROM gl_periods WHERE id = $1 FOR UPDATE").bind(period_id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
     if status != "open" {
         return Err(CommerceError::Conflict("Period must be open to close".into()));
@@ -41,7 +55,7 @@ async fn close_period(
         let existing = sqlx::query_scalar::<_, Uuid>("SELECT id FROM gl_journal_entries WHERE source_document_type = 'period_close' AND source_document_id = $1 AND status = 'posted' ORDER BY id FOR UPDATE")
             .bind(period_id).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
         for id in existing {
-            repo.void_entry_tx(tx, id).await?;
+            repo.void_internal_entry_tx(tx, id).await?;
         }
     }
     let existing = sqlx::query_scalar::<_, Uuid>("SELECT id FROM gl_journal_entries WHERE source_document_type = 'period_close' AND source_document_id = $1 AND status != 'voided' LIMIT 1").bind(period_id).fetch_optional(tx.as_mut()).await.map_err(map_db_error)?;
@@ -65,39 +79,45 @@ async fn close_period(
             lines.push(CreateJournalEntryLine::credit(id, -net, memo));
         }
     }
-    if lines.is_empty() {
-        return Err(invalid("No net income to close"));
-    }
-    let earnings = sqlx::query_scalar::<_, Uuid>("SELECT id FROM gl_accounts WHERE account_sub_type = 'retained_earnings' AND account_type = 'equity' AND status = 'active' AND is_posting = TRUE AND is_header = FALSE ORDER BY account_number").fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
-    if earnings.len() != 1 {
-        return Err(invalid("Exactly one active retained earnings posting account is required"));
-    }
-    let account = earnings[0];
-    if income > Decimal::ZERO {
-        lines.push(CreateJournalEntryLine::credit(
-            account,
-            income,
-            Some("Net income to retained earnings".into()),
-        ));
-    } else if income < Decimal::ZERO {
-        lines.push(CreateJournalEntryLine::debit(
-            account,
-            -income,
-            Some("Net loss to retained earnings".into()),
-        ));
-    }
-    let entry_date = end.parse().map_err(|_| invalid("Invalid period end date"))?;
-    let input = CreateJournalEntry {
-        entry_date,
-        entry_type: Some(JournalEntryType::Closing),
-        description: format!("Closing entries for {name}"),
-        lines,
-        source_document_type: Some("period_close".into()),
-        source_document_id: Some(period_id),
-        auto_post: Some(true),
-        fx: None,
+    let entry = if lines.is_empty() {
+        if !allow_empty {
+            return Err(invalid("No net income to close"));
+        }
+        None
+    } else {
+        let earnings = sqlx::query_scalar::<_, Uuid>("SELECT id FROM gl_accounts WHERE account_sub_type = 'retained_earnings' AND account_type = 'equity' AND status = 'active' AND is_posting = TRUE AND is_header = FALSE ORDER BY account_number").fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
+        if earnings.len() != 1 {
+            return Err(invalid(
+                "Exactly one active retained earnings posting account is required",
+            ));
+        }
+        let account = earnings[0];
+        if income > Decimal::ZERO {
+            lines.push(CreateJournalEntryLine::credit(
+                account,
+                income,
+                Some("Net income to retained earnings".into()),
+            ));
+        } else if income < Decimal::ZERO {
+            lines.push(CreateJournalEntryLine::debit(
+                account,
+                -income,
+                Some("Net loss to retained earnings".into()),
+            ));
+        }
+        let entry_date = end.parse().map_err(|_| invalid("Invalid period end date"))?;
+        let input = CreateJournalEntry {
+            entry_date,
+            entry_type: Some(JournalEntryType::Closing),
+            description: format!("Closing entries for {name}"),
+            lines,
+            source_document_type: Some("period_close".into()),
+            source_document_id: Some(period_id),
+            auto_post: Some(true),
+            fx: None,
+        };
+        Some(repo.create_posted_entry_tx(tx, &input, closed_by).await?)
     };
-    let entry = repo.create_posted_entry_tx(tx, &input, closed_by).await?;
     let updated = sqlx::query(
         "UPDATE gl_periods SET status = 'closed', closed_at = $1, closed_by = $2 WHERE id = $3",
     )
@@ -119,7 +139,7 @@ async fn close_period(
             aggregate_id: &period_id_str,
             payload: serde_json::json!({
                 "period_id": period_id_str,
-                "closing_journal_entry_id": entry.id,
+                "closing_journal_entry_id": entry.as_ref().map(|e| e.id),
                 "net_income": income.to_string(),
                 "status": "closed",
             }),

@@ -80,7 +80,7 @@ fn sqlite_auto_post_bill_payment_posts_balanced_entry() {
             due_date: "2026-04-10T00:00:00Z".parse().expect("parse due date"),
             items: vec![CreateBillItem {
                 description: "Raw material".into(),
-                account_code: None,
+                account_code: Some("5010".into()),
                 quantity: dec!(2),
                 unit_price: dec!(50.00),
                 tax_rate: None,

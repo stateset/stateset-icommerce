@@ -278,5 +278,13 @@ Ok(
             None,
             0,
         ),
+        (
+            32,
+            "pending_plan_id",
+            "TEXT",
+            0,
+            None,
+            0,
+        ),
     ],
 )

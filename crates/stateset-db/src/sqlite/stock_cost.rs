@@ -34,10 +34,44 @@ pub(super) fn post(tx: &rusqlite::Connection, movement: &StockMove<'_>, now: &st
     let date = now.get(..10).ok_or_else(|| invalid("Invalid movement date"))?.to_string();
     let item = tx.query_row("SELECT cost_method, standard_cost, average_cost, currency FROM item_costs WHERE sku = ?1", rusqlite::params![movement.sku], |r| Ok((r.get::<_, String>(0)?, super::parse_decimal_row(&r.get::<_, String>(1)?, "stock", "quantity")?, super::parse_decimal_row(&r.get::<_, String>(2)?, "stock", "quantity")?, r.get::<_, String>(3)?))).optional()?;
     let mut receipt = None;
+    let mut receipt_landed_total = Decimal::ZERO;
+    let mut receipt_landed_currency: Option<String> = None;
     if movement.reference_type == Some("put_away") {
         let id =
             movement.reference_id.ok_or_else(|| invalid("Receipt movement needs its put-away"))?;
-        let (amount, currency) = tx.query_row("SELECT CAST(i.unit_cost AS TEXT), p.currency FROM put_aways a JOIN receipt_items i ON i.id = a.receipt_item_id LEFT JOIN purchase_order_items pi ON pi.id = i.po_line_id LEFT JOIN purchase_orders p ON p.id = pi.purchase_order_id WHERE a.id = ?1", rusqlite::params![(id).to_string()], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))?;
+        let (amount, currency, allocated, received, rejected, expected) = tx.query_row(
+            "SELECT CAST(i.unit_cost AS TEXT), p.currency, CAST(i.allocated_landed_cost AS TEXT), CAST(i.received_quantity AS TEXT), CAST(i.rejected_quantity AS TEXT), CAST(i.expected_quantity AS TEXT)
+             FROM put_aways a
+             JOIN receipt_items i ON i.id = a.receipt_item_id
+             LEFT JOIN purchase_order_items pi ON pi.id = i.po_line_id
+             LEFT JOIN purchase_orders p ON p.id = pi.purchase_order_id
+             WHERE a.id = ?1",
+            rusqlite::params![(id).to_string()],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )?;
+        let allocated = allocated.as_deref().map(decimal).transpose()?.unwrap_or(Decimal::ZERO);
+        if allocated < Decimal::ZERO {
+            return Err(invalid("Allocated landed cost cannot be negative"));
+        }
+        if allocated > Decimal::ZERO {
+            let accepted = (decimal(&received)? - decimal(&rejected)?).max(Decimal::ZERO);
+            let basis = if accepted > Decimal::ZERO { accepted } else { decimal(&expected)? };
+            receipt_landed_total = if basis <= Decimal::ZERO || movement.quantity == basis {
+                allocated
+            } else {
+                div(mul(allocated, movement.quantity)?, basis)?
+            };
+            receipt_landed_currency = currency.clone();
+        }
         if let Some(amount) = amount {
             receipt = Some((decimal(&amount)?, currency));
         }
@@ -156,7 +190,7 @@ pub(super) fn post(tx: &rusqlite::Connection, movement: &StockMove<'_>, now: &st
         } else {
             average.max(standard)
         };
-        let (raw, receipt_currency) = receipt.unwrap_or((default, None));
+        let (raw, receipt_currency) = receipt.unwrap_or((default, receipt_landed_currency));
         if raw < Decimal::ZERO {
             return Err(invalid("Receipt cost cannot be negative"));
         }
@@ -166,7 +200,8 @@ pub(super) fn post(tx: &rusqlite::Connection, movement: &StockMove<'_>, now: &st
             .parse()
             .map_err(|_| invalid("Invalid receipt currency"))?;
         let receipt_rate = super::ledger_fx::rate_as_of(tx, receipt_currency, base, &date)?;
-        actual = mul(mul(raw, movement.quantity)?, receipt_rate)?;
+        let line_subtotal = add(mul(raw, movement.quantity)?, receipt_landed_total)?;
+        actual = mul(line_subtotal, receipt_rate)?;
         if kind == "receipt" {
             settlement_currency = receipt_currency;
             settlement_rate = receipt_rate;

@@ -37,7 +37,19 @@ pub(super) fn allocate(
         None
     };
     let rows = {
-        let mut stmt = tx.prepare("SELECT li.location_id, li.lot_id, li.quantity_on_hand, li.quantity_reserved FROM location_inventory li JOIN locations l ON l.id = li.location_id WHERE l.warehouse_id = ?1 AND li.sku = ?2 AND l.is_active = 1 AND l.is_pickable = 1 ORDER BY li.location_id, li.lot_id")?;
+        let mut stmt = tx.prepare(
+            "SELECT li.location_id, li.lot_id, li.quantity_on_hand, li.quantity_reserved
+             FROM location_inventory li
+             JOIN locations l ON l.id = li.location_id
+             LEFT JOIN lots lt ON li.lot_id != '' AND lt.id = li.lot_id
+             WHERE l.warehouse_id = ?1 AND li.sku = ?2 AND l.is_active = 1 AND l.is_pickable = 1
+             ORDER BY CASE WHEN lt.expiration_date IS NULL THEN 1 ELSE 0 END,
+                      lt.expiration_date ASC,
+                      CASE WHEN lt.created_at IS NULL THEN 1 ELSE 0 END,
+                      lt.created_at ASC,
+                      li.location_id ASC,
+                      li.lot_id ASC",
+        )?;
         let rows = stmt.query_map(rusqlite::params![warehouse, sku], |r| {
             Ok((
                 r.get::<_, i32>(0)?,

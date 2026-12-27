@@ -367,6 +367,7 @@ mod tests {
                 received_quantity: received,
                 rejected_quantity: Decimal::ZERO,
                 unit_cost: None,
+                allocated_landed_cost: Decimal::ZERO,
                 lot_number: None,
                 serial_numbers: None,
                 expiration_date: None,
@@ -563,6 +564,91 @@ mod tests {
             );
             assert_eq!(result.match_status, MatchStatus::Variance { variance_line_count: 1 });
             assert!(result.lines[0].issues[0].contains("not linked"));
+        }
+
+        #[test]
+        fn partial_billing_within_received_matches_without_override() {
+            let line = Uuid::new_v4();
+            // PO orders 10, receipt receives 4, supplier bills 4 -> partial match succeeds!
+            let result = perform_three_way_match(
+                &[po_item(line, dec!(10), dec!(5))],
+                &[receipt_item(line, dec!(4))],
+                &[bill_item(Some(line), dec!(4), dec!(5))],
+                Decimal::ZERO,
+            );
+            assert_eq!(result.match_status, MatchStatus::Matched);
+            assert!(result.lines[0].matched);
+            assert_eq!(result.lines[0].quantity_variance, Decimal::ZERO);
+
+            // Second partial bill for remaining 6 once total received reaches 10:
+            let mut prior = std::collections::HashMap::new();
+            prior.insert(line, dec!(4));
+            let second = perform_three_way_match_with_prior(
+                &[MatchPurchaseLine { id: line, quantity_ordered: dec!(10), unit_cost: dec!(5) }],
+                &[MatchReceiptLine { po_line_id: Some(line), received_quantity: dec!(10) }],
+                &[MatchBillLine {
+                    id: Uuid::new_v4(),
+                    po_line_id: Some(line),
+                    description: "Widget".into(),
+                    quantity: dec!(6),
+                    unit_price: dec!(5),
+                }],
+                &prior,
+                Decimal::ZERO,
+            );
+            assert_eq!(second.match_status, MatchStatus::Matched);
+
+            // Third bill attempting to over-bill 1 more unit must fail:
+            prior.insert(line, dec!(10));
+            let third = perform_three_way_match_with_prior(
+                &[MatchPurchaseLine { id: line, quantity_ordered: dec!(10), unit_cost: dec!(5) }],
+                &[MatchReceiptLine { po_line_id: Some(line), received_quantity: dec!(10) }],
+                &[MatchBillLine {
+                    id: Uuid::new_v4(),
+                    po_line_id: Some(line),
+                    description: "Widget".into(),
+                    quantity: dec!(1),
+                    unit_price: dec!(5),
+                }],
+                &prior,
+                Decimal::ZERO,
+            );
+            assert_eq!(third.match_status, MatchStatus::Variance { variance_line_count: 1 });
+        }
+
+        #[test]
+        fn prior_overridden_bill_does_not_poison_subsequent_clean_bill() {
+            let line = Uuid::new_v4();
+            // Prior bill billed 4 units (even if its price was overridden);
+            // current bill bills 6 units at exact PO unit cost 5 -> matches!
+            let mut prior = std::collections::HashMap::new();
+            prior.insert(line, dec!(4));
+            let result = perform_three_way_match_with_prior(
+                &[MatchPurchaseLine { id: line, quantity_ordered: dec!(10), unit_cost: dec!(5) }],
+                &[MatchReceiptLine { po_line_id: Some(line), received_quantity: dec!(10) }],
+                &[MatchBillLine {
+                    id: Uuid::new_v4(),
+                    po_line_id: Some(line),
+                    description: "Widget".into(),
+                    quantity: dec!(6),
+                    unit_price: dec!(5),
+                }],
+                &prior,
+                Decimal::ZERO,
+            );
+            assert_eq!(result.match_status, MatchStatus::Matched);
+        }
+
+        #[test]
+        fn empty_bill_lines_fails_match() {
+            let line = Uuid::new_v4();
+            let result = perform_three_way_match(
+                &[po_item(line, dec!(10), dec!(5))],
+                &[receipt_item(line, dec!(10))],
+                &[],
+                Decimal::ZERO,
+            );
+            assert_eq!(result.match_status, MatchStatus::Variance { variance_line_count: 1 });
         }
     }
 }
@@ -803,13 +889,28 @@ impl ThreeWayMatchResult {
     }
 }
 
-/// Whether `actual` is within `tolerance_percent` of `expected` (relative).
+/// Whether `actual` is within `tolerance_percent` of `expected` (relative, two-sided).
 fn within_tolerance(expected: Decimal, actual: Decimal, tolerance_percent: Decimal) -> bool {
     let diff = (actual - expected).abs();
     if expected.is_zero() {
         return diff.is_zero();
     }
     diff * Decimal::ONE_HUNDRED <= expected.abs() * tolerance_percent
+}
+
+/// Whether `actual` does not exceed `limit` by more than `tolerance_percent` (upper-bound).
+///
+/// Permits partial billing (`actual <= limit`) while rejecting over-billing or
+/// over-receipt beyond the configured relative tolerance. Monotone in
+/// `tolerance_percent`.
+fn within_upper_bound(limit: Decimal, actual: Decimal, tolerance_percent: Decimal) -> bool {
+    if actual <= limit {
+        return true;
+    }
+    if limit.is_zero() {
+        return false;
+    }
+    (actual - limit) * Decimal::ONE_HUNDRED <= limit.abs() * tolerance_percent
 }
 
 /// Perform a three-way match between a purchase order's lines, the receipt
@@ -894,15 +995,47 @@ pub fn perform_three_way_match_values(
     bill_lines: &[MatchBillLine],
     tolerance_percent: Decimal,
 ) -> ThreeWayMatchResult {
+    perform_three_way_match_with_prior(
+        po_items,
+        receipt_items,
+        bill_lines,
+        &std::collections::HashMap::new(),
+        tolerance_percent,
+    )
+}
+
+/// Match a current supplier bill against its PO and receipts, accounting for
+/// cumulative quantities already billed on prior approved bills without letting
+/// prior overridden price variances block new clean partial bills.
+///
+/// Partial billing (`cumulative_billed <= received <= ordered`, within
+/// `tolerance_percent`) passes cleanly without requiring a manual override.
+#[must_use]
+pub fn perform_three_way_match_with_prior(
+    po_items: &[MatchPurchaseLine],
+    receipt_items: &[MatchReceiptLine],
+    bill_lines: &[MatchBillLine],
+    prior_billed_by_po_line: &std::collections::HashMap<Uuid, Decimal>,
+    tolerance_percent: Decimal,
+) -> ThreeWayMatchResult {
     let tolerance_percent = tolerance_percent.max(Decimal::ZERO);
     let nothing_received =
-        receipt_items.iter().fold(Decimal::ZERO, |acc, r| acc + r.received_quantity).is_zero();
+        receipt_items.iter().fold(Decimal::ZERO, |acc, r| acc + r.received_quantity)
+            <= Decimal::ZERO;
 
-    // Aggregate billed quantity per PO line across the WHOLE bill so a bill
-    // that references the same PO line on multiple lines (e.g. 10 + 10 against
-    // a PO line of 10) is compared as its total, not line-by-line.
+    if bill_lines.is_empty() {
+        return ThreeWayMatchResult {
+            match_status: MatchStatus::Variance { variance_line_count: 1 },
+            tolerance_percent,
+            lines: Vec::new(),
+        };
+    }
+
+    // Aggregate cumulative billed quantity per PO line across prior approved
+    // bills AND all lines of the current bill so splitting an over-billing
+    // across duplicate lines or multiple bills cannot bypass the cap.
     let mut billed_by_po_line: std::collections::HashMap<Uuid, Decimal> =
-        std::collections::HashMap::new();
+        prior_billed_by_po_line.clone();
     for bill_line in bill_lines {
         if let Some(po_line_id) = bill_line.po_line_id {
             *billed_by_po_line.entry(po_line_id).or_insert(Decimal::ZERO) += bill_line.quantity;
@@ -918,8 +1051,7 @@ pub fn perform_three_way_match_values(
                 .filter(|r| r.po_line_id == Some(id))
                 .fold(Decimal::ZERO, |acc, r| acc + r.received_quantity)
         });
-        // Total billed against this PO line across the whole bill (falls back to
-        // the line's own quantity for unlinked lines, which fail on linkage anyway).
+        // Cumulative billed against this PO line across prior + current bills.
         let total_billed = bill_line
             .po_line_id
             .and_then(|id| billed_by_po_line.get(&id).copied())
@@ -929,9 +1061,12 @@ pub fn perform_three_way_match_values(
         match po_item {
             None => issues.push("bill line is not linked to a purchase order line".to_string()),
             Some(po) => {
-                if !within_tolerance(po.quantity_ordered, total_billed, tolerance_percent) {
+                if bill_line.quantity <= Decimal::ZERO || total_billed <= Decimal::ZERO {
+                    issues.push("billed quantity must be positive".to_string());
+                }
+                if !within_upper_bound(po.quantity_ordered, total_billed, tolerance_percent) {
                     issues.push(format!(
-                        "billed quantity {total_billed} (across all bill lines for this purchase order line) differs from ordered quantity {} beyond tolerance",
+                        "billed quantity {total_billed} (cumulative across bill lines for this purchase order line) exceeds ordered quantity {} beyond tolerance",
                         po.quantity_ordered
                     ));
                 }
@@ -941,14 +1076,25 @@ pub fn perform_three_way_match_values(
                         bill_line.unit_price, po.unit_cost
                     ));
                 }
-                if !within_tolerance(received_quantity, total_billed, tolerance_percent) {
-                    issues.push(if received_quantity.is_zero() {
-                        "no quantity received against this purchase order line".to_string()
-                    } else {
-                        format!(
-                            "billed quantity {total_billed} (across all bill lines for this purchase order line) differs from received quantity {received_quantity} beyond tolerance"
-                        )
-                    });
+                if received_quantity <= Decimal::ZERO {
+                    issues
+                        .push("no quantity received against this purchase order line".to_string());
+                } else {
+                    if !within_upper_bound(received_quantity, total_billed, tolerance_percent) {
+                        issues.push(format!(
+                            "billed quantity {total_billed} (cumulative across bill lines for this purchase order line) exceeds received quantity {received_quantity} beyond tolerance"
+                        ));
+                    }
+                    if !within_upper_bound(
+                        po.quantity_ordered,
+                        received_quantity,
+                        tolerance_percent,
+                    ) {
+                        issues.push(format!(
+                            "received quantity {received_quantity} exceeds ordered quantity {} beyond tolerance",
+                            po.quantity_ordered
+                        ));
+                    }
                 }
             }
         }

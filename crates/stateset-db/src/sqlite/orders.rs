@@ -892,16 +892,23 @@ impl SqliteOrderRepository {
             };
 
         let locations: Vec<(i32, Decimal)> = {
-            let mut stmt = tx.prepare("SELECT location_id, quantity_available FROM inventory_balances WHERE item_id = ?1 ORDER BY location_id")?;
+            let mut stmt = tx.prepare(
+                "SELECT location_id, quantity_available, safety_stock FROM inventory_balances WHERE item_id = ?1 ORDER BY location_id",
+            )?;
             let rows = stmt.query_map([item_id], |row| {
-                Ok((
-                    row.get(0)?,
-                    super::parse_decimal_row(
-                        &row.get::<_, String>(1)?,
-                        "inventory_balance",
-                        "quantity_available",
-                    )?,
-                ))
+                let avail = super::parse_decimal_row(
+                    &row.get::<_, String>(1)?,
+                    "inventory_balance",
+                    "quantity_available",
+                )?;
+                let safety = super::parse_decimal_opt_row(
+                    row.get::<_, Option<String>>(2)?,
+                    "inventory_balance",
+                    "safety_stock",
+                )?
+                .unwrap_or(Decimal::ZERO)
+                .max(Decimal::ZERO);
+                Ok((row.get(0)?, (avail - safety).max(Decimal::ZERO)))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -1387,9 +1394,11 @@ impl SqliteOrderRepository {
             let mut reservation_expired: Option<Uuid> = None;
             let mut effective_status = input.status;
             let mut line_deltas: Vec<LineDelta> = Vec::new();
+            let mut shipped_now = false;
 
             if let Some(status) = input.status {
                 let is_ship = status == OrderStatus::Shipped && !matches!(ship, ShipMode::None);
+                shipped_now = is_ship;
                 if is_ship {
                     let (resolved, deltas) = Self::plan_shipment_in_tx(tx, id, ship)?;
                     effective_status = Some(resolved);
@@ -1468,6 +1477,12 @@ impl SqliteOrderRepository {
                     "UPDATE order_items SET shipped_quantity = shipped_quantity + ? WHERE id = ?",
                     rusqlite::params![delta.delta, delta.item_id],
                 )?;
+            }
+
+            // Atomically enforce stock cover and post physical stock/COGS for
+            // tracked SKUs on both partial and full shipments.
+            if shipped_now {
+                Self::fulfill_shipped_stock_in_tx(tx, id, &line_deltas, now)?;
             }
 
             // Money rule for cancel (see `UpdateOrder::void_payments`): an
@@ -1662,6 +1677,182 @@ impl SqliteOrderRepository {
 
             Ok(UpdateOutcome { order, post_commit_error: None })
         }
+    }
+
+    /// Ensure stock cover for every tracked SKU in `line_deltas` and
+    /// atomically fulfill the confirmed reservations (deducting `on_hand` &
+    /// `allocated` and posting COGS) inside the shipping transaction.
+    fn fulfill_shipped_stock_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        order_id: OrderId,
+        line_deltas: &[LineDelta],
+        now: chrono::DateTime<Utc>,
+    ) -> std::result::Result<(), rusqlite::Error> {
+        let mut delta_by_sku: std::collections::BTreeMap<String, (Decimal, Option<Uuid>)> =
+            std::collections::BTreeMap::new();
+        for delta in line_deltas.iter().filter(|d| d.delta > 0) {
+            let entry = delta_by_sku
+                .entry(delta.sku.clone())
+                .or_insert((Decimal::ZERO, Uuid::parse_str(&delta.item_id).ok()));
+            entry.0 += Decimal::from(delta.delta);
+        }
+        if delta_by_sku.is_empty() {
+            return Ok(());
+        }
+
+        let order_ref = order_id.to_string();
+        for (sku, (delta_qty, sample_line_id)) in delta_by_sku {
+            let Some(item_id): Option<i64> = rusqlite::OptionalExtension::optional(tx.query_row(
+                "SELECT id FROM inventory_items WHERE sku = ?1",
+                [&sku],
+                |r| r.get(0),
+            ))?
+            else {
+                // Non-tracked / service SKU
+                continue;
+            };
+
+            let total_shipped_after: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(shipped_quantity), 0) FROM order_items WHERE order_id = ?1 AND sku = ?2",
+                rusqlite::params![&order_ref, &sku],
+                |r| r.get(0),
+            )?;
+            let already_fulfilled: Decimal = {
+                let mut stmt = tx.prepare(
+                    "SELECT quantity FROM inventory_reservations
+                     WHERE reference_type = 'order' AND reference_id = ?1 AND item_id = ?2 AND status = 'fulfilled'",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![&order_ref, item_id], |r| {
+                    super::parse_decimal_row(
+                        &r.get::<_, String>(0)?,
+                        "inventory_reservation",
+                        "quantity",
+                    )
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().sum()
+            };
+            let backorders_fulfilled: Decimal = {
+                let mut stmt = tx.prepare(
+                    "SELECT quantity_fulfilled FROM backorders
+                     WHERE order_id = ?1 AND sku = ?2 AND status != 'cancelled'",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![&order_ref, &sku], |r| {
+                    super::parse_decimal_row(
+                        &r.get::<_, String>(0)?,
+                        "backorder",
+                        "quantity_fulfilled",
+                    )
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().sum()
+            };
+
+            let net_needed =
+                (Decimal::from(total_shipped_after) - already_fulfilled - backorders_fulfilled)
+                    .max(Decimal::ZERO);
+            let mut need_this_ship = delta_qty.min(net_needed);
+            if need_this_ship <= Decimal::ZERO {
+                continue;
+            }
+
+            let mut confirmed: Vec<(Uuid, Decimal)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, quantity FROM inventory_reservations
+                     WHERE reference_type = 'order' AND reference_id = ?1 AND item_id = ?2 AND status = 'confirmed'
+                     ORDER BY location_id, id",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![&order_ref, item_id], |r| {
+                    Ok((
+                        super::parse_uuid_row(
+                            &r.get::<_, String>(0)?,
+                            "inventory_reservation",
+                            "id",
+                        )?,
+                        super::parse_decimal_row(
+                            &r.get::<_, String>(1)?,
+                            "inventory_reservation",
+                            "quantity",
+                        )?,
+                    ))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let confirmed_total: Decimal = confirmed.iter().map(|(_, q)| *q).sum();
+
+            if confirmed_total < need_this_ship {
+                let mut shortfall = need_this_ship - confirmed_total;
+                let locations: Vec<(i32, Decimal)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT location_id, quantity_available FROM inventory_balances
+                         WHERE item_id = ?1 ORDER BY location_id",
+                    )?;
+                    let rows = stmt.query_map([item_id], |r| {
+                        Ok((
+                            r.get::<_, i32>(0)?,
+                            super::parse_decimal_row(
+                                &r.get::<_, String>(1)?,
+                                "inventory_balance",
+                                "quantity_available",
+                            )?,
+                        ))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                let total_available: Decimal =
+                    locations.iter().map(|(_, a)| (*a).max(Decimal::ZERO)).sum();
+                if total_available < shortfall {
+                    return Err(to_sql_err(CommerceError::InsufficientStock {
+                        sku,
+                        requested: shortfall.to_string(),
+                        available: total_available.to_string(),
+                    }));
+                }
+                for (location_id, avail) in locations {
+                    if shortfall <= Decimal::ZERO {
+                        break;
+                    }
+                    let take = shortfall.min(avail.max(Decimal::ZERO));
+                    if take <= Decimal::ZERO {
+                        continue;
+                    }
+                    let reserve_input = ReserveInventory {
+                        sku: sku.clone(),
+                        location_id: Some(location_id),
+                        quantity: take,
+                        reference_type: "order".into(),
+                        reference_id: order_ref.clone(),
+                        expires_in_seconds: None,
+                    };
+                    let (res, _) = SqliteInventoryRepository::reserve_for_line_in_tx(
+                        tx,
+                        &reserve_input,
+                        sample_line_id,
+                    )?;
+                    SqliteInventoryRepository::confirm_reservation_in_tx_with_now(tx, res.id, now)?;
+                    confirmed.push((res.id, take));
+                    shortfall -= take;
+                }
+            }
+
+            for (res_id, res_qty) in confirmed {
+                if need_this_ship <= Decimal::ZERO {
+                    break;
+                }
+                let take = need_this_ship.min(res_qty);
+                if take <= Decimal::ZERO {
+                    continue;
+                }
+                SqliteInventoryRepository::fulfil_reservation_in_tx(
+                    tx,
+                    res_id,
+                    take,
+                    "Atomic order shipment stock posting",
+                    now,
+                )
+                .map_err(to_sql_err)?;
+                need_this_ship -= take;
+            }
+        }
+        Ok(())
     }
 
     /// Shared implementation of [`OrderRepository::update`] and [`OrderRepository::ship`]:

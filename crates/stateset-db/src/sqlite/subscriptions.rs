@@ -7,12 +7,13 @@ use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use stateset_core::{
     BillingCycle, BillingCycleFilter, BillingCycleStatus, BillingInterval, CancelSubscription,
-    CreateBillingCycle, CreateSubscription, CreateSubscriptionItem, CreateSubscriptionPlan,
-    CreateSubscriptionPlanItem, CustomerId, OrderId, PauseSubscription, PlanStatus, ProductId,
-    Result, SkipBillingCycle, Subscription, SubscriptionEvent, SubscriptionEventType,
-    SubscriptionFilter, SubscriptionId, SubscriptionItem, SubscriptionPlan, SubscriptionPlanFilter,
-    SubscriptionPlanItem, SubscriptionRepository, SubscriptionStatus, UpdateSubscription,
-    UpdateSubscriptionPlan, generate_plan_code, generate_subscription_number, resumed_schedule,
+    ChangeSubscriptionPlan, CreateBillingCycle, CreateSubscription, CreateSubscriptionItem,
+    CreateSubscriptionPlan, CreateSubscriptionPlanItem, CustomerId, OrderId, PauseSubscription,
+    PlanStatus, ProductId, Result, SkipBillingCycle, Subscription, SubscriptionEvent,
+    SubscriptionEventType, SubscriptionFilter, SubscriptionId, SubscriptionItem, SubscriptionPlan,
+    SubscriptionPlanFilter, SubscriptionPlanItem, SubscriptionRepository, SubscriptionStatus,
+    UpdateSubscription, UpdateSubscriptionPlan, generate_plan_code, generate_subscription_number,
+    prorated_plan_delta, resumed_schedule,
 };
 use uuid::Uuid;
 
@@ -967,7 +968,7 @@ impl SqliteSubscriptionRepository {
     ///   activates it;
     /// - not under a live billing lease (`billing_lease_until` in the future).
     const DUE_FOR_BILLING_WHERE: &'static str = "(
-            (status = 'active' AND next_billing_date IS NOT NULL
+            (status IN ('active', 'past_due') AND next_billing_date IS NOT NULL
                 AND datetime(next_billing_date) <= datetime(?1))
             OR (status = 'trial'
                 AND COALESCE(next_billing_date, trial_ends_at) IS NOT NULL
@@ -1688,6 +1689,219 @@ impl SqliteSubscriptionRepository {
             .ok_or_else(|| Self::tx_err(stateset_core::CommerceError::NotFound))
     }
 
+    /// Change a subscription's plan either immediately (with optional exact-decimal
+    /// proration) or scheduled for the next renewal (`immediate: Some(false)`).
+    pub fn change_plan(
+        &self,
+        id: SubscriptionId,
+        input: ChangeSubscriptionPlan,
+    ) -> Result<Subscription> {
+        with_immediate_transaction(&self.pool, |tx| self.change_plan_tx(tx, id, &input))
+    }
+
+    pub(super) fn change_plan_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: SubscriptionId,
+        input: &ChangeSubscriptionPlan,
+    ) -> rusqlite::Result<Subscription> {
+        let now = Utc::now();
+        let sub = self
+            .get_subscription_with_conn(tx, id)
+            .map_err(Self::tx_err)?
+            .ok_or_else(|| Self::tx_err(stateset_core::CommerceError::NotFound))?;
+        if !matches!(sub.status, SubscriptionStatus::Active | SubscriptionStatus::Trial) {
+            return Err(Self::tx_err(stateset_core::CommerceError::Conflict(format!(
+                "Cannot change plan for subscription in {} status",
+                sub.status
+            ))));
+        }
+
+        let new_plan: SubscriptionPlan = tx
+            .query_row(
+                "SELECT * FROM subscription_plans WHERE id = ?1",
+                [input.new_plan_id.to_string()],
+                |row| self.row_to_plan(row),
+            )
+            .optional()?
+            .ok_or_else(|| Self::tx_err(stateset_core::CommerceError::NotFound))?;
+        if new_plan.status != PlanStatus::Active {
+            return Err(Self::tx_err(stateset_core::CommerceError::ValidationError(format!(
+                "Target plan {} is {} and cannot be subscribed to",
+                new_plan.id, new_plan.status
+            ))));
+        }
+        if new_plan.currency != sub.currency {
+            return Err(Self::tx_err(stateset_core::CommerceError::ValidationError(format!(
+                "Target plan currency {} does not match subscription currency {}",
+                new_plan.currency, sub.currency
+            ))));
+        }
+
+        if new_plan.id == sub.plan_id {
+            if sub.pending_plan_id.is_some() {
+                tx.execute(
+                    "UPDATE subscriptions SET pending_plan_id = NULL, updated_at = ?1 WHERE id = ?2",
+                    rusqlite::params![now.to_rfc3339(), id.to_string()],
+                )?;
+                self.record_event_with_conn(
+                    tx,
+                    id,
+                    SubscriptionEventType::PlanChanged,
+                    "Cleared scheduled plan change",
+                    Some(serde_json::json!({
+                        "plan_id": new_plan.id,
+                        "cleared_pending_plan_id": sub.pending_plan_id,
+                    })),
+                    None,
+                )
+                .map_err(Self::tx_err)?;
+            }
+            return self
+                .get_subscription_with_conn(tx, id)
+                .map_err(Self::tx_err)?
+                .ok_or_else(|| Self::tx_err(stateset_core::CommerceError::NotFound));
+        }
+
+        if input.immediate == Some(false) {
+            tx.execute(
+                "UPDATE subscriptions SET pending_plan_id = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![new_plan.id.to_string(), now.to_rfc3339(), id.to_string()],
+            )?;
+            self.record_event_with_conn(
+                tx,
+                id,
+                SubscriptionEventType::PlanChanged,
+                &format!("Scheduled plan change to {}", new_plan.name),
+                Some(serde_json::json!({
+                    "scheduled": true,
+                    "old_plan_id": sub.plan_id,
+                    "new_plan_id": new_plan.id,
+                    "old_price": sub.price.to_string(),
+                    "new_price": new_plan.price.to_string(),
+                })),
+                None,
+            )
+            .map_err(Self::tx_err)?;
+            return self
+                .get_subscription_with_conn(tx, id)
+                .map_err(Self::tx_err)?
+                .ok_or_else(|| Self::tx_err(stateset_core::CommerceError::NotFound));
+        }
+
+        let prorate = input.prorate.unwrap_or(true);
+        let prorated = if prorate && sub.status == SubscriptionStatus::Active {
+            prorated_plan_delta(
+                sub.price,
+                new_plan.price,
+                sub.current_period_start,
+                sub.current_period_end,
+                now,
+                sub.currency,
+            )
+        } else {
+            Decimal::ZERO
+        };
+
+        tx.execute(
+            "UPDATE subscriptions SET
+                plan_id = ?1,
+                plan_name = ?2,
+                price = ?3,
+                billing_interval = ?4,
+                custom_interval_days = ?5,
+                pending_plan_id = NULL,
+                updated_at = ?6
+             WHERE id = ?7",
+            rusqlite::params![
+                new_plan.id.to_string(),
+                new_plan.name,
+                new_plan.price.to_string(),
+                new_plan.billing_interval.to_string(),
+                new_plan.custom_interval_days,
+                now.to_rfc3339(),
+                id.to_string(),
+            ],
+        )?;
+
+        let mut proration_cycle_id: Option<Uuid> = None;
+        if prorated > Decimal::ZERO {
+            let cycle_id = Uuid::new_v4();
+            let next_cycle_number: i32 = tx.query_row(
+                "SELECT COALESCE(MAX(cycle_number), 0) + 1 FROM billing_cycles
+                 WHERE subscription_id = ?1",
+                rusqlite::params![id.to_string()],
+                |row| row.get(0),
+            )?;
+            // Anchor period_end to current_period_start so settling the
+            // proration charge does not shift next_billing_date forward.
+            tx.execute(
+                "INSERT INTO billing_cycles (
+                    id, subscription_id, cycle_number, status,
+                    period_start, period_end,
+                    subtotal, discount, tax, total, currency,
+                    cycle_key, created_at, updated_at
+                ) VALUES (
+                    ?1, ?2, ?3, 'scheduled',
+                    ?4, ?5,
+                    ?6, '0', '0', ?6, ?7,
+                    ?8, ?9, ?10
+                )",
+                rusqlite::params![
+                    cycle_id.to_string(),
+                    id.to_string(),
+                    next_cycle_number,
+                    sub.current_period_start.to_rfc3339(),
+                    sub.current_period_start.to_rfc3339(),
+                    prorated.to_string(),
+                    sub.currency,
+                    Self::cycle_key(id, next_cycle_number),
+                    now.to_rfc3339(),
+                    now.to_rfc3339(),
+                ],
+            )?;
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "billing_cycle.scheduled",
+                    aggregate_type: "billing_cycle",
+                    aggregate_id: &cycle_id.to_string(),
+                    payload: serde_json::json!({
+                        "id": cycle_id,
+                        "subscription_id": id,
+                        "cycle_number": next_cycle_number,
+                        "proration": true,
+                        "total": prorated.to_string(),
+                        "currency": sub.currency,
+                    }),
+                },
+            )?;
+            proration_cycle_id = Some(cycle_id);
+        }
+
+        self.record_event_with_conn(
+            tx,
+            id,
+            SubscriptionEventType::PlanChanged,
+            &format!("Changed plan from {} to {}", sub.plan_name, new_plan.name),
+            Some(serde_json::json!({
+                "immediate": true,
+                "old_plan_id": sub.plan_id,
+                "new_plan_id": new_plan.id,
+                "old_price": sub.price.to_string(),
+                "new_price": new_plan.price.to_string(),
+                "proration_amount": prorated.to_string(),
+                "proration_cycle_id": proration_cycle_id,
+            })),
+            None,
+        )
+        .map_err(Self::tx_err)?;
+
+        self.get_subscription_with_conn(tx, id)
+            .map_err(Self::tx_err)?
+            .ok_or_else(|| Self::tx_err(stateset_core::CommerceError::NotFound))
+    }
+
     // ========================================================================
     // Subscription Items
     // ========================================================================
@@ -2210,6 +2424,17 @@ impl SqliteSubscriptionRepository {
         )
         .map_err(map_db_error)?;
 
+        if status == BillingCycleStatus::Failed {
+            tx.execute(
+                "UPDATE subscriptions SET
+                    failed_payment_attempts = failed_payment_attempts + 1,
+                    updated_at = ?1
+                 WHERE id = ?2",
+                rusqlite::params![now.to_rfc3339(), &subscription_id_raw],
+            )
+            .map_err(map_db_error)?;
+        }
+
         if status.advances_subscription() {
             let subscription_id = SubscriptionId::from(
                 parse_uuid_row(&subscription_id_raw, "billing_cycle", "subscription_id")
@@ -2287,6 +2512,7 @@ impl SqliteSubscriptionRepository {
         if advanced {
             tx.execute(
                 "UPDATE subscriptions SET
+                    status = CASE WHEN status = 'past_due' THEN 'active' ELSE status END,
                     billing_cycle_count = billing_cycle_count + 1,
                     failed_payment_attempts = 0,
                     current_period_start = ?1,
@@ -2310,6 +2536,7 @@ impl SqliteSubscriptionRepository {
         } else {
             tx.execute(
                 "UPDATE subscriptions SET
+                    status = CASE WHEN status = 'past_due' THEN 'active' ELSE status END,
                     billing_cycle_count = billing_cycle_count + 1,
                     failed_payment_attempts = 0,
                     billing_lease_owner = NULL,
@@ -2554,6 +2781,11 @@ impl SqliteSubscriptionRepository {
                 "customer_id",
             )?),
             plan_id: parse_uuid_row(&row.get::<_, String>(3)?, "subscription", "plan_id")?,
+            pending_plan_id: parse_uuid_opt_row(
+                row.get::<_, Option<String>>("pending_plan_id").ok().flatten(),
+                "subscription",
+                "pending_plan_id",
+            )?,
             plan_name: row.get(4)?,
             status: parse_enum_row(&row.get::<_, String>(5)?, "subscription", "status")?,
             billing_interval: parse_enum_row(
@@ -2815,6 +3047,14 @@ impl SubscriptionRepository for SqliteSubscriptionRepository {
 
     fn resume_subscription(&self, id: SubscriptionId) -> Result<Subscription> {
         Self::resume_subscription(self, id)
+    }
+
+    fn change_plan(
+        &self,
+        id: SubscriptionId,
+        input: ChangeSubscriptionPlan,
+    ) -> Result<Subscription> {
+        Self::change_plan(self, id, input)
     }
 
     fn create_billing_cycle(&self, input: CreateBillingCycle) -> Result<BillingCycle> {

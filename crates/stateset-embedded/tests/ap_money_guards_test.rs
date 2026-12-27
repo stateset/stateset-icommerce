@@ -707,12 +707,20 @@ fn get_bills_due_soon_includes_boundary_day_and_excludes_beyond() {
         make_bill_due(&commerce, supplier, dec!(1), dec!(10), Utc::now() + Duration::days(7));
     let due_in_8 =
         make_bill_due(&commerce, supplier, dec!(1), dec!(20), Utc::now() + Duration::days(8));
+    let draft_due_in_3 =
+        make_bill_due(&commerce, supplier, dec!(1), dec!(30), Utc::now() + Duration::days(3));
+    ap.approve_bill(due_in_7.id).expect("approve due_in_7");
+    ap.approve_bill(due_in_8.id).expect("approve due_in_8");
 
     let due_soon = ap.get_bills_due_soon(7).expect("due soon");
     let ids: Vec<Uuid> = due_soon.iter().map(|b| b.id).collect();
     assert!(
         ids.contains(&due_in_7.id),
-        "a bill due exactly 7 days out must be inside the 7-day window"
+        "an approved bill due exactly 7 days out must be inside the 7-day window"
     );
     assert!(!ids.contains(&due_in_8.id), "a bill due 8 days out must be outside the 7-day window");
+    assert!(
+        !ids.contains(&draft_due_in_3.id),
+        "unapproved draft bills must not appear in due-soon"
+    );
 }

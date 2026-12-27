@@ -62,8 +62,32 @@ async fn postgres_list_bills_honors_po_amount_and_offset_filters() {
     let commerce = AsyncCommerce::connect(&url).await.expect("connect + migrate");
     let ap = commerce.accounts_payable();
 
-    let supplier = uuid::Uuid::new_v4();
-    let po = uuid::Uuid::new_v4();
+    let supplier = commerce
+        .purchase_orders()
+        .create_supplier(stateset_core::CreateSupplier {
+            name: "PG Filter Supplier".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("supplier")
+        .id;
+    let po: uuid::Uuid = commerce
+        .purchase_orders()
+        .create(stateset_core::CreatePurchaseOrder {
+            supplier_id: supplier,
+            items: vec![stateset_core::CreatePurchaseOrderItem {
+                sku: "PG-FILT".into(),
+                name: "PG Filter Item".into(),
+                quantity: dec!(1),
+                unit_cost: dec!(50),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .expect("po")
+        .id
+        .into();
     let _small = make_bill(&commerce, supplier, None, dec!(20)).await;
     let big = make_bill(&commerce, supplier, None, dec!(200)).await;
     let with_po = make_bill(&commerce, supplier, Some(po), dec!(50)).await;

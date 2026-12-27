@@ -89,6 +89,20 @@ impl From<stateset_core::AutoPostingConfig> for AutoPostingConfigResponse {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default, ToSchema)]
+pub(crate) struct InitializeChartRequest {
+    /// Chart profile: `"default"` (standard chart) or `"erp"` (full 23-account ERP chart).
+    pub profile: Option<String>,
+    /// When true (or when `profile == "erp"` and omitted), seeds default auto-posting config.
+    pub configure_auto_posting: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub(crate) struct InitializeChartResponse {
+    pub accounts_created: usize,
+    pub auto_posting_configured: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 pub(crate) struct CreateGlAccountRequest {
     /// Structured account code (e.g. `"1010"`).
@@ -581,6 +595,7 @@ fn parse_date(s: &str, what: &str) -> Result<NaiveDate, HttpError> {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/gl/posting-config", get(get_posting_config).put(set_posting_config))
+        .route("/gl/initialize-chart", post(initialize_chart))
         .route("/gl/accounts", post(create_account).get(list_accounts))
         .route("/gl/accounts/{id}", get(get_account))
         .route("/gl/journal-entries", post(create_journal_entry).get(list_journal_entries))
@@ -603,6 +618,81 @@ pub fn router() -> Router<AppState> {
 // ============================================================================
 // Chart of accounts handlers
 // ============================================================================
+
+#[utoipa::path(post, operation_id = "general_ledger_initialize_chart", path = "/api/v1/gl/initialize-chart", tag = "general_ledger",
+    request_body = Option<InitializeChartRequest>,
+    responses((status = 201, body = InitializeChartResponse), (status = 400, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn initialize_chart(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    req: Option<Json<InitializeChartRequest>>,
+) -> Result<(StatusCode, Json<InitializeChartResponse>), HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    let body = req.map(|Json(b)| b).unwrap_or_default();
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let profile = body.profile.as_deref().unwrap_or("erp");
+            let gl = c.general_ledger();
+            let accounts_created = match profile {
+                "default" => gl.initialize_chart_of_accounts()?.len(),
+                "erp" => {
+                    let mut created = 0usize;
+                    for acct in stateset_core::create_erp_chart_of_accounts() {
+                        if gl.get_account_by_number(&acct.account_number)?.is_none() {
+                            gl.create_account(acct)?;
+                            created += 1;
+                        }
+                    }
+                    created
+                }
+                other => {
+                    return Err(HttpError::BadRequest(format!(
+                        "invalid chart profile '{other}'; expected 'default' or 'erp'"
+                    )));
+                }
+            };
+            let should_configure = body.configure_auto_posting.unwrap_or(profile == "erp");
+            let mut auto_posting_configured = false;
+            if should_configure && gl.get_auto_posting_config()?.is_none() {
+                let find = |num: &str| gl.get_account_by_number(num).map(|o| o.map(|a| a.id));
+                if let (Some(cash), Some(ar), Some(inv), Some(ap), Some(sales), Some(cogs)) = (
+                    find("1010")?,
+                    find("1100")?,
+                    find("1200")?,
+                    find("2010")?,
+                    find("4010")?,
+                    find("5010")?,
+                ) {
+                    gl.set_auto_posting_config(stateset_core::CreateAutoPostingConfig {
+                        config_name: "default".into(),
+                        cash_account_id: cash,
+                        accounts_receivable_account_id: ar,
+                        inventory_account_id: inv,
+                        accounts_payable_account_id: ap,
+                        unearned_revenue_account_id: find("2300")?,
+                        sales_revenue_account_id: sales,
+                        shipping_revenue_account_id: find("4020")?,
+                        sales_tax_payable_account_id: find("2100")?,
+                        goods_received_not_invoiced_account_id: find("2050")?,
+                        inventory_adjustment_account_id: find("5200")?,
+                        work_in_progress_account_id: find("1250")?,
+                        cogs_account_id: cogs,
+                        bad_debt_expense_account_id: find("5900")?,
+                        fx_gain_loss_account_id: find("6900")?,
+                        auto_post_depreciation: true,
+                        auto_post_revenue_recognition: true,
+                    })?;
+                    auto_posting_configured = true;
+                }
+            }
+            Ok((
+                StatusCode::CREATED,
+                Json(InitializeChartResponse { accounts_created, auto_posting_configured }),
+            ))
+        })
+        .await
+}
 
 #[utoipa::path(post, operation_id = "general_ledger_create_account", path = "/api/v1/gl/accounts", tag = "general_ledger",
     request_body = CreateGlAccountRequest,
@@ -1000,7 +1090,7 @@ pub(crate) async fn close_month(
                 skip_revenue_recognition: req.skip_revenue_recognition.unwrap_or(false),
                 skip_fx_revaluation: req.skip_fx_revaluation.unwrap_or(false),
                 skip_period_close: req.skip_period_close.unwrap_or(false),
-                fail_on_warnings: req.fail_on_warnings.unwrap_or(false),
+                fail_on_warnings: req.fail_on_warnings.unwrap_or(true),
                 closed_by: Some(actor.0),
             };
             let report = c.general_ledger().close_month(period_id, options)?;

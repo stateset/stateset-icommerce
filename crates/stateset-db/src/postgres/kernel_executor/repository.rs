@@ -286,6 +286,7 @@ impl PgKernelExecutor {
                 let p = &command.payload;
                 let result = ApRepo::approve_bill_tx(
                     tx,
+                    &self.pool,
                     p.bill_id,
                     p.override_reason.as_deref(),
                     Some(&command.principal.id),
@@ -331,7 +332,7 @@ impl PgKernelExecutor {
             "ar.payment.apply.v1",
             async |tx| {
                 let p = &command.payload;
-                let result = db::ar_settlement::apply_payment(tx, p).await?;
+                let result = db::ar_settlement::apply_payment(tx, &self.pool, p).await?;
                 let (customer_id, currency_str): (Option<Uuid>, String) =
                     sqlx::query_as("SELECT customer_id, currency FROM payments WHERE id = $1")
                         .bind(p.payment_id)
@@ -363,7 +364,7 @@ impl PgKernelExecutor {
             "ar.payment.unapply.v1",
             async |tx| {
                 let p = &command.payload;
-                db::ar_settlement::unapply_payment(tx, p.application_id).await?;
+                db::ar_settlement::unapply_payment(tx, &self.pool, p.application_id).await?;
                 Ok((p.application_id.to_string(), ()))
             },
         )
@@ -1314,7 +1315,7 @@ impl PgKernelExecutor {
             "ap.payment.clear.v1",
             async |tx| {
                 let p = &command.payload;
-                let result = ApRepo::clear_payment_tx(tx, p.payment_id).await?;
+                let result = ApRepo::clear_payment_tx(tx, &self.pool, p.payment_id).await?;
                 Ok((result.id.to_string(), result))
             },
         )
@@ -1380,7 +1381,7 @@ impl PgKernelExecutor {
             "ap.run.process.v1",
             async |tx| {
                 let p = &command.payload;
-                let result = ApRepo::process_payment_run_tx(tx, p.run_id).await?;
+                let result = ApRepo::process_payment_run_tx(tx, &self.pool, p.run_id).await?;
                 let amount = result.total_amount;
                 let currency = result.currency.unwrap_or(stateset_core::CurrencyCode::USD);
                 Ok((result.id.to_string(), result, amount, currency, None))
@@ -1423,8 +1424,10 @@ impl PgKernelExecutor {
                     approved_by: Some(command.principal.id.clone()),
                     ..p.clone()
                 };
-                let result =
-                    db::PgAccountsReceivableRepository::create_write_off_tx(tx, request).await?;
+                let result = db::PgAccountsReceivableRepository::create_write_off_tx(
+                    tx, &self.pool, request,
+                )
+                .await?;
                 let currency_str: String =
                     sqlx::query_scalar("SELECT currency FROM invoices WHERE id = $1")
                         .bind(result.invoice_id)
@@ -1695,6 +1698,7 @@ impl PgKernelExecutor {
                 let p = &command.payload;
                 let result = db::PgInvoiceRepository::record_payment_tx(
                     tx,
+                    &self.pool,
                     p.invoice_id.into(),
                     p.payment.clone(),
                 )
@@ -1782,7 +1786,8 @@ impl PgKernelExecutor {
             async |tx| {
                 let p = &command.payload;
                 let (result, amount) =
-                    db::PgInvoiceRepository::write_off_tx(tx, p.invoice_id.into()).await?;
+                    db::PgInvoiceRepository::write_off_tx(tx, &self.pool, p.invoice_id.into())
+                        .await?;
                 let currency = result.currency;
                 let counterparty = Some(format!("customer:{}", result.customer_id));
                 Ok((result.id.to_string(), result, amount, currency, counterparty))

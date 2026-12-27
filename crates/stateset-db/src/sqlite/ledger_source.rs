@@ -55,6 +55,16 @@ pub(super) fn validate(
                 return Err(invalid(&format!("Cannot post {kind} in status {status}")));
             }
         }
+        "invoice_direct_payment" => {
+            let exists: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM invoice_direct_payments WHERE payment_id = ?1",
+                rusqlite::params![(id).to_string()],
+                |r| r.get(0),
+            )?;
+            if exists == 0 {
+                return Err(invalid("Direct invoice payment record not found"));
+            }
+        }
         "bill" => {
             let status = tx.query_row(
                 "SELECT status FROM ap_bills WHERE id = ?1",

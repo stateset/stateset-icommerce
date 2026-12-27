@@ -96,21 +96,20 @@ pub(super) fn approve(
                 received_quantity: received - rejected,
             })
             .collect::<Vec<_>>();
-        let lines = {
-            let mut stmt = tx.prepare("SELECT i.id,i.po_line_id,i.description,i.quantity,i.unit_price FROM ap_bill_items i JOIN ap_bills b ON b.id=i.bill_id WHERE b.purchase_order_id=?1 AND (b.id=?2 OR b.status IN ('approved','partially_paid','paid','overdue') OR (b.status='disputed' AND b.disputed_from_status NOT IN ('draft','pending'))) ORDER BY b.id,i.line_number")?;
-            let rows =
-                stmt.query_map(rusqlite::params![(po).to_string(), (bill).to_string()], |r| {
-                    Ok((
-                        super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")?,
-                        super::parse_uuid_opt_row(r.get(1)?, "stock", "id")?,
-                        r.get::<_, String>(2)?,
-                        super::parse_decimal_row(&r.get::<_, String>(3)?, "stock", "quantity")?,
-                        super::parse_decimal_row(&r.get::<_, String>(4)?, "stock", "quantity")?,
-                    ))
-                })?;
+        let current_lines = {
+            let mut stmt = tx.prepare("SELECT i.id,i.po_line_id,i.description,i.quantity,i.unit_price FROM ap_bill_items i WHERE i.bill_id=?1 ORDER BY i.line_number")?;
+            let rows = stmt.query_map(rusqlite::params![(bill).to_string()], |r| {
+                Ok((
+                    super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")?,
+                    super::parse_uuid_opt_row(r.get(1)?, "stock", "id")?,
+                    r.get::<_, String>(2)?,
+                    super::parse_decimal_row(&r.get::<_, String>(3)?, "stock", "quantity")?,
+                    super::parse_decimal_row(&r.get::<_, String>(4)?, "stock", "quantity")?,
+                ))
+            })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let lines = lines
+        let current_lines = current_lines
             .into_iter()
             .map(|(id, po_line_id, description, quantity, unit_price)| MatchBillLine {
                 id,
@@ -120,7 +119,28 @@ pub(super) fn approve(
                 unit_price,
             })
             .collect::<Vec<_>>();
-        result = perform_three_way_match_values(&purchases, &receipts, &lines, Decimal::ZERO);
+        let mut prior_billed_by_po_line = std::collections::HashMap::<Uuid, Decimal>::new();
+        {
+            let mut stmt = tx.prepare("SELECT i.po_line_id,i.quantity FROM ap_bill_items i JOIN ap_bills b ON b.id=i.bill_id WHERE b.purchase_order_id=?1 AND b.id!=?2 AND i.po_line_id IS NOT NULL AND (b.status IN ('approved','partially_paid','paid','overdue') OR (b.status='disputed' AND b.disputed_from_status NOT IN ('draft','pending')))")?;
+            let rows =
+                stmt.query_map(rusqlite::params![(po).to_string(), (bill).to_string()], |r| {
+                    Ok((
+                        super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")?,
+                        super::parse_decimal_row(&r.get::<_, String>(1)?, "stock", "quantity")?,
+                    ))
+                })?;
+            for row in rows {
+                let (po_line_id, qty) = row?;
+                *prior_billed_by_po_line.entry(po_line_id).or_insert(Decimal::ZERO) += qty;
+            }
+        }
+        result = perform_three_way_match_with_prior(
+            &purchases,
+            &receipts,
+            &current_lines,
+            &prior_billed_by_po_line,
+            Decimal::ZERO,
+        );
         if !matches!(result.match_status, MatchStatus::Matched) && override_reason.is_none() {
             return Err(conflict(
                 "Three-way match did not pass; resolve the variance or provide an explicit approval override reason",

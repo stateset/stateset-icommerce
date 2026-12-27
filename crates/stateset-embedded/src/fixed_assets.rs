@@ -214,4 +214,32 @@ impl FixedAssets {
         });
         Ok(asset)
     }
+
+    /// Post usage-based depreciation for a `UnitsOfProduction` fixed asset.
+    pub fn post_usage_depreciation(
+        &self,
+        id: Uuid,
+        units: Decimal,
+        period_end: NaiveDate,
+    ) -> Result<FixedAsset> {
+        self.ensure()?;
+        #[cfg(feature = "events")]
+        let previous_accumulated = self
+            .db
+            .fixed_assets()
+            .get(id)?
+            .map(|a| a.accumulated_depreciation)
+            .unwrap_or(rust_decimal::Decimal::ZERO);
+        let asset = self.db.fixed_assets().post_usage_depreciation(id, units, period_end)?;
+        #[cfg(feature = "events")]
+        self.emit(CommerceEvent::DepreciationPosted {
+            asset_id: asset.id,
+            asset_number: asset.asset_number.clone(),
+            periods: 1,
+            amount: asset.accumulated_depreciation - previous_accumulated,
+            accumulated_depreciation: asset.accumulated_depreciation,
+            timestamp: Utc::now(),
+        });
+        Ok(asset)
+    }
 }

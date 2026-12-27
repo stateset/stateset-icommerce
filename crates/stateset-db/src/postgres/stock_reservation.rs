@@ -44,7 +44,22 @@ pub(super) async fn allocate(
     } else {
         None
     };
-    let rows = sqlx::query_as::<_, (i32, Uuid, Decimal, Decimal)>("SELECT li.location_id, li.lot_id, li.quantity_on_hand, li.quantity_reserved FROM location_inventory li JOIN locations l ON l.id = li.location_id WHERE l.warehouse_id = $1 AND li.sku = $2 AND l.is_active = TRUE AND l.is_pickable = TRUE ORDER BY li.location_id, li.lot_id").bind(warehouse).bind(sku).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
+    let rows = sqlx::query_as::<_, (i32, Uuid, Decimal, Decimal)>(
+        "SELECT li.location_id, li.lot_id, li.quantity_on_hand, li.quantity_reserved
+         FROM location_inventory li
+         JOIN locations l ON l.id = li.location_id
+         LEFT JOIN lots lt ON li.lot_id != '00000000-0000-0000-0000-000000000000'::uuid AND lt.id = li.lot_id
+         WHERE l.warehouse_id = $1 AND li.sku = $2 AND l.is_active = TRUE AND l.is_pickable = TRUE
+         ORDER BY lt.expiration_date ASC NULLS LAST,
+                  lt.created_at ASC NULLS LAST,
+                  li.location_id ASC,
+                  li.lot_id ASC",
+    )
+    .bind(warehouse)
+    .bind(sku)
+    .fetch_all(tx.as_mut())
+    .await
+    .map_err(map_db_error)?;
     let mut remaining = quantity;
     for (location, key, on_hand, reserved) in rows {
         if remaining.is_zero() {

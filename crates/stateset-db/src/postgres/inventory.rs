@@ -151,9 +151,10 @@ impl PgInventoryRepository {
                 .await
                 .map_err(map_db_error)?;
         let status = status.ok_or(CommerceError::OrderNotFound(order_id))?.0;
-        if !matches!(status.as_str(), "shipped" | "delivered") {
+        if !matches!(status.as_str(), "partially_shipped" | "shipped" | "delivered") {
             return Err(CommerceError::Conflict(
-                "Physical stock posting requires a fully shipped or delivered order".into(),
+                "Physical stock posting requires a partially shipped, shipped, or delivered order"
+                    .into(),
             ));
         }
         let holds: Vec<(Uuid, Decimal)> = sqlx::query_as("SELECT id, quantity FROM inventory_reservations WHERE reference_type = 'order' AND reference_id = $1 AND status = 'confirmed' ORDER BY item_id, location_id, id FOR UPDATE").bind(order_id.to_string()).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;

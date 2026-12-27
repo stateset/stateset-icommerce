@@ -342,6 +342,7 @@ impl SqliteReceivingRepository {
         tx: &rusqlite::Transaction<'_>,
         input: CreateReceipt,
     ) -> rusqlite::Result<Receipt> {
+        let mut initial_freight = Decimal::ZERO;
         if input.reference_type.as_deref() == Some("purchase_order") {
             let po = input.reference_id.ok_or_else(|| {
                 Self::smuggle(CommerceError::ValidationError(
@@ -350,6 +351,79 @@ impl SqliteReceivingRepository {
             })?;
             let outstanding = Self::po_receipt_tx(tx, po, input.warehouse_id)?;
             crate::po_receipt::validate(&input, &outstanding).map_err(Self::smuggle)?;
+
+            // Pull proportional unallocated PO shipping_cost into freight_cost so
+            // landed cost enters inventory valuation and leaves zero GRNI residual.
+            let po_shipping_str: String = tx.query_row(
+                "SELECT shipping_cost FROM purchase_orders WHERE id = ?1",
+                params![po.to_string()],
+                |r| r.get(0),
+            )?;
+            let po_shipping =
+                parse_decimal_row(&po_shipping_str, "purchase_order", "shipping_cost")?;
+            if po_shipping > Decimal::ZERO {
+                let po_id_param = po.to_string();
+                let po_params: [&dyn rusqlite::ToSql; 1] = [&po_id_param];
+                let already_allocated = sum_decimal_query(
+                    tx,
+                    "SELECT freight_cost FROM receipts WHERE reference_type = 'purchase_order' AND reference_id = ?1 AND status != 'cancelled'",
+                    &po_params,
+                    "receipt",
+                    "freight_cost",
+                )
+                .map_err(Self::smuggle)?;
+                let remaining_freight = (po_shipping - already_allocated).max(Decimal::ZERO);
+                if remaining_freight > Decimal::ZERO {
+                    let outstanding_qty: Decimal =
+                        outstanding.items.iter().map(|i| i.expected_quantity).sum();
+                    let this_qty: Decimal = input.items.iter().map(|i| i.expected_quantity).sum();
+                    if this_qty >= outstanding_qty {
+                        initial_freight = remaining_freight;
+                    } else {
+                        let (po_total_value, po_total_qty) = {
+                            let mut stmt = tx.prepare(
+                                "SELECT quantity_ordered, unit_cost FROM purchase_order_items WHERE purchase_order_id = ?1",
+                            )?;
+                            let rows = stmt.query_map(params![po.to_string()], |r| {
+                                Ok((
+                                    parse_decimal_row(
+                                        &r.get::<_, String>(0)?,
+                                        "purchase_order_item",
+                                        "quantity_ordered",
+                                    )?,
+                                    parse_decimal_row(
+                                        &r.get::<_, String>(1)?,
+                                        "purchase_order_item",
+                                        "unit_cost",
+                                    )?,
+                                ))
+                            })?;
+                            let mut val = Decimal::ZERO;
+                            let mut qty = Decimal::ZERO;
+                            for row in rows {
+                                let (q, c) = row?;
+                                val += q * c;
+                                qty += q;
+                            }
+                            (val, qty)
+                        };
+                        let this_value: Decimal = input
+                            .items
+                            .iter()
+                            .map(|i| i.expected_quantity * i.unit_cost.unwrap_or(Decimal::ZERO))
+                            .sum();
+                        let share = if po_total_value > Decimal::ZERO && this_value > Decimal::ZERO
+                        {
+                            (po_shipping * this_value / po_total_value).round_dp(4)
+                        } else if po_total_qty > Decimal::ZERO {
+                            (po_shipping * this_qty / po_total_qty).round_dp(4)
+                        } else {
+                            Decimal::ZERO
+                        };
+                        initial_freight = share.min(remaining_freight);
+                    }
+                }
+            }
         } else if input.items.iter().any(|line| line.po_line_id.is_some()) {
             return Err(Self::smuggle(CommerceError::ValidationError(
                 "PO lines require a purchase_order receipt reference".into(),
@@ -367,8 +441,8 @@ impl SqliteReceivingRepository {
         tx.execute(
             "INSERT INTO receipts (id, receipt_number, receipt_type, status, reference_type, reference_id,
              supplier_id, warehouse_id, carrier, tracking_number, expected_date, expected_quantity,
-             notes, created_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+             freight_cost, duty_cost, other_landed_cost, notes, created_by, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '0', '0', ?14, ?15, ?16, ?16)",
             params![
                 id_str,
                 receipt_number,
@@ -382,6 +456,7 @@ impl SqliteReceivingRepository {
                 input.tracking_number,
                 input.expected_date.map(|d| d.to_rfc3339()),
                 expected_total.to_string(),
+                initial_freight.to_string(),
                 input.notes,
                 input.created_by,
                 now,
@@ -410,6 +485,10 @@ impl SqliteReceivingRepository {
                     now,
                 ],
             )?;
+        }
+
+        if initial_freight > Decimal::ZERO {
+            Self::allocate_landed_costs_tx(tx, &id_str)?;
         }
 
         super::kernel_outbox::record_outbox_fact(
@@ -481,6 +560,11 @@ impl SqliteReceivingRepository {
                     "Rejected quantity cannot be negative".into(),
                 )));
             }
+            if reject_qty > line.quantity_received {
+                return Err(Self::smuggle(CommerceError::ValidationError(
+                    "Rejected quantity cannot exceed received quantity".into(),
+                )));
+            }
 
             // received_quantity, rejected_quantity and expected_quantity are TEXT
             // columns (migration 017), so accumulating in SQL via
@@ -530,8 +614,9 @@ impl SqliteReceivingRepository {
             let serial_str =
                 super::receipt_serials::register(tx, line, input.received_by.as_deref(), &now)?;
 
+            let new_accepted = (new_received - new_rejected).max(Decimal::ZERO);
             let new_status = if new_received >= expected {
-                "received"
+                if new_accepted.is_zero() { "rejected" } else { "received" }
             } else if new_received > Decimal::ZERO {
                 "partially_received"
             } else {
@@ -566,6 +651,11 @@ impl SqliteReceivingRepository {
         if header.reference_type.as_deref() == Some("purchase_order") {
             let mut items = Vec::new();
             for line in &input.items {
+                let accepted_qty =
+                    line.quantity_received - line.quantity_rejected.unwrap_or(Decimal::ZERO);
+                if accepted_qty <= Decimal::ZERO {
+                    continue;
+                }
                 let po_line: Option<String> = tx.query_row(
                     "SELECT po_line_id FROM receipt_items WHERE id = ?1 AND receipt_id = ?2",
                     params![line.receipt_item_id.to_string(), receipt_id],
@@ -578,24 +668,29 @@ impl SqliteReceivingRepository {
                 })?;
                 items.push(stateset_core::ReceivePurchaseOrderItem {
                     item_id: parse_uuid_row(&po_line, "receipt_item", "po_line_id")?,
-                    quantity_received: line.quantity_received,
+                    quantity_received: accepted_qty,
                     notes: line.notes.clone(),
                 });
             }
-            let po = header.reference_id.ok_or_else(|| {
-                Self::smuggle(CommerceError::ValidationError(
-                    "PO receipt is missing its PO reference".into(),
-                ))
-            })?;
-            super::purchase_orders::SqlitePurchaseOrderRepository::receive_quantities_tx(
-                tx,
-                po.into(),
-                &items,
-            )?;
+            if !items.is_empty() {
+                let po = header.reference_id.ok_or_else(|| {
+                    Self::smuggle(CommerceError::ValidationError(
+                        "PO receipt is missing its PO reference".into(),
+                    ))
+                })?;
+                super::purchase_orders::SqlitePurchaseOrderRepository::receive_quantities_tx(
+                    tx,
+                    po.into(),
+                    &items,
+                )?;
+            }
         }
 
-        // Update receipt totals
+        // Update receipt totals and re-allocate landed costs across accepted quantities
         Self::update_receipt_totals_tx(tx, &receipt_id)?;
+        if header.put_away_quantity.is_zero() && header.total_landed_cost() > Decimal::ZERO {
+            Self::allocate_landed_costs_tx(tx, &receipt_id)?;
+        }
 
         let updated = Self::read_receipt_by_id_tx(tx, &receipt_id)?;
         super::kernel_outbox::record_outbox_fact(
@@ -635,6 +730,9 @@ impl SqliteReceivingRepository {
 
         // Line statuses remain derived from the quantities actually received.
         let completed = Self::read_receipt_by_id_tx(tx, &id_str)?;
+        if completed.put_away_quantity.is_zero() && completed.total_landed_cost() > Decimal::ZERO {
+            Self::allocate_landed_costs_tx(tx, &id_str)?;
+        }
         super::kernel_outbox::record_outbox_fact(
             tx,
             crate::kernel_outbox::RecordedFact {
@@ -669,11 +767,11 @@ impl SqliteReceivingRepository {
         let receipt_id = input.receipt_id.to_string();
         let item_id = input.receipt_item_id.to_string();
 
-        let (owner, received_str): (String, String) = tx
+        let (owner, received_str, rejected_str): (String, String, String) = tx
             .query_row(
-                "SELECT receipt_id, received_quantity FROM receipt_items WHERE id = ?1",
+                "SELECT receipt_id, received_quantity, rejected_quantity FROM receipt_items WHERE id = ?1",
                 params![item_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => Self::smuggle(CommerceError::NotFound),
@@ -692,6 +790,8 @@ impl SqliteReceivingRepository {
             input.lot_id,
         )?;
         let received = parse_decimal_row(&received_str, "receipt_item", "received_quantity")?;
+        let rejected = parse_decimal_row(&rejected_str, "receipt_item", "rejected_quantity")?;
+        let accepted = (received - rejected).max(Decimal::ZERO);
 
         let planned_params: [&dyn rusqlite::ToSql; 1] = [&item_id];
         let planned = sum_decimal_query(
@@ -703,11 +803,11 @@ impl SqliteReceivingRepository {
         )
         .map_err(Self::smuggle)?;
 
-        if planned + input.quantity > received {
+        if planned + input.quantity > accepted {
             return Err(Self::smuggle(CommerceError::ValidationError(format!(
-                "Cannot put away {} of receipt item {item_id}: {received} received, {planned} already planned, {} available",
+                "Cannot put away {} of receipt item {item_id}: {received} received, {rejected} rejected ({accepted} accepted), {planned} already planned, {} available",
                 input.quantity,
-                received - planned
+                accepted - planned
             ))));
         }
 
@@ -973,6 +1073,21 @@ impl SqliteReceivingRepository {
                 "receipt",
                 "put_away_quantity",
             )?,
+            freight_cost: parse_decimal_row(
+                &row.get::<_, String>("freight_cost").unwrap_or_else(|_| "0".into()),
+                "receipt",
+                "freight_cost",
+            )?,
+            duty_cost: parse_decimal_row(
+                &row.get::<_, String>("duty_cost").unwrap_or_else(|_| "0".into()),
+                "receipt",
+                "duty_cost",
+            )?,
+            other_landed_cost: parse_decimal_row(
+                &row.get::<_, String>("other_landed_cost").unwrap_or_else(|_| "0".into()),
+                "receipt",
+                "other_landed_cost",
+            )?,
             notes: row.get("notes")?,
             created_by: row.get("created_by")?,
             created_at: parse_datetime_row(
@@ -1023,6 +1138,11 @@ impl SqliteReceivingRepository {
                 row.get::<_, Option<String>>("unit_cost")?,
                 "receipt_item",
                 "unit_cost",
+            )?,
+            allocated_landed_cost: parse_decimal_row(
+                &row.get::<_, String>("allocated_landed_cost").unwrap_or_else(|_| "0".into()),
+                "receipt_item",
+                "allocated_landed_cost",
             )?,
             lot_number: row.get("lot_number")?,
             serial_numbers: row.get("serial_numbers")?,
@@ -1197,6 +1317,116 @@ impl SqliteReceivingRepository {
 
         Ok(())
     }
+
+    /// Allocate receipt landed costs (`freight_cost + duty_cost + other_landed_cost`)
+    /// pro-rata across receipt lines by line value (falling back to quantity when unit
+    /// costs are unset), plugging the final positive-weight line so the sum is exact.
+    fn allocate_landed_costs_tx(
+        tx: &rusqlite::Transaction<'_>,
+        receipt_id: &str,
+    ) -> rusqlite::Result<()> {
+        let (freight_s, duty_s, other_s): (String, String, String) = tx.query_row(
+            "SELECT freight_cost, duty_cost, other_landed_cost FROM receipts WHERE id = ?1",
+            params![receipt_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let total_landed = parse_decimal_row(&freight_s, "receipt", "freight_cost")?
+            + parse_decimal_row(&duty_s, "receipt", "duty_cost")?
+            + parse_decimal_row(&other_s, "receipt", "other_landed_cost")?;
+
+        let items: Vec<(String, Decimal, Decimal, Decimal, Option<Decimal>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, expected_quantity, received_quantity, rejected_quantity, unit_cost
+                 FROM receipt_items WHERE receipt_id = ?1 ORDER BY line_number, id",
+            )?;
+            let rows = stmt.query_map(params![receipt_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    parse_decimal_row(
+                        &r.get::<_, String>(1)?,
+                        "receipt_item",
+                        "expected_quantity",
+                    )?,
+                    parse_decimal_row(
+                        &r.get::<_, String>(2)?,
+                        "receipt_item",
+                        "received_quantity",
+                    )?,
+                    parse_decimal_row(
+                        &r.get::<_, String>(3)?,
+                        "receipt_item",
+                        "rejected_quantity",
+                    )?,
+                    parse_decimal_opt_row(
+                        r.get::<_, Option<String>>(4)?,
+                        "receipt_item",
+                        "unit_cost",
+                    )?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        if items.is_empty() {
+            return Ok(());
+        }
+        if total_landed <= Decimal::ZERO {
+            tx.execute(
+                "UPDATE receipt_items SET allocated_landed_cost = '0' WHERE receipt_id = ?1",
+                params![receipt_id],
+            )?;
+            return Ok(());
+        }
+
+        let any_received = items.iter().any(|(_, _, rcv, _, _)| *rcv > Decimal::ZERO);
+        let eff_qtys: Vec<Decimal> = items
+            .iter()
+            .map(|(_, exp, rcv, rej, _)| {
+                if any_received {
+                    (*rcv - *rej).max(Decimal::ZERO)
+                } else {
+                    (*exp).max(Decimal::ZERO)
+                }
+            })
+            .collect();
+        let value_weights: Vec<Decimal> = items
+            .iter()
+            .zip(&eff_qtys)
+            .map(|((_, _, _, _, cost), qty)| {
+                *qty * cost.unwrap_or(Decimal::ZERO).max(Decimal::ZERO)
+            })
+            .collect();
+        let value_sum: Decimal = value_weights.iter().copied().sum();
+        let weights = if value_sum > Decimal::ZERO { value_weights } else { eff_qtys };
+        let weight_sum: Decimal = weights.iter().copied().sum();
+
+        if weight_sum <= Decimal::ZERO {
+            tx.execute(
+                "UPDATE receipt_items SET allocated_landed_cost = '0' WHERE receipt_id = ?1",
+                params![receipt_id],
+            )?;
+            return Ok(());
+        }
+
+        let last_positive_idx = weights.iter().rposition(|w| *w > Decimal::ZERO);
+        let mut allocated_so_far = Decimal::ZERO;
+        for (idx, ((item_id, _, _, _, _), weight)) in items.iter().zip(&weights).enumerate() {
+            let share = if *weight <= Decimal::ZERO {
+                Decimal::ZERO
+            } else if Some(idx) == last_positive_idx {
+                (total_landed - allocated_so_far).max(Decimal::ZERO)
+            } else {
+                let s = (total_landed * *weight / weight_sum).round_dp(4);
+                allocated_so_far += s;
+                s
+            };
+            tx.execute(
+                "UPDATE receipt_items SET allocated_landed_cost = ?1 WHERE id = ?2",
+                params![share.to_string(), item_id],
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// Append the predicates of a [`PutAwayFilter`], shared by `list_put_aways`
@@ -1269,21 +1499,51 @@ impl ReceivingRepository for SqliteReceivingRepository {
         with_immediate_transaction(&self.pool, |tx| {
             let existing = Self::read_receipt_by_id_tx(tx, &id_str)?;
 
+            for (label, value) in [
+                ("freight_cost", input.freight_cost),
+                ("duty_cost", input.duty_cost),
+                ("other_landed_cost", input.other_landed_cost),
+            ] {
+                if value.is_some_and(|v| v < Decimal::ZERO) {
+                    return Err(Self::smuggle(CommerceError::ValidationError(format!(
+                        "Receipt {label} cannot be negative"
+                    ))));
+                }
+            }
+
+            let new_freight = input.freight_cost.unwrap_or(existing.freight_cost);
+            let new_duty = input.duty_cost.unwrap_or(existing.duty_cost);
+            let new_other = input.other_landed_cost.unwrap_or(existing.other_landed_cost);
+            let landed_changed = new_freight != existing.freight_cost
+                || new_duty != existing.duty_cost
+                || new_other != existing.other_landed_cost;
+            if landed_changed && existing.put_away_quantity > Decimal::ZERO {
+                return Err(Self::smuggle(CommerceError::Conflict(
+                    "Cannot modify landed costs after put-away has posted stock".into(),
+                )));
+            }
+
             let carrier = input.carrier.clone().or(existing.carrier);
             let tracking_number = input.tracking_number.clone().or(existing.tracking_number);
             let expected_date = input.expected_date.or(existing.expected_date);
             let notes = input.notes.clone().or(existing.notes);
 
             tx.execute(
-                "UPDATE receipts SET carrier = ?1, tracking_number = ?2, expected_date = ?3, notes = ?4 WHERE id = ?5",
+                "UPDATE receipts SET carrier = ?1, tracking_number = ?2, expected_date = ?3, notes = ?4, freight_cost = ?5, duty_cost = ?6, other_landed_cost = ?7 WHERE id = ?8",
                 params![
                     carrier,
                     tracking_number,
                     expected_date.map(|d| d.to_rfc3339()),
                     notes,
+                    new_freight.to_string(),
+                    new_duty.to_string(),
+                    new_other.to_string(),
                     &id_str,
                 ],
             )?;
+            if landed_changed {
+                Self::allocate_landed_costs_tx(tx, &id_str)?;
+            }
             let updated = Self::read_receipt_by_id_tx(tx, &id_str)?;
             super::kernel_outbox::record_outbox_fact(
                 tx,

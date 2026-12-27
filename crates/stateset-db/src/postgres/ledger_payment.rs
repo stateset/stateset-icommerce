@@ -24,7 +24,20 @@ pub(super) async fn payment(
         }
         return Ok(());
     }
-    let (amount, date) = sqlx::query_as::<_, (Decimal, String)>("SELECT amount, substr(CAST(COALESCE(paid_at,created_at) AS TEXT),1,10) FROM payments WHERE id = $1").bind(id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
+    if Ledger::existing_entry_for_source_tx(tx, "invoice_payment", id)
+        .await?
+        .is_some_and(|entry| entry.status == JournalEntryStatus::Posted)
+    {
+        return Ok(());
+    }
+    let (amount, date) = sqlx::query_as::<_, (Decimal, String)>(
+        "SELECT CASE WHEN amount_captured > 0 THEN amount_captured ELSE amount END, \
+         substr(CAST(COALESCE(paid_at,created_at) AS TEXT),1,10) FROM payments WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(tx.as_mut())
+    .await
+    .map_err(map_db_error)?;
     if amount.is_zero() {
         return Ok(());
     }

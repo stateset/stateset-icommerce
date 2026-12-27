@@ -56,6 +56,7 @@ mod ledger_source;
 mod lots;
 mod loyalty;
 mod money_agg;
+mod month_close;
 mod orders;
 pub(crate) mod parse_helpers;
 mod payment_obligations;

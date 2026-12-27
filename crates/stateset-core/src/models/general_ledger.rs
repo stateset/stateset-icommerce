@@ -145,6 +145,8 @@ pub enum AccountSubType {
     InterestExpense,
     /// Income tax and other tax charges.
     TaxExpense,
+    /// Realized and unrealized gains or losses from foreign exchange movements.
+    ForeignExchangeGainLoss,
     /// Expenses not classified elsewhere.
     OtherExpense,
 }
@@ -1325,7 +1327,133 @@ pub fn create_default_chart_of_accounts() -> Vec<CreateGlAccount> {
             is_posting: Some(true),
             currency: None,
         },
+        CreateGlAccount {
+            account_number: "6900".into(),
+            name: "Foreign Exchange Gain/Loss".into(),
+            description: Some("Realized and unrealized foreign currency gains and losses".into()),
+            account_type: AccountType::Expense,
+            account_sub_type: Some(AccountSubType::ForeignExchangeGainLoss),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
     ]
+}
+
+/// Create a complete ERP Chart of Accounts covering AP, AR, Inventory/WIP,
+/// GRNI, Fixed Assets, Deferred Revenue, Sales Tax, Shipping, and FX.
+#[must_use]
+pub fn create_erp_chart_of_accounts() -> Vec<CreateGlAccount> {
+    let mut accounts = create_default_chart_of_accounts();
+    accounts.extend([
+        CreateGlAccount {
+            account_number: "1250".into(),
+            name: "Work in Progress".into(),
+            description: Some("Manufacturing work in progress inventory".into()),
+            account_type: AccountType::Asset,
+            account_sub_type: Some(AccountSubType::Inventory),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+        CreateGlAccount {
+            account_number: "1500".into(),
+            name: "Fixed Assets".into(),
+            description: Some("Property, plant, and equipment at historical cost".into()),
+            account_type: AccountType::Asset,
+            account_sub_type: Some(AccountSubType::FixedAsset),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+        CreateGlAccount {
+            account_number: "1510".into(),
+            name: "Accumulated Depreciation".into(),
+            description: Some("Contra-asset for cumulative fixed asset depreciation".into()),
+            account_type: AccountType::Asset,
+            account_sub_type: Some(AccountSubType::AccumulatedDepreciation),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+        CreateGlAccount {
+            account_number: "2050".into(),
+            name: "Goods Received Not Invoiced".into(),
+            description: Some(
+                "Accrued liability for received PO goods awaiting supplier bill".into(),
+            ),
+            account_type: AccountType::Liability,
+            account_sub_type: Some(AccountSubType::AccruedLiabilities),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+        CreateGlAccount {
+            account_number: "2100".into(),
+            name: "Sales Tax Payable".into(),
+            description: Some("Collected sales tax and VAT owed to tax authorities".into()),
+            account_type: AccountType::Liability,
+            account_sub_type: Some(AccountSubType::OtherCurrentLiability),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+        CreateGlAccount {
+            account_number: "2300".into(),
+            name: "Unearned Revenue".into(),
+            description: Some(
+                "Deferred revenue liability for undelivered performance obligations".into(),
+            ),
+            account_type: AccountType::Liability,
+            account_sub_type: Some(AccountSubType::UnearnedRevenue),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+        CreateGlAccount {
+            account_number: "4020".into(),
+            name: "Shipping Revenue".into(),
+            description: Some("Shipping and handling charges billed to customers".into()),
+            account_type: AccountType::Revenue,
+            account_sub_type: Some(AccountSubType::OtherRevenue),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+        CreateGlAccount {
+            account_number: "5200".into(),
+            name: "Inventory Adjustment".into(),
+            description: Some(
+                "Inventory shrinkage, cycle-count variances, and standard cost variances".into(),
+            ),
+            account_type: AccountType::Expense,
+            account_sub_type: Some(AccountSubType::CostOfGoodsSold),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+        CreateGlAccount {
+            account_number: "5300".into(),
+            name: "Depreciation Expense".into(),
+            description: Some("Periodic depreciation expense on fixed assets".into()),
+            account_type: AccountType::Expense,
+            account_sub_type: Some(AccountSubType::DepreciationExpense),
+            parent_account_id: None,
+            is_header: Some(false),
+            is_posting: Some(true),
+            currency: None,
+        },
+    ]);
+    accounts
 }
 
 #[cfg(test)]

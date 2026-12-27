@@ -16,8 +16,8 @@ pub(super) fn apply_payment(
     if input.applications.is_empty() {
         return Ok(Vec::new());
     }
-    let (amount, refunded, status, customer, currency) = tx.query_row(
-        "SELECT amount,amount_refunded,status,customer_id,currency FROM payments WHERE id=?1",
+    let (amount, refunded, status, customer, currency, payment_date_str) = tx.query_row(
+        "SELECT amount,amount_refunded,status,customer_id,currency,substr(CAST(COALESCE(paid_at, created_at) AS TEXT),1,10) FROM payments WHERE id=?1",
         rusqlite::params![(input.payment_id).to_string()],
         |r| {
             Ok((
@@ -26,6 +26,7 @@ pub(super) fn apply_payment(
                 r.get::<_, String>(2)?,
                 super::parse_uuid_opt_row(r.get(3)?, "stock", "id")?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
             ))
         },
     )?;
@@ -64,9 +65,16 @@ pub(super) fn apply_payment(
     ordered.sort_by_key(|(_, app)| app.invoice_id);
     let now = chrono::Utc::now();
     let mut result = Vec::new();
+    let base_currency = super::ledger_fx::base_currency(tx)?;
+    let pay_currency: CurrencyCode =
+        currency.parse().map_err(|_| invalid("Invalid payment currency"))?;
+    let active_gl_config =
+        super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
+            tx,
+        )?;
     for (index, app) in ordered {
-        let (owner, status, denomination, due) = tx.query_row(
-            "SELECT customer_id,status,currency,balance_due FROM invoices WHERE id=?1",
+        let (owner, status, denomination, due, invoice_date_str) = tx.query_row(
+            "SELECT customer_id,status,currency,balance_due,substr(CAST(invoice_date AS TEXT),1,10) FROM invoices WHERE id=?1",
             rusqlite::params![(app.invoice_id).to_string()],
             |r| {
                 Ok((
@@ -74,6 +82,7 @@ pub(super) fn apply_payment(
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     super::parse_decimal_row(&r.get::<_, String>(3)?, "stock", "quantity")?,
+                    r.get::<_, String>(4)?,
                 ))
             },
         )?;
@@ -96,6 +105,48 @@ pub(super) fn apply_payment(
         let id = Uuid::new_v4();
         tx.execute("INSERT INTO ar_payment_applications (id,payment_id,invoice_id,applied_amount,applied_date,created_at) VALUES (?1,?2,?3,?4,?5,?5)", rusqlite::params![(id).to_string(), (input.payment_id).to_string(), (app.invoice_id).to_string(), (app.amount).to_string(), now.to_rfc3339()])?;
         super::accounts_receivable::SqliteAccountsReceivableRepository::recalculate_invoice_with_conn(tx, app.invoice_id.into()).map_err(super::bins::smuggle)?;
+        if let Some(ref config) = active_gl_config
+            && pay_currency != base_currency
+        {
+            let base_precision: Currency = base_currency
+                .as_str()
+                .parse()
+                .map_err(|_| invalid("Unsupported base currency precision"))?;
+            let places = u32::from(base_precision.decimal_places());
+            let inv_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "invoice",
+                app.invoice_id,
+                pay_currency,
+                base_currency,
+                &invoice_date_str,
+            )?;
+            let pay_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "payment",
+                input.payment_id,
+                pay_currency,
+                base_currency,
+                &payment_date_str,
+            )?;
+            let inv_base = (app.amount * inv_rate).round_dp(places);
+            let pay_base = (app.amount * pay_rate).round_dp(places);
+            // Positive `pay_base - inv_base` means we collected MORE base cash
+            // than the invoice was booked at -> realized FX gain (DR AR / CR FX).
+            let ar_delta_debit = pay_base - inv_base;
+            let entry_date =
+                payment_date_str.parse::<chrono::NaiveDate>().unwrap_or_else(|_| now.date_naive());
+            super::ledger_fx::post_realized_fx(
+                tx,
+                "ar_fx_settlement",
+                id,
+                entry_date,
+                config.accounts_receivable_account_id,
+                pay_currency,
+                ar_delta_debit,
+                format!("Realized FX on AR payment application {id}"),
+            )?;
+        }
         let invoice_str = app.invoice_id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx,
@@ -174,6 +225,12 @@ pub(super) fn unapply_payment(
         invoice_id.into(),
     )
     .map_err(super::bins::smuggle)?;
+    super::ledger_reversal::reverse_source(
+        tx,
+        "ar_fx_settlement",
+        application_id,
+        chrono::Utc::now().date_naive(),
+    )?;
     let invoice_str = invoice_id.to_string();
     super::kernel_outbox::record_outbox_fact(
         tx,

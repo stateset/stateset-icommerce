@@ -64,6 +64,11 @@ pub enum ProviderDecision {
         /// Processor-hosted URL or client secret, when provided.
         action_url: Option<String>,
     },
+    /// A previously authorized hold was released/cancelled upstream.
+    Voided {
+        /// Upstream object id.
+        reference: String,
+    },
     /// The processor refused. Never throws: declines are data.
     Declined {
         /// Machine code (e.g. `card_declined`).
@@ -119,6 +124,13 @@ pub trait PaymentProvider {
         currency: &str,
     ) -> Result<ProviderDecision> {
         self.capture(reference, None, currency)
+    }
+
+    /// Release/cancel a previously authorized hold before capture.
+    fn void(&self, _reference: &str, _idempotency_key: &str) -> Result<ProviderDecision> {
+        Err(CommerceError::ExternalServiceError(
+            "This provider does not support voiding authorizations".into(),
+        ))
     }
 
     /// Return captured funds (full when `amount` is `None`).
@@ -649,6 +661,38 @@ impl PaymentProvider for StripeProvider {
         self.submit_capture(reference, None, Some(expected), currency)
     }
 
+    fn void(&self, reference: &str, idempotency_key: &str) -> Result<ProviderDecision> {
+        if !Self::valid_id(reference, "pi_") {
+            return Err(CommerceError::ValidationError("Invalid Stripe intent reference".into()));
+        }
+        match self.post(&format!("/v1/payment_intents/{reference}/cancel"), &[], idempotency_key)? {
+            StripeReply::Declined { code, message } => {
+                Ok(ProviderDecision::Declined { code, message })
+            }
+            StripeReply::Body(text) => {
+                let object: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                    CommerceError::ExternalServiceError(format!("stripe decode: {e}"))
+                })?;
+                let id = object["id"].as_str().unwrap_or_default();
+                if id != reference {
+                    return Err(CommerceError::ValidationError(
+                        "Stripe cancel response differs from payment intent".into(),
+                    ));
+                }
+                match object["status"].as_str() {
+                    Some("canceled") => Ok(ProviderDecision::Voided { reference: id.to_string() }),
+                    Some(other) => Ok(ProviderDecision::Declined {
+                        code: format!("cancel_{other}"),
+                        message: format!("stripe payment intent {id} is {other}"),
+                    }),
+                    None => Err(CommerceError::ExternalServiceError(
+                        "Stripe cancel response missing status".into(),
+                    )),
+                }
+            }
+        }
+    }
+
     fn refund(
         &self,
         reference: &str,
@@ -740,6 +784,10 @@ impl PaymentProvider for MockPaymentProvider {
             "capture:{reference}:{}:{currency}",
             amount.map(|a| a.to_string()).unwrap_or_default()
         )))
+    }
+
+    fn void(&self, reference: &str, idempotency_key: &str) -> Result<ProviderDecision> {
+        Ok(self.next(format!("void:{reference}:{idempotency_key}")))
     }
 
     fn refund(

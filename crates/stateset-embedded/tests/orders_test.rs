@@ -1683,7 +1683,7 @@ fn test_ship_confirms_reservations() {
         .list_reservations_by_reference("order", &order.id.to_string())
         .expect("Failed to load reservations");
     assert!(!reservations.is_empty());
-    assert!(reservations.iter().all(|r| r.status == ReservationStatus::Confirmed));
+    assert!(reservations.iter().all(|r| r.status == ReservationStatus::Fulfilled));
 }
 
 /// The line-removal money guard is reachable through the embedded facade, and

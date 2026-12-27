@@ -106,7 +106,7 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 
 <!-- BEGIN GENERATED ROUTE TABLE (route_policy.rs) -->
 
-557 routes: 30 owned, 9 owned-list, 9 owned-create, 9 public, 493 operator, 7 infra (8 destructive, 71 manage_finance).
+575 routes: 32 owned, 9 owned-list, 9 owned-create, 9 public, 509 operator, 7 infra (8 destructive, 78 manage_finance).
 
 | Method | Path | Action | Access | Ownership rule |
 |---|---|---|---|---|
@@ -129,14 +129,21 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | POST | `/api/v1/ap/bills/{id}/dispute` | manage_finance | operator | customer principals refused (403) |
 | GET | `/api/v1/ap/bills/{id}/three-way-match` | list | operator | customer principals refused (403) |
 | POST | `/api/v1/ap/payments` | manage_finance | operator | customer principals refused (403) |
+| GET | `/api/v1/ap/payments` | list | operator | customer principals refused (403) |
+| GET | `/api/v1/ap/payments/{id}` | read | operator | customer principals refused (403) |
+| POST | `/api/v1/ap/payments/{id}/process` | manage_finance | operator | customer principals refused (403) |
+| POST | `/api/v1/ap/payments/{id}/clear` | manage_finance | operator | customer principals refused (403) |
+| POST | `/api/v1/ap/payments/{id}/fail` | manage_finance | operator | customer principals refused (403) |
 | POST | `/api/v1/ap/payments/{id}/void` | manage_finance | operator | customer principals refused (403) |
 | POST | `/api/v1/ap/payment-runs` | create | operator | customer principals refused (403) |
 | POST | `/api/v1/ap/payment-runs/{id}/approve` | manage_finance | operator | customer principals refused (403) |
 | POST | `/api/v1/ap/payment-runs/{id}/process` | manage_finance | operator | customer principals refused (403) |
 | POST | `/api/v1/ap/payment-runs/{id}/cancel` | manage_finance | operator | customer principals refused (403) |
 | GET | `/api/v1/ap/aging` | list | operator | customer principals refused (403) |
+| GET | `/api/v1/ap/aging/by-currency` | list | operator | customer principals refused (403) |
 | POST | `/api/v1/ap/bills/{id}/resolve-dispute` | manage_finance | operator | customer principals refused (403) |
 | GET | `/api/v1/ar/aging` | list | operator | customer principals refused (403) |
+| GET | `/api/v1/ar/aging/by-currency` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/ar/aging/customers` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/ar/aging/customers/{customer_id}` | read | operator | customer principals refused (403) |
 | POST | `/api/v1/ar/payment-applications` | manage_finance | operator | customer principals refused (403) |
@@ -257,11 +264,14 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | POST | `/api/v1/fixed-assets/{id}/schedule` | execute | operator | customer principals refused (403) |
 | GET | `/api/v1/fixed-assets/{id}/schedule` | list | operator | customer principals refused (403) |
 | POST | `/api/v1/fixed-assets/{id}/post-depreciation` | manage_finance | operator | customer principals refused (403) |
+| POST | `/api/v1/fixed-assets/{id}/depreciate-usage` | manage_finance | operator | customer principals refused (403) |
 | POST | `/api/v1/fulfillment/waves` | create | operator | customer principals refused (403) |
 | GET | `/api/v1/fulfillment/waves` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/fulfillment/waves/{id}` | read | operator | customer principals refused (403) |
 | POST | `/api/v1/fulfillment/waves/{id}/release` | execute | operator | customer principals refused (403) |
+| POST | `/api/v1/fulfillment/picks` | create | operator | customer principals refused (403) |
 | GET | `/api/v1/fulfillment/picks` | list | operator | customer principals refused (403) |
+| POST | `/api/v1/fulfillment/orders/{id}/picks` | create | operator | customer principals refused (403) |
 | POST | `/api/v1/fulfillment/picks/{id}/assign` | execute | operator | customer principals refused (403) |
 | POST | `/api/v1/fulfillment/picks/{id}/complete` | execute | operator | customer principals refused (403) |
 | GET | `/api/v1/fulfillment/packs` | list | operator | customer principals refused (403) |
@@ -270,6 +280,7 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | GET | `/api/v1/fulfillment/packs/{id}/cartons` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/fulfillment/ships` | list | operator | customer principals refused (403) |
 | POST | `/api/v1/fulfillment/ships/{id}/complete` | execute | operator | customer principals refused (403) |
+| POST | `/api/v1/gl/initialize-chart` | manage_finance | operator | customer principals refused (403) |
 | POST | `/api/v1/gl/accounts` | create | operator | customer principals refused (403) |
 | GET | `/api/v1/gl/accounts` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/gl/accounts/{id}` | read | operator | customer principals refused (403) |
@@ -335,6 +346,7 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | GET | `/api/v1/inventory/reservations/{reservation_id}` | read | operator | customer principals refused (403) |
 | POST | `/api/v1/inventory/reservations/{reservation_id}/release` | execute | operator | customer principals refused (403) |
 | POST | `/api/v1/inventory/reservations/{reservation_id}/confirm` | execute | operator | customer principals refused (403) |
+| POST | `/api/v1/inventory/orders/{id}/fulfill-stock` | execute | operator | customer principals refused (403) |
 | POST | `/api/v1/inventory/sweeps/run` | execute | operator | customer principals refused (403) |
 | GET | `/api/v1/inventory/{sku}` | read | operator | customer principals refused (403) |
 | POST | `/api/v1/inventory/{sku}/adjust` | execute | operator | customer principals refused (403) |
@@ -402,7 +414,9 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | GET | `/api/v1/payments` | list | owned-list | `customer_id` forced to the customer |
 | GET | `/api/v1/payments/{id}` | read | owned | `{id}` is a payment the customer owns |
 | POST | `/api/v1/payments/{id}/complete` | execute | operator | customer principals refused (403) |
+| POST | `/api/v1/payments/{id}/cancel` | execute | operator | customer principals refused (403) |
 | POST | `/api/v1/payments/{id}/refund` | destructive | operator | customer principals refused (403) |
+| POST | `/api/v1/payments/{id}/refunds/{refund_id}/complete` | execute | operator | customer principals refused (403) |
 | POST | `/api/v1/prepayments` | manage_finance | operator | customer principals refused (403) |
 | GET | `/api/v1/prepayments` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/prepayments/{id}` | read | operator | customer principals refused (403) |
@@ -516,10 +530,12 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | GET | `/api/v1/revenue-contracts` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/revenue-contracts/{id}` | read | operator | customer principals refused (403) |
 | PUT | `/api/v1/revenue-contracts/{id}` | update | operator | customer principals refused (403) |
+| POST | `/api/v1/revenue-contracts/{id}/cancel` | manage_finance | operator | customer principals refused (403) |
 | GET | `/api/v1/revenue-contracts/{id}/obligations` | list | operator | customer principals refused (403) |
 | POST | `/api/v1/revenue-obligations/{id}/schedule` | execute | operator | customer principals refused (403) |
 | GET | `/api/v1/revenue-obligations/{id}/schedule` | list | operator | customer principals refused (403) |
 | POST | `/api/v1/revenue-obligations/{id}/recognize` | manage_finance | operator | customer principals refused (403) |
+| POST | `/api/v1/revenue-obligations/{id}/recognize-milestone` | manage_finance | operator | customer principals refused (403) |
 | POST | `/api/v1/reviews` | create | owned-create | body `customer_id` must be (or is set to) the customer |
 | GET | `/api/v1/reviews` | list | public | any authenticated principal |
 | GET | `/api/v1/reviews/{id}` | read | public | any authenticated principal |
@@ -566,6 +582,8 @@ STATESET_BLESS_HTTP_AUTHZ_DOC=1 cargo test -p stateset-http --lib route_policy
 | PATCH | `/api/v1/subscriptions/{id}/pause` | execute | owned | `{id}` is a subscription the customer owns |
 | PATCH | `/api/v1/subscriptions/{id}/resume` | execute | owned | `{id}` is a subscription the customer owns |
 | PATCH | `/api/v1/subscriptions/{id}/cancel` | delete | owned | `{id}` is a subscription the customer owns |
+| POST | `/api/v1/subscriptions/{id}/change-plan` | execute | owned | `{id}` is a subscription the customer owns |
+| GET | `/api/v1/subscriptions/{id}/billing-cycles` | list | owned | `{id}` is a subscription the customer owns |
 | POST | `/api/v1/supplier-skus` | create | operator | customer principals refused (403) |
 | GET | `/api/v1/supplier-skus` | list | operator | customer principals refused (403) |
 | GET | `/api/v1/supplier-skus/{id}` | read | operator | customer principals refused (403) |

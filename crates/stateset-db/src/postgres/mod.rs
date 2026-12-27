@@ -56,6 +56,7 @@ mod ledger_reversal;
 mod ledger_source;
 mod lots;
 mod loyalty;
+mod month_close;
 mod orders;
 mod payment_obligations;
 mod payments;
@@ -700,6 +701,10 @@ impl PostgresDatabase {
             .push(("138_money_precision", include_str!("migrations/138_money_precision.sql")));
         migrations
             .push(("139_kernel_approvals", include_str!("migrations/139_kernel_approvals.sql")));
+        migrations.push((
+            "140_erp_finance_hardening",
+            include_str!("migrations/140_erp_finance_hardening.sql"),
+        ));
         migrations
     }
 

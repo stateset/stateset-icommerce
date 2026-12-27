@@ -19,6 +19,14 @@ pub(crate) struct SetExchangeRateRequest {
     pub quote_currency: String,
     #[schema(value_type = String)]
     pub rate: Decimal,
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Optional effective date (`YYYY-MM-DD`) for historical rate entry.
+    #[serde(default)]
+    pub effective_date: Option<String>,
+    /// Optional effective timestamp (RFC3339) for historical rate entry.
+    #[serde(default)]
+    pub rate_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -33,6 +41,10 @@ pub(crate) struct ConvertCurrencyRequest {
 #[into_params(parameter_in = Query)]
 pub(crate) struct RateFilterParams {
     pub base_currency: Option<String>,
+    pub quote_currency: Option<String>,
+    /// Optional historical date (`YYYY-MM-DD`); when provided alongside
+    /// `base_currency` and `quote_currency`, returns the effective rate as of that date.
+    pub as_of_date: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
@@ -43,6 +55,7 @@ pub(crate) struct ExchangeRateResponse {
     pub quote_currency: String,
     #[schema(value_type = String)]
     pub rate: Decimal,
+    pub rate_at: String,
     pub updated_at: String,
 }
 
@@ -82,8 +95,48 @@ pub(crate) async fn list_rates(
     let tid = tenant_id_from_headers(&headers);
     state
         .run_blocking(tid.as_deref(), move |c| {
+            if let Some(as_of_str) = params.as_of_date.as_deref() {
+                let as_of: chrono::NaiveDate = as_of_str.parse().map_err(|_| {
+                    HttpError::BadRequest(format!(
+                        "invalid as_of_date: {as_of_str} (expected YYYY-MM-DD)"
+                    ))
+                })?;
+                let from = params
+                    .base_currency
+                    .as_deref()
+                    .ok_or_else(|| {
+                        HttpError::BadRequest("base_currency is required with as_of_date".into())
+                    })
+                    .and_then(|s| {
+                        stateset_core::Currency::from_str(s).map_err(HttpError::BadRequest)
+                    })?;
+                let to = params
+                    .quote_currency
+                    .as_deref()
+                    .ok_or_else(|| {
+                        HttpError::BadRequest("quote_currency is required with as_of_date".into())
+                    })
+                    .and_then(|s| {
+                        stateset_core::Currency::from_str(s).map_err(HttpError::BadRequest)
+                    })?;
+                let rates: Vec<_> = c
+                    .currency()
+                    .get_rate_as_of(from, to, as_of)?
+                    .into_iter()
+                    .map(|r| ExchangeRateResponse {
+                        base_currency: r.base_currency.code().to_string(),
+                        quote_currency: r.quote_currency.code().to_string(),
+                        rate: r.rate,
+                        rate_at: r.rate_at.to_rfc3339(),
+                        updated_at: r.updated_at.to_rfc3339(),
+                    })
+                    .collect();
+                let total = rates.len();
+                return Ok(Json(ExchangeRateListResponse { rates, total }));
+            }
             let filter = stateset_core::ExchangeRateFilter {
                 base_currency: params.base_currency.and_then(|s| s.parse().ok()),
+                quote_currency: params.quote_currency.and_then(|s| s.parse().ok()),
                 limit: Some(crate::dto::resolve_limit(params.limit)),
                 offset: params.offset,
                 ..Default::default()
@@ -97,6 +150,7 @@ pub(crate) async fn list_rates(
                         base_currency: r.base_currency.code().to_string(),
                         quote_currency: r.quote_currency.code().to_string(),
                         rate: r.rate,
+                        rate_at: r.rate_at.to_rfc3339(),
                         updated_at: r.updated_at.to_rfc3339(),
                     })
                     .collect(),
@@ -126,15 +180,41 @@ pub(crate) async fn set_rate(
                 base_currency: from,
                 quote_currency: to,
                 rate: req.rate,
-                source: None,
+                source: req.source,
             };
-            let r = c.currency().set_rate(input)?;
+            let explicit_rate_at = match (req.rate_at.as_deref(), req.effective_date.as_deref()) {
+                (Some(ts), _) => Some(
+                    chrono::DateTime::parse_from_rfc3339(ts)
+                        .map(|dt| dt.with_timezone(&chrono::Utc))
+                        .map_err(|_| {
+                            HttpError::BadRequest(format!("invalid rate_at timestamp: {ts}"))
+                        })?,
+                ),
+                (None, Some(d)) => {
+                    let date: chrono::NaiveDate = d.parse().map_err(|_| {
+                        HttpError::BadRequest(format!(
+                            "invalid effective_date: {d} (expected YYYY-MM-DD)"
+                        ))
+                    })?;
+                    Some(
+                        date.and_hms_opt(0, 0, 0)
+                            .ok_or_else(|| HttpError::BadRequest("invalid effective_date".into()))?
+                            .and_utc(),
+                    )
+                }
+                (None, None) => None,
+            };
+            let r = match explicit_rate_at {
+                Some(ts) => c.currency().set_rate_at(input, ts)?,
+                None => c.currency().set_rate(input)?,
+            };
             Ok((
                 StatusCode::CREATED,
                 Json(ExchangeRateResponse {
                     base_currency: r.base_currency.code().to_string(),
                     quote_currency: r.quote_currency.code().to_string(),
                     rate: r.rate,
+                    rate_at: r.rate_at.to_rfc3339(),
                     updated_at: r.updated_at.to_rfc3339(),
                 }),
             ))

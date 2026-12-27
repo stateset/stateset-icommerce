@@ -8,12 +8,13 @@ use sqlx::FromRow;
 use sqlx::postgres::PgPool;
 use stateset_core::{
     BillingCycle, BillingCycleFilter, BillingCycleStatus, BillingInterval, CancelSubscription,
-    CommerceError, CreateBillingCycle, CreateSubscription, CreateSubscriptionItem,
-    CreateSubscriptionPlan, CurrencyCode, CustomerId, OrderId, PauseSubscription, PlanStatus,
-    Result, SkipBillingCycle, Subscription, SubscriptionEvent, SubscriptionEventType,
-    SubscriptionFilter, SubscriptionId, SubscriptionItem, SubscriptionPlan, SubscriptionPlanFilter,
-    SubscriptionPlanItem, SubscriptionRepository, SubscriptionStatus, UpdateSubscription,
-    UpdateSubscriptionPlan, generate_plan_code, generate_subscription_number, resumed_schedule,
+    ChangeSubscriptionPlan, CommerceError, CreateBillingCycle, CreateSubscription,
+    CreateSubscriptionItem, CreateSubscriptionPlan, CurrencyCode, CustomerId, OrderId,
+    PauseSubscription, PlanStatus, Result, SkipBillingCycle, Subscription, SubscriptionEvent,
+    SubscriptionEventType, SubscriptionFilter, SubscriptionId, SubscriptionItem, SubscriptionPlan,
+    SubscriptionPlanFilter, SubscriptionPlanItem, SubscriptionRepository, SubscriptionStatus,
+    UpdateSubscription, UpdateSubscriptionPlan, generate_plan_code, generate_subscription_number,
+    prorated_plan_delta, resumed_schedule,
 };
 use uuid::Uuid;
 
@@ -94,6 +95,8 @@ struct SubscriptionRow {
     updated_at: DateTime<Utc>,
     billing_lease_owner: Option<String>,
     billing_lease_until: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    pending_plan_id: Option<Uuid>,
 }
 
 /// Every `subscriptions` column [`SubscriptionRow`] maps, in one place, so
@@ -104,7 +107,7 @@ const SUBSCRIPTION_COLUMNS: &str =
      current_period_end, next_billing_date, trial_ends_at, cancelled_at, ends_at, paused_at,
      resume_at, billing_cycle_count, failed_payment_attempts, shipping_address, billing_address,
      discount_percent, discount_amount, coupon_code, metadata, created_at, updated_at,
-     billing_lease_owner, billing_lease_until";
+     billing_lease_owner, billing_lease_until, pending_plan_id";
 
 #[derive(FromRow)]
 struct SubscriptionItemRow {
@@ -408,6 +411,7 @@ impl PgSubscriptionRepository {
             updated_at,
             billing_lease_owner,
             billing_lease_until,
+            pending_plan_id,
         } = row;
 
         let status: SubscriptionStatus = status.parse().map_err(|e| {
@@ -445,6 +449,7 @@ impl PgSubscriptionRepository {
             subscription_number,
             customer_id: CustomerId::from(customer_id),
             plan_id,
+            pending_plan_id,
             plan_name,
             status,
             billing_interval,
@@ -1469,7 +1474,7 @@ impl PgSubscriptionRepository {
     ///   `trial_ends_at`);
     /// - not under a live billing lease (`billing_lease_until` in the future).
     const DUE_FOR_BILLING_WHERE: &'static str = "(
-            (status = 'active' AND next_billing_date IS NOT NULL AND next_billing_date <= $1)
+            (status IN ('active', 'past_due') AND next_billing_date IS NOT NULL AND next_billing_date <= $1)
             OR (status = 'trial' AND COALESCE(next_billing_date, trial_ends_at) <= $1)
         )
         AND (billing_lease_until IS NULL OR billing_lease_until < $1)";
@@ -2139,6 +2144,214 @@ impl PgSubscriptionRepository {
         Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)
     }
 
+    /// Change a subscription's plan either immediately (with optional exact-decimal
+    /// proration) or scheduled for the next renewal (`immediate: Some(false)`).
+    pub async fn change_plan_async(
+        &self,
+        id: SubscriptionId,
+        input: ChangeSubscriptionPlan,
+    ) -> Result<Subscription> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let sub = self.change_plan_tx(&mut tx, id, input).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(sub)
+    }
+
+    pub(super) async fn change_plan_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: SubscriptionId,
+        input: ChangeSubscriptionPlan,
+    ) -> Result<Subscription> {
+        let now = Utc::now();
+        let sub =
+            Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)?;
+        if !matches!(sub.status, SubscriptionStatus::Active | SubscriptionStatus::Trial) {
+            return Err(CommerceError::Conflict(format!(
+                "Cannot change plan for subscription in {} status",
+                sub.status
+            )));
+        }
+
+        let new_plan =
+            Self::get_plan_on_tx(tx, input.new_plan_id).await?.ok_or(CommerceError::NotFound)?;
+        if new_plan.status != PlanStatus::Active {
+            return Err(CommerceError::ValidationError(format!(
+                "Target plan {} is {} and cannot be subscribed to",
+                new_plan.id, new_plan.status
+            )));
+        }
+        if new_plan.currency != sub.currency {
+            return Err(CommerceError::ValidationError(format!(
+                "Target plan currency {} does not match subscription currency {}",
+                new_plan.currency, sub.currency
+            )));
+        }
+
+        if new_plan.id == sub.plan_id {
+            if sub.pending_plan_id.is_some() {
+                sqlx::query(
+                    "UPDATE subscriptions SET pending_plan_id = NULL, updated_at = $1 WHERE id = $2",
+                )
+                .bind(now)
+                .bind(id.into_uuid())
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+                self.record_event_tx(
+                    tx,
+                    id,
+                    SubscriptionEventType::PlanChanged,
+                    "Cleared scheduled plan change",
+                    Some(serde_json::json!({
+                        "plan_id": new_plan.id,
+                        "cleared_pending_plan_id": sub.pending_plan_id,
+                    })),
+                    None,
+                )
+                .await?;
+            }
+            return Self::get_subscription_for_update_tx(tx, id)
+                .await?
+                .ok_or(CommerceError::NotFound);
+        }
+
+        if input.immediate == Some(false) {
+            sqlx::query(
+                "UPDATE subscriptions SET pending_plan_id = $1, updated_at = $2 WHERE id = $3",
+            )
+            .bind(new_plan.id)
+            .bind(now)
+            .bind(id.into_uuid())
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            self.record_event_tx(
+                tx,
+                id,
+                SubscriptionEventType::PlanChanged,
+                &format!("Scheduled plan change to {}", new_plan.name),
+                Some(serde_json::json!({
+                    "scheduled": true,
+                    "old_plan_id": sub.plan_id,
+                    "new_plan_id": new_plan.id,
+                    "old_price": sub.price.to_string(),
+                    "new_price": new_plan.price.to_string(),
+                })),
+                None,
+            )
+            .await?;
+            return Self::get_subscription_for_update_tx(tx, id)
+                .await?
+                .ok_or(CommerceError::NotFound);
+        }
+
+        let prorate = input.prorate.unwrap_or(true);
+        let prorated = if prorate && sub.status == SubscriptionStatus::Active {
+            prorated_plan_delta(
+                sub.price,
+                new_plan.price,
+                sub.current_period_start,
+                sub.current_period_end,
+                now,
+                sub.currency,
+            )
+        } else {
+            Decimal::ZERO
+        };
+
+        sqlx::query(
+            "UPDATE subscriptions SET
+                plan_id = $1,
+                plan_name = $2,
+                price = $3,
+                billing_interval = $4,
+                custom_interval_days = $5,
+                pending_plan_id = NULL,
+                updated_at = $6
+             WHERE id = $7",
+        )
+        .bind(new_plan.id)
+        .bind(&new_plan.name)
+        .bind(new_plan.price)
+        .bind(new_plan.billing_interval.to_string())
+        .bind(new_plan.custom_interval_days)
+        .bind(now)
+        .bind(id.into_uuid())
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        let mut proration_cycle_id: Option<Uuid> = None;
+        if prorated > Decimal::ZERO {
+            let cycle_id = Uuid::new_v4();
+            let next_cycle_number: i32 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(cycle_number), 0) + 1 FROM billing_cycles
+                 WHERE subscription_id = $1",
+            )
+            .bind(id.into_uuid())
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            sqlx::query(
+                "INSERT INTO billing_cycles (id, subscription_id, cycle_number, status, period_start, period_end,
+                    subtotal, discount, tax, total, currency, cycle_key, created_at, updated_at)
+                 VALUES ($1,$2,$3,'scheduled',$4,$5,$6,0,0,$6,$7,$8,$9,$9)",
+            )
+            .bind(cycle_id)
+            .bind(id.into_uuid())
+            .bind(next_cycle_number)
+            .bind(sub.current_period_start)
+            .bind(sub.current_period_start)
+            .bind(prorated)
+            .bind(sub.currency.as_str())
+            .bind(Self::cycle_key(id, next_cycle_number))
+            .bind(now)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            let cycle_id_str = cycle_id.to_string();
+            super::kernel_outbox::record_outbox_fact(
+                tx,
+                crate::kernel_outbox::RecordedFact {
+                    event_type: "billing_cycle.scheduled",
+                    aggregate_type: "billing_cycle",
+                    aggregate_id: &cycle_id_str,
+                    payload: serde_json::json!({
+                        "id": cycle_id,
+                        "subscription_id": id,
+                        "cycle_number": next_cycle_number,
+                        "proration": true,
+                        "total": prorated.to_string(),
+                        "currency": sub.currency,
+                    }),
+                },
+            )
+            .await?;
+            proration_cycle_id = Some(cycle_id);
+        }
+
+        self.record_event_tx(
+            tx,
+            id,
+            SubscriptionEventType::PlanChanged,
+            &format!("Changed plan from {} to {}", sub.plan_name, new_plan.name),
+            Some(serde_json::json!({
+                "immediate": true,
+                "old_plan_id": sub.plan_id,
+                "new_plan_id": new_plan.id,
+                "old_price": sub.price.to_string(),
+                "new_price": new_plan.price.to_string(),
+                "proration_amount": prorated.to_string(),
+                "proration_cycle_id": proration_cycle_id,
+            })),
+            None,
+        )
+        .await?;
+
+        Self::get_subscription_for_update_tx(tx, id).await?.ok_or(CommerceError::NotFound)
+    }
+
     // ========================================================================
     // Billing cycles
     // ========================================================================
@@ -2471,6 +2684,20 @@ impl PgSubscriptionRepository {
         .await
         .map_err(map_db_error)?;
 
+        if status == BillingCycleStatus::Failed {
+            sqlx::query(
+                "UPDATE subscriptions SET
+                    failed_payment_attempts = failed_payment_attempts + 1,
+                    updated_at = $1
+                 WHERE id = $2",
+            )
+            .bind(now)
+            .bind(subscription_id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+        }
+
         if status.advances_subscription() {
             self.advance_subscription_after_paid_cycle_tx(
                 tx,
@@ -2535,6 +2762,7 @@ impl PgSubscriptionRepository {
         if advanced {
             sqlx::query(
                 "UPDATE subscriptions SET
+                    status = CASE WHEN status = 'past_due' THEN 'active' ELSE status END,
                     billing_cycle_count = billing_cycle_count + 1,
                     failed_payment_attempts = 0,
                     current_period_start = $1,
@@ -2558,6 +2786,7 @@ impl PgSubscriptionRepository {
         } else {
             sqlx::query(
                 "UPDATE subscriptions SET
+                    status = CASE WHEN status = 'past_due' THEN 'active' ELSE status END,
                     billing_cycle_count = billing_cycle_count + 1,
                     failed_payment_attempts = 0,
                     billing_lease_owner = NULL,
@@ -2716,6 +2945,14 @@ impl SubscriptionRepository for PgSubscriptionRepository {
 
     fn resume_subscription(&self, id: SubscriptionId) -> Result<Subscription> {
         super::block_on(self.resume_subscription_async(id))
+    }
+
+    fn change_plan(
+        &self,
+        id: SubscriptionId,
+        input: ChangeSubscriptionPlan,
+    ) -> Result<Subscription> {
+        super::block_on(self.change_plan_async(id, input))
     }
 
     fn create_billing_cycle(&self, input: CreateBillingCycle) -> Result<BillingCycle> {

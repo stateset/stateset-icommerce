@@ -1,7 +1,11 @@
 //! Finance repositories: AP, AR, GL, invoices, credit, cost accounting, vendor credits, fixed assets, and revenue recognition.
 
 use super::*;
-use crate::{CloseBooksReport, TransactionCogsReport};
+use crate::{
+    CloseBooksReport, CloseMonthOptions, CloseMonthReport, CommerceError, CurrencyCode,
+    TransactionCogsReport,
+};
+use std::collections::BTreeMap;
 
 /// Invoice repository trait
 #[auto_impl::auto_impl(&, Box, Arc)]
@@ -175,6 +179,16 @@ pub trait AccountsPayableRepository: Send + Sync {
     /// List payments with filter
     fn list_payments(&self, filter: BillPaymentFilter) -> Result<Vec<BillPayment>>;
 
+    /// Mark payment as processed (disbursed, pending bank clearing)
+    fn process_payment(&self, id: Uuid) -> Result<BillPayment> {
+        self.clear_payment(id)
+    }
+
+    /// Mark an in-flight payment as failed, releasing bill allocations and reversing GL
+    fn fail_payment(&self, id: Uuid, _reason: Option<&str>) -> Result<BillPayment> {
+        self.void_payment(id)
+    }
+
     /// Void a payment
     fn void_payment(&self, id: Uuid) -> Result<BillPayment>;
 
@@ -213,8 +227,20 @@ pub trait AccountsPayableRepository: Send + Sync {
     fn get_payment_run_bills(&self, run_id: Uuid) -> Result<Vec<Bill>>;
 
     // Analytics
-    /// Get AP aging summary
+    /// Get AP aging summary (posted/payable statuses only)
     fn get_aging_summary(&self) -> Result<ApAgingSummary>;
+
+    /// Get AP aging summary filtered to a single currency
+    fn get_aging_summary_for_currency(&self, _currency: CurrencyCode) -> Result<ApAgingSummary> {
+        self.get_aging_summary()
+    }
+
+    /// Get AP aging summaries grouped by currency (never mixing currencies into one scalar)
+    fn get_aging_summary_by_currency(&self) -> Result<BTreeMap<CurrencyCode, ApAgingSummary>> {
+        let mut map = BTreeMap::new();
+        map.insert(CurrencyCode::USD, self.get_aging_summary()?);
+        Ok(map)
+    }
 
     /// Get AP summary by supplier (None if supplier is not found)
     fn get_supplier_summary(&self, supplier_id: Uuid) -> Result<Option<SupplierApSummary>>;
@@ -526,6 +552,18 @@ pub trait AccountsReceivableRepository: Send + Sync {
     /// Get AR aging summary across all customers
     fn get_aging_summary(&self) -> Result<ArAgingSummary>;
 
+    /// Get AR aging summary filtered to a single currency
+    fn get_aging_summary_for_currency(&self, _currency: CurrencyCode) -> Result<ArAgingSummary> {
+        self.get_aging_summary()
+    }
+
+    /// Get AR aging summaries grouped by currency (never mixing currencies into one scalar)
+    fn get_aging_summary_by_currency(&self) -> Result<BTreeMap<CurrencyCode, ArAgingSummary>> {
+        let mut map = BTreeMap::new();
+        map.insert(CurrencyCode::USD, self.get_aging_summary()?);
+        Ok(map)
+    }
+
     /// Get aging by customer (None if customer is not found)
     fn get_customer_aging(&self, customer_id: Uuid) -> Result<Option<CustomerArAging>>;
 
@@ -798,6 +836,20 @@ pub trait GeneralLedgerRepository: Send + Sync {
         self.run_period_close(period_id, closed_by)
     }
 
+    /// Run transactional month-end close orchestration (depreciation, revenue
+    /// recognition, FX revaluation, pre-close tie-outs, and period close) in a
+    /// single atomic transaction. Supports zero-activity periods and exact
+    /// dry-run parity via savepoint rollback.
+    fn close_month(
+        &self,
+        _period_id: Uuid,
+        _options: CloseMonthOptions,
+    ) -> Result<CloseMonthReport> {
+        Err(CommerceError::ValidationError(
+            "Month-end close orchestration is not supported by this backend".into(),
+        ))
+    }
+
     // FX revaluation
     /// Revalue foreign-currency account balances at the as-of exchange rate,
     /// posting the net unrealized gain/loss as a balanced adjusting entry.
@@ -897,6 +949,24 @@ pub trait FixedAssetRepository: Send + Sync {
     /// Post the next `periods` scheduled depreciation entries, advancing
     /// accumulated depreciation (and status when fully depreciated).
     fn post_depreciation(&self, id: uuid::Uuid, periods: u32) -> Result<FixedAsset>;
+
+    /// Post usage-based depreciation for a `UnitsOfProduction` fixed asset.
+    ///
+    /// Computes depreciation proportional to `units / total_estimated_units`
+    /// (plugging the exact remaining depreciable base when cumulative units
+    /// reach `total_estimated_units`), records a posted schedule entry,
+    /// updates `units_produced` and `accumulated_depreciation`, and posts a
+    /// GL journal entry on `period_end` when `auto_post_depreciation` is true.
+    fn post_usage_depreciation(
+        &self,
+        _id: uuid::Uuid,
+        _units: rust_decimal::Decimal,
+        _period_end: chrono::NaiveDate,
+    ) -> Result<FixedAsset> {
+        Err(CommerceError::ValidationError(
+            "Units-of-production depreciation is not supported by this backend".into(),
+        ))
+    }
 }
 
 /// Revenue recognition (ASC 606) repository trait.
@@ -936,4 +1006,43 @@ pub trait RevenueRecognitionRepository: Send + Sync {
         obligation_id: uuid::Uuid,
         through: chrono::NaiveDate,
     ) -> Result<RevenueSchedule>;
+
+    /// Look up the revenue contract that owns `obligation_id`.
+    fn get_contract_for_obligation(
+        &self,
+        _obligation_id: uuid::Uuid,
+    ) -> Result<Option<RevenueContract>> {
+        Ok(None)
+    }
+
+    /// Recognize a milestone achievement amount on a `Milestone` performance
+    /// obligation, recording a recognized schedule entry, advancing
+    /// `recognized_amount`, auto-completing the contract if fully satisfied,
+    /// and posting a balanced GL entry on `achieved_date` when enabled.
+    fn recognize_milestone(
+        &self,
+        _obligation_id: uuid::Uuid,
+        _amount: rust_decimal::Decimal,
+        _achieved_date: chrono::NaiveDate,
+        _description: Option<&str>,
+    ) -> Result<RevenueSchedule> {
+        Err(CommerceError::ValidationError(
+            "Milestone revenue recognition is not supported by this backend".into(),
+        ))
+    }
+
+    /// Cancel a revenue contract, cancelling all remaining `Deferred` schedule
+    /// entries and (when auto-posting is enabled and the linked invoice funded
+    /// unearned revenue) posting a balanced cancellation journal entry
+    /// releasing the remaining deferred liability.
+    fn cancel_contract(
+        &self,
+        _id: uuid::Uuid,
+        _cancellation_date: chrono::NaiveDate,
+        _reason: Option<&str>,
+    ) -> Result<RevenueContract> {
+        Err(CommerceError::ValidationError(
+            "Revenue contract cancellation is not supported by this backend".into(),
+        ))
+    }
 }

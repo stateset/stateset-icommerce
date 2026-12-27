@@ -40,10 +40,27 @@ pub struct Receipt {
     pub pending_inspection_quantity: Decimal,
     /// Items put away to locations
     pub put_away_quantity: Decimal,
+    /// Freight / shipping landed cost allocated across this receipt's lines
+    #[serde(default)]
+    pub freight_cost: Decimal,
+    /// Customs / duty landed cost allocated across this receipt's lines
+    #[serde(default)]
+    pub duty_cost: Decimal,
+    /// Other landed costs (insurance, brokerage, handling) allocated across this receipt's lines
+    #[serde(default)]
+    pub other_landed_cost: Decimal,
     pub notes: Option<String>,
     pub created_by: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Receipt {
+    /// Total landed cost (`freight_cost + duty_cost + other_landed_cost`).
+    #[must_use]
+    pub fn total_landed_cost(&self) -> Decimal {
+        self.freight_cost + self.duty_cost + self.other_landed_cost
+    }
 }
 
 /// A line item on a receipt.
@@ -63,6 +80,9 @@ pub struct ReceiptItem {
     pub received_quantity: Decimal,
     pub rejected_quantity: Decimal,
     pub unit_cost: Option<Decimal>,
+    /// Portion of receipt landed costs allocated to this line
+    #[serde(default)]
+    pub allocated_landed_cost: Decimal,
     /// Lot number assigned on receipt
     pub lot_number: Option<String>,
     /// Serial numbers received (comma-separated)
@@ -72,6 +92,34 @@ pub struct ReceiptItem {
     pub notes: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl ReceiptItem {
+    /// Net accepted quantity (`received_quantity - rejected_quantity`, floored at 0).
+    #[must_use]
+    pub fn accepted_quantity(&self) -> Decimal {
+        (self.received_quantity - self.rejected_quantity).max(Decimal::ZERO)
+    }
+
+    /// Effective unit cost including allocated landed cost per accepted (or expected) unit.
+    #[must_use]
+    pub fn landed_unit_cost(&self) -> Option<Decimal> {
+        let qty = if self.accepted_quantity() > Decimal::ZERO {
+            self.accepted_quantity()
+        } else {
+            self.expected_quantity
+        };
+        let addon = if qty > Decimal::ZERO && self.allocated_landed_cost > Decimal::ZERO {
+            self.allocated_landed_cost / qty
+        } else {
+            Decimal::ZERO
+        };
+        match (self.unit_cost, addon > Decimal::ZERO) {
+            (Some(base), _) => Some(base + addon),
+            (None, true) => Some(addon),
+            (None, false) => None,
+        }
+    }
 }
 
 /// Put-away record for received items.
@@ -291,6 +339,12 @@ pub struct UpdateReceipt {
     pub tracking_number: Option<String>,
     pub expected_date: Option<DateTime<Utc>>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub freight_cost: Option<Decimal>,
+    #[serde(default)]
+    pub duty_cost: Option<Decimal>,
+    #[serde(default)]
+    pub other_landed_cost: Option<Decimal>,
 }
 
 // ============================================================================

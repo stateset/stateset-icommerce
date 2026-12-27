@@ -29,6 +29,24 @@ pub(crate) struct ArAgingResponse {
     pub as_of_date: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Default, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ArAgingParams {
+    /// Optional ISO-4217 currency code to filter aging to a single denomination (e.g. `USD`, `EUR`).
+    pub currency: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub(crate) struct ArAgingCurrencyEntry {
+    pub currency: String,
+    pub aging: ArAgingResponse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub(crate) struct ArAgingByCurrencyResponse {
+    pub currencies: Vec<ArAgingCurrencyEntry>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub(crate) struct ArCustomerAgingResponse {
     pub customer_id: String,
@@ -106,6 +124,7 @@ pub(crate) struct ArCreditMemoResponse {
     pub amount: String,
     pub applied_amount: String,
     pub unapplied_amount: String,
+    pub currency: String,
     pub status: String,
     pub created_at: String,
 }
@@ -315,6 +334,7 @@ fn credit_memo_resp(m: &stateset_core::CreditMemo) -> ArCreditMemoResponse {
         amount: m.amount.to_string(),
         applied_amount: m.applied_amount.to_string(),
         unapplied_amount: m.unapplied_amount.to_string(),
+        currency: m.currency.to_string(),
         status: m.status.to_string(),
         created_at: m.created_at.to_rfc3339(),
     }
@@ -369,6 +389,7 @@ fn dunning_invoice_resp(i: &stateset_core::Invoice) -> ArDunningInvoiceResponse 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/ar/aging", get(aging_summary))
+        .route("/ar/aging/by-currency", get(aging_by_currency))
         .route("/ar/aging/customers", get(aging_report))
         .route("/ar/aging/customers/{customer_id}", get(customer_aging))
         .route("/ar/payment-applications", post(apply_payment))
@@ -391,16 +412,24 @@ pub fn router() -> Router<AppState> {
 // ============================================================================
 
 #[utoipa::path(get, operation_id = "ar_aging_summary", path = "/api/v1/ar/aging", tag = "accounts_receivable",
-    responses((status = 200, body = ArAgingResponse)))]
+    params(ArAgingParams),
+    responses((status = 200, body = ArAgingResponse), (status = 400, body = ErrorBody)))]
 #[tracing::instrument(skip(state, headers))]
 pub(crate) async fn aging_summary(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(params): Query<ArAgingParams>,
 ) -> Result<Json<ArAgingResponse>, HttpError> {
     let tid = tenant_id_from_headers(&headers);
     state
         .run_blocking(tid.as_deref(), move |c| {
-            let a = c.accounts_receivable().get_aging_summary()?;
+            let a = match params.currency.as_deref() {
+                Some(code) => {
+                    let currency = parse_id(code, "currency")?;
+                    c.accounts_receivable().get_aging_summary_for_currency(currency)?
+                }
+                None => c.accounts_receivable().get_aging_summary()?,
+            };
             Ok(Json(ArAgingResponse {
                 current: a.current.to_string(),
                 days_1_30: a.days_1_30.to_string(),
@@ -410,6 +439,37 @@ pub(crate) async fn aging_summary(
                 total: a.total.to_string(),
                 as_of_date: a.as_of_date.to_rfc3339(),
             }))
+        })
+        .await
+}
+
+#[utoipa::path(get, operation_id = "ar_aging_by_currency", path = "/api/v1/ar/aging/by-currency", tag = "accounts_receivable",
+    responses((status = 200, body = ArAgingByCurrencyResponse)))]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn aging_by_currency(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<ArAgingByCurrencyResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let map = c.accounts_receivable().get_aging_summary_by_currency()?;
+            let currencies = map
+                .into_iter()
+                .map(|(currency, a)| ArAgingCurrencyEntry {
+                    currency: currency.to_string(),
+                    aging: ArAgingResponse {
+                        current: a.current.to_string(),
+                        days_1_30: a.days_1_30.to_string(),
+                        days_31_60: a.days_31_60.to_string(),
+                        days_61_90: a.days_61_90.to_string(),
+                        days_over_90: a.days_over_90.to_string(),
+                        total: a.total.to_string(),
+                        as_of_date: a.as_of_date.to_rfc3339(),
+                    },
+                })
+                .collect();
+            Ok(Json(ArAgingByCurrencyResponse { currencies }))
         })
         .await
 }

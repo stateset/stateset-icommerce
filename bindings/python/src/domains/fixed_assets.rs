@@ -479,6 +479,7 @@ impl FixedAssets {
                         depreciation_expense_account_id,
                         "depreciation_expense_account_id",
                     )?,
+                    ..Default::default()
                 },
             )
             .map_err(|e| PyRuntimeError::new_err(format!("Failed to update fixed asset: {}", e)))?;

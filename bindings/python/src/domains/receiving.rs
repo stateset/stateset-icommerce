@@ -503,6 +503,7 @@ impl ReceivingApi {
                         "expected_date",
                     )?,
                     notes,
+                    ..Default::default()
                 },
             )
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;

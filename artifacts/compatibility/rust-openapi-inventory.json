@@ -7,9 +7,9 @@
   "openapiVersion": "3.1.0",
   "title": "StateSet Commerce API",
   "version": "1.0.4",
-  "totalPaths": 421,
-  "totalOperations": 555,
-  "totalSchemas": 515,
+  "totalPaths": 437,
+  "totalOperations": 573,
+  "totalSchemas": 533,
   "totalTags": 67,
   "methods": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "name": "GET",
-      "count": 220
+      "count": 225
     },
     {
       "name": "PATCH",
@@ -26,7 +26,7 @@
     },
     {
       "name": "POST",
-      "count": 280
+      "count": 293
     },
     {
       "name": "PUT",
@@ -42,12 +42,12 @@
     {
       "name": "accounts_payable",
       "description": "Supplier bills, AP payments and allocations, payment runs, and AP aging",
-      "count": 15
+      "count": 21
     },
     {
       "name": "accounts_receivable",
       "description": "AR aging, payment application, credit memos, write-offs, dunning, and customer statements",
-      "count": 15
+      "count": 16
     },
     {
       "name": "activity_logs",
@@ -117,17 +117,17 @@
     {
       "name": "fixed_assets",
       "description": "Fixed-asset register: acquisition, depreciation schedules, disposal, and write-off",
-      "count": 10
+      "count": 11
     },
     {
       "name": "fulfillment",
       "description": "Outbound fulfillment: waves, pick tasks, pack tasks and cartons, ship tasks",
-      "count": 13
+      "count": 15
     },
     {
       "name": "general_ledger",
       "description": "Chart of accounts, journal entries, accounting periods, and financial reports (trial balance, balance sheet, income statement)",
-      "count": 22
+      "count": 23
     },
     {
       "name": "gift_cards",
@@ -157,7 +157,7 @@
     {
       "name": "inventory",
       "description": "Stock and inventory management",
-      "count": 10
+      "count": 11
     },
     {
       "name": "invoices",
@@ -197,7 +197,7 @@
     {
       "name": "payments",
       "description": "Payment transaction management",
-      "count": 5
+      "count": 7
     },
     {
       "name": "prepayments",
@@ -267,7 +267,7 @@
     {
       "name": "revenue_recognition",
       "description": "Revenue contracts, performance obligations, and recognition schedules (ASC 606)",
-      "count": 8
+      "count": 10
     },
     {
       "name": "reviews",
@@ -307,7 +307,7 @@
     {
       "name": "subscriptions",
       "description": "Recurring subscription management",
-      "count": 6
+      "count": 8
     },
     {
       "name": "supplier_skus",
@@ -386,10 +386,13 @@
     "AllocateBackorderRequest",
     "AnchorPqFinalityResponse",
     "AnchoredPqFinalityCheckpointResponse",
+    "ApAgingByCurrencyResponse",
+    "ApAgingCurrencyEntry",
     "ApAgingResponse",
     "ApBillListResponse",
     "ApBillResponse",
     "ApPaymentAllocationRequest",
+    "ApPaymentListResponse",
     "ApPaymentResponse",
     "ApPaymentRunResponse",
     "ApplyArCreditMemoRequest",
@@ -405,6 +408,8 @@
     "ApproveApBillRequest",
     "ApprovePaymentRunRequest",
     "ApprovePurchaseOrderRequest",
+    "ArAgingByCurrencyResponse",
+    "ArAgingCurrencyEntry",
     "ArAgingResponse",
     "ArCollectionActivityListResponse",
     "ArCollectionActivityResponse",
@@ -429,6 +434,8 @@
     "BackorderResponse",
     "BalanceSheetLineResponse",
     "BalanceSheetResponse",
+    "BillingCycleListResponse",
+    "BillingCycleResponse",
     "BinLevelListResponse",
     "BinLevelResponse",
     "BinListResponse",
@@ -442,6 +449,7 @@
     "BulkCreateRequest",
     "BulkDeleteRequest",
     "BulkResultResponse",
+    "CancelRevenueContractRequest",
     "CancelShipmentRequest",
     "CaptureLineRequest",
     "CaptureRequest",
@@ -451,6 +459,7 @@
     "CartResponse",
     "CartonListResponse",
     "CartonResponse",
+    "ChangeSubscriptionPlanRequest",
     "ChannelListResponse",
     "ChannelResponse",
     "ChannelSalesRowResponse",
@@ -468,6 +477,7 @@
     "CompanyListResponse",
     "CompanyResponse",
     "CompleteJobRequest",
+    "CompletePaymentRequest",
     "CompletePickRequest",
     "CompletePutAwayRequest",
     "CompleteReturnRequest",
@@ -537,6 +547,8 @@
     "CreateOrderRequest",
     "CreatePaymentObligationRequest",
     "CreatePaymentRequest",
+    "CreatePickTaskRequest",
+    "CreatePicksForOrderRequest",
     "CreatePrepaymentRequest",
     "CreatePriceLevelRequest",
     "CreatePriceScheduleRequest",
@@ -612,6 +624,7 @@
     "ExchangeRateResponse",
     "ExpireReservationsRequest",
     "ExpireReservationsResponse",
+    "FailApPaymentRequest",
     "FailIntentRequest",
     "FailMessageRequest",
     "FieldMappingListResponse",
@@ -619,6 +632,7 @@
     "FixedAssetListResponse",
     "FixedAssetResponse",
     "FulfillBackorderRequest",
+    "FulfillOrderStockResponse",
     "GiftCardAmountRequest",
     "GiftCardListResponse",
     "GiftCardResponse",
@@ -635,6 +649,8 @@
     "IncomeStatementResponse",
     "IngestLineRequest",
     "IngestOrderRequest",
+    "InitializeChartRequest",
+    "InitializeChartResponse",
     "InspectionListResponse",
     "InspectionResponse",
     "IntegrationMappingListResponse",
@@ -709,6 +725,7 @@
     "PlaceInServiceRequest",
     "PostDepreciationRequest",
     "PostJournalEntryRequest",
+    "PostUsageDepreciationRequest",
     "PrepaymentListResponse",
     "PrepaymentResponse",
     "PriceLevelEntryResponse",
@@ -748,6 +765,7 @@
     "ReceiveLineRequest",
     "ReceivePurchaseOrderItemRequest",
     "ReceivePurchaseOrderRequest",
+    "RecognizeMilestoneRequest",
     "RecognizeRevenueRequest",
     "RecordActivityRequest",
     "RecordCycleCountLineRequest",
@@ -1051,6 +1069,15 @@
       "summary": ""
     },
     {
+      "path": "/api/v1/ap/aging/by-currency",
+      "method": "GET",
+      "operationId": "ap_aging_by_currency",
+      "tags": [
+        "accounts_payable"
+      ],
+      "summary": ""
+    },
+    {
       "path": "/api/v1/ap/bills",
       "method": "GET",
       "operationId": "ap_list_bills",
@@ -1160,8 +1187,53 @@
     },
     {
       "path": "/api/v1/ap/payments",
+      "method": "GET",
+      "operationId": "ap_list_payments",
+      "tags": [
+        "accounts_payable"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/ap/payments",
       "method": "POST",
       "operationId": "ap_create_payment",
+      "tags": [
+        "accounts_payable"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/ap/payments/{id}",
+      "method": "GET",
+      "operationId": "ap_get_payment",
+      "tags": [
+        "accounts_payable"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/ap/payments/{id}/clear",
+      "method": "POST",
+      "operationId": "ap_clear_payment",
+      "tags": [
+        "accounts_payable"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/ap/payments/{id}/fail",
+      "method": "POST",
+      "operationId": "ap_fail_payment",
+      "tags": [
+        "accounts_payable"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/ap/payments/{id}/process",
+      "method": "POST",
+      "operationId": "ap_process_payment",
       "tags": [
         "accounts_payable"
       ],
@@ -1180,6 +1252,15 @@
       "path": "/api/v1/ar/aging",
       "method": "GET",
       "operationId": "ar_aging_summary",
+      "tags": [
+        "accounts_receivable"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/ar/aging/by-currency",
+      "method": "GET",
+      "operationId": "ar_aging_by_currency",
       "tags": [
         "accounts_receivable"
       ],
@@ -2239,6 +2320,15 @@
       "summary": ""
     },
     {
+      "path": "/api/v1/fixed-assets/{id}/depreciate-usage",
+      "method": "POST",
+      "operationId": "fixed_assets_depreciate_usage",
+      "tags": [
+        "fixed_assets"
+      ],
+      "summary": ""
+    },
+    {
       "path": "/api/v1/fixed-assets/{id}/dispose",
       "method": "POST",
       "operationId": "fixed_assets_dispose",
@@ -2293,6 +2383,15 @@
       "summary": ""
     },
     {
+      "path": "/api/v1/fulfillment/orders/{id}/picks",
+      "method": "POST",
+      "operationId": "fulfillment_order_picks_create",
+      "tags": [
+        "fulfillment"
+      ],
+      "summary": ""
+    },
+    {
       "path": "/api/v1/fulfillment/packs",
       "method": "GET",
       "operationId": "fulfillment_pack_list",
@@ -2332,6 +2431,15 @@
       "path": "/api/v1/fulfillment/picks",
       "method": "GET",
       "operationId": "fulfillment_pick_list",
+      "tags": [
+        "fulfillment"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/fulfillment/picks",
+      "method": "POST",
+      "operationId": "fulfillment_pick_create",
       "tags": [
         "fulfillment"
       ],
@@ -2521,6 +2629,15 @@
       "path": "/api/v1/gl/income-statement",
       "method": "GET",
       "operationId": "general_ledger_income_statement",
+      "tags": [
+        "general_ledger"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/gl/initialize-chart",
+      "method": "POST",
+      "operationId": "general_ledger_initialize_chart",
       "tags": [
         "general_ledger"
       ],
@@ -2912,6 +3029,15 @@
         "inventory"
       ],
       "summary": "`POST /api/v1/inventory/:sku/reservations`"
+    },
+    {
+      "path": "/api/v1/inventory/orders/{id}/fulfill-stock",
+      "method": "POST",
+      "operationId": "inventory_order_fulfill_stock",
+      "tags": [
+        "inventory"
+      ],
+      "summary": "`POST /api/v1/inventory/orders/:id/fulfill-stock`"
     },
     {
       "path": "/api/v1/inventory/reservations",
@@ -3526,6 +3652,15 @@
       "summary": "`GET /api/v1/payments/:id`"
     },
     {
+      "path": "/api/v1/payments/{id}/cancel",
+      "method": "POST",
+      "operationId": "cancel_payment",
+      "tags": [
+        "payments"
+      ],
+      "summary": "`POST /api/v1/payments/:id/cancel`"
+    },
+    {
       "path": "/api/v1/payments/{id}/complete",
       "method": "POST",
       "operationId": "complete_payment",
@@ -3542,6 +3677,15 @@
         "payments"
       ],
       "summary": "`POST /api/v1/payments/:id/refund`"
+    },
+    {
+      "path": "/api/v1/payments/{id}/refunds/{refund_id}/complete",
+      "method": "POST",
+      "operationId": "complete_refund",
+      "tags": [
+        "payments"
+      ],
+      "summary": "`POST /api/v1/payments/:id/refunds/:refund_id/complete`"
     },
     {
       "path": "/api/v1/prepayments",
@@ -4516,6 +4660,15 @@
       "summary": ""
     },
     {
+      "path": "/api/v1/revenue-contracts/{id}/cancel",
+      "method": "POST",
+      "operationId": "revenue_recognition_cancel_contract",
+      "tags": [
+        "revenue_recognition"
+      ],
+      "summary": ""
+    },
+    {
       "path": "/api/v1/revenue-contracts/{id}/obligations",
       "method": "GET",
       "operationId": "revenue_recognition_list_obligations",
@@ -4528,6 +4681,15 @@
       "path": "/api/v1/revenue-obligations/{id}/recognize",
       "method": "POST",
       "operationId": "revenue_recognition_recognize",
+      "tags": [
+        "revenue_recognition"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/revenue-obligations/{id}/recognize-milestone",
+      "method": "POST",
+      "operationId": "revenue_recognition_recognize_milestone",
       "tags": [
         "revenue_recognition"
       ],
@@ -4939,9 +5101,27 @@
       "summary": ""
     },
     {
+      "path": "/api/v1/subscriptions/{id}/billing-cycles",
+      "method": "GET",
+      "operationId": "list_subscription_billing_cycles",
+      "tags": [
+        "subscriptions"
+      ],
+      "summary": ""
+    },
+    {
       "path": "/api/v1/subscriptions/{id}/cancel",
       "method": "PATCH",
       "operationId": "cancel_subscription",
+      "tags": [
+        "subscriptions"
+      ],
+      "summary": ""
+    },
+    {
+      "path": "/api/v1/subscriptions/{id}/change-plan",
+      "method": "POST",
+      "operationId": "change_subscription_plan",
       "tags": [
         "subscriptions"
       ],

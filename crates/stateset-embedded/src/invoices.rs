@@ -236,10 +236,22 @@ impl Invoices {
         self.db.invoices().count(filter)
     }
 
-    /// Get the total outstanding balance for a customer
+    /// Get the total outstanding balance for a customer across open, issued invoices.
     pub fn customer_balance(&self, customer_id: Uuid) -> Result<rust_decimal::Decimal> {
         let invoices = self.for_customer(customer_id)?;
-        let balance = invoices.iter().map(|inv| inv.total - inv.amount_paid).sum();
+        let balance = invoices
+            .iter()
+            .filter(|inv| {
+                !matches!(
+                    inv.status,
+                    stateset_core::InvoiceStatus::Draft
+                        | stateset_core::InvoiceStatus::Paid
+                        | stateset_core::InvoiceStatus::Voided
+                        | stateset_core::InvoiceStatus::WrittenOff
+                )
+            })
+            .map(|inv| inv.balance_due)
+            .sum();
         Ok(balance)
     }
 }

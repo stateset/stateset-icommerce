@@ -36,14 +36,11 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use stateset_core::{
     AutoPostingConfig, BalanceSheet, BatchResult, CloseMonthOptions, CloseMonthReport,
-    CloseMonthStepReport, CloseMonthStepStatus, CommerceError, CreateAutoPostingConfig,
-    CreateGlAccount, CreateGlPeriod, CreateJournalEntry, Currency, DepreciationEntryStatus,
-    FixedAssetFilter, FixedAssetStatus, GlAccount, GlAccountFilter, GlPeriod, GlPeriodFilter,
-    IncomeStatement, JournalEntry, JournalEntryFilter, JournalEntryLine, Result, RevaluationResult,
-    RevenueContractFilter, RevenueContractStatus, RevenueEntryStatus, TrialBalance,
-    UpdateGlAccount,
+    CreateAutoPostingConfig, CreateGlAccount, CreateGlPeriod, CreateJournalEntry, Currency,
+    GlAccount, GlAccountFilter, GlPeriod, GlPeriodFilter, IncomeStatement, JournalEntry,
+    JournalEntryFilter, JournalEntryLine, Result, RevaluationResult, TrialBalance, UpdateGlAccount,
 };
-use stateset_db::{Database, DatabaseCapability};
+use stateset_db::Database;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -580,148 +577,17 @@ impl GeneralLedger {
     /// 4. [`run_period_close`](Self::run_period_close) (closing entries +
     ///    close period).
     ///
-    /// With `options.dry_run` the candidates for each step are computed via
-    /// read APIs and reported without writing anything. Per-asset and
-    /// per-obligation failures are collected as warnings on the step report
-    /// and do not abort the close.
-    ///
-    /// With `options.fail_on_warnings` (strict mode) the close instead
-    /// refuses with [`CommerceError::ValidationError`] when any step reports
-    /// warnings: a wet run first evaluates itself as a dry run so the common
-    /// case fails before writing anything, and warnings that only surface
-    /// while posting abort the run before the final period close.
+    /// Runs inside a single database transaction with no item-list pagination
+    /// cap. With `options.dry_run`, executes inside a savepoint and rolls back
+    /// so dry-run counts, amounts, and warnings match wet runs identically.
+    /// Defaults to strict mode (`fail_on_warnings = true`), rolling back the
+    /// entire close on any warning or pre-close tie-out discrepancy.
     pub fn close_month(
         &self,
         period_id: Uuid,
         options: CloseMonthOptions,
     ) -> Result<CloseMonthReport> {
-        let period = self.get_period(period_id)?.ok_or(CommerceError::NotFound)?;
-        let config = self.get_auto_posting_config()?.ok_or_else(|| {
-            CommerceError::ValidationError(
-                "Configure automatic ledger posting before running month-end close".into(),
-            )
-        })?;
-        if !options.skip_depreciation && !config.auto_post_depreciation {
-            return Err(CommerceError::ValidationError(
-                "Enable depreciation posting or explicitly skip depreciation in close options"
-                    .into(),
-            ));
-        }
-        if !options.skip_revenue_recognition && !config.auto_post_revenue_recognition {
-            return Err(CommerceError::ValidationError("Enable revenue-recognition posting or explicitly skip recognition in close options".into()));
-        }
-        if options.fail_on_warnings && !options.dry_run {
-            let preview = CloseMonthOptions {
-                dry_run: true,
-                fail_on_warnings: false,
-                skip_depreciation: options.skip_depreciation,
-                skip_revenue_recognition: options.skip_revenue_recognition,
-                skip_fx_revaluation: options.skip_fx_revaluation,
-                skip_period_close: options.skip_period_close,
-                closed_by: options.closed_by.clone(),
-            };
-            let evaluation = self.close_month(period_id, preview)?;
-            if evaluation.has_warnings() {
-                return Err(CommerceError::ValidationError(format!(
-                    "month-end close refused: dry-run evaluation reported {} warning(s) \
-                     ({} item failure(s)); re-run without `fail_on_warnings` for the full \
-                     report. First warning: {}",
-                    evaluation.total_warnings(),
-                    evaluation.total_failures(),
-                    evaluation
-                        .depreciation
-                        .warnings
-                        .iter()
-                        .chain(&evaluation.revenue_recognition.warnings)
-                        .chain(&evaluation.fx_revaluation.warnings)
-                        .chain(&evaluation.period_close.warnings)
-                        .next()
-                        .map_or("(none)", String::as_str),
-                )));
-            }
-        }
-        let closed_by = options.closed_by.clone().unwrap_or_else(|| "system".to_string());
-
-        let depreciation = if options.skip_depreciation {
-            CloseMonthStepReport::skipped(None)
-        } else {
-            self.close_month_depreciation(&period, options.dry_run)?
-        };
-
-        let revenue_recognition = if options.skip_revenue_recognition {
-            CloseMonthStepReport::skipped(None)
-        } else {
-            self.close_month_revenue_recognition(&period, options.dry_run)?
-        };
-
-        let fx_revaluation = if options.skip_fx_revaluation {
-            CloseMonthStepReport::skipped(None)
-        } else {
-            self.close_month_fx_revaluation(&period, options.dry_run)?
-        };
-
-        // Strict mode, second layer: warnings that only surface while posting
-        // (after the dry-run pre-check passed) abort before the final period
-        // close, so a strict close never seals a period with known failures.
-        if options.fail_on_warnings
-            && (depreciation.warning_count()
-                + revenue_recognition.warning_count()
-                + fx_revaluation.warning_count())
-                > 0
-        {
-            return Err(CommerceError::ValidationError(format!(
-                "month-end close refused: {} warning(s) surfaced while posting; \
-                 period left open",
-                depreciation.warning_count()
-                    + revenue_recognition.warning_count()
-                    + fx_revaluation.warning_count(),
-            )));
-        }
-
-        let mut closing_entry = None;
-        let period_close = if options.skip_period_close {
-            CloseMonthStepReport::skipped(None)
-        } else if options.dry_run {
-            let statement = self.get_income_statement(period.start_date, period.end_date)?;
-            let has_activity =
-                !statement.total_revenue.is_zero() || !statement.total_expenses.is_zero();
-            CloseMonthStepReport {
-                status: CloseMonthStepStatus::DryRun,
-                entry_count: u64::from(has_activity),
-                total_amount: statement.total_revenue + statement.total_expenses,
-                warnings: Vec::new(),
-                failed_item_count: 0,
-            }
-        } else {
-            let entry = self.run_period_close(period_id, &closed_by)?;
-            let total = entry.total_debits;
-            closing_entry = Some(entry);
-            CloseMonthStepReport {
-                status: CloseMonthStepStatus::Executed,
-                entry_count: 1,
-                total_amount: total,
-                warnings: Vec::new(),
-                failed_item_count: 0,
-            }
-        };
-
-        let period_status = if options.dry_run || options.skip_period_close {
-            period.status
-        } else {
-            self.get_period(period_id)?.map_or(period.status, |p| p.status)
-        };
-
-        let report = CloseMonthReport {
-            period_id,
-            period_name: period.period_name,
-            dry_run: options.dry_run,
-            depreciation,
-            revenue_recognition,
-            fx_revaluation,
-            period_close,
-            closing_entry,
-            period_status,
-        };
+        let report = self.db.general_ledger().close_month(period_id, options)?;
         #[cfg(feature = "events")]
         if !report.dry_run {
             self.emit(CommerceEvent::MonthEndCloseCompleted {
@@ -735,193 +601,6 @@ impl GeneralLedger {
             });
         }
         Ok(report)
-    }
-
-    /// Step 1: post scheduled depreciation due through period end.
-    ///
-    /// A schedule entry `n` (1-based) is due once `period.end_date` reaches
-    /// the end of the asset’s nth in-service month — i.e. closing the month the asset
-    /// went into service posts its first depreciation period.
-    fn close_month_depreciation(
-        &self,
-        period: &GlPeriod,
-        dry_run: bool,
-    ) -> Result<CloseMonthStepReport> {
-        if !self.db.supports_capability(DatabaseCapability::FixedAssets) {
-            return Ok(CloseMonthStepReport::skipped(Some(
-                "fixed assets are not supported by the active backend".to_string(),
-            )));
-        }
-        let assets = self.db.fixed_assets().list(FixedAssetFilter {
-            status: Some(FixedAssetStatus::InService),
-            ..Default::default()
-        })?;
-        let mut entry_count = 0u64;
-        let mut total_amount = Decimal::ZERO;
-        let mut warnings = Vec::new();
-        let mut failed_item_count = 0u64;
-        for asset in assets {
-            if asset.in_service_date.is_none() {
-                continue;
-            }
-            let Some(schedule) = self.db.fixed_assets().get_schedule(asset.id)? else {
-                warnings.push(format!(
-                    "asset {}: no depreciation schedule generated",
-                    asset.asset_number
-                ));
-                failed_item_count += 1;
-                continue;
-            };
-            let due: Vec<_> = schedule
-                .entries
-                .iter()
-                .filter(|e| {
-                    e.status == DepreciationEntryStatus::Scheduled
-                        && e.period >= 1
-                        && asset
-                            .depreciation_period_end(e.period)
-                            .is_some_and(|d| d <= period.end_date)
-                })
-                .collect();
-            if due.is_empty() {
-                continue;
-            }
-            let amount: Decimal = due.iter().map(|e| e.amount).sum();
-            if dry_run {
-                entry_count += due.len() as u64;
-                total_amount += amount;
-                continue;
-            }
-            match self.db.fixed_assets().post_depreciation(asset.id, due.len() as u32) {
-                Ok(_) => {
-                    entry_count += due.len() as u64;
-                    total_amount += amount;
-                }
-                Err(e) => {
-                    warnings.push(format!("asset {}: {e}", asset.asset_number));
-                    failed_item_count += 1;
-                }
-            }
-        }
-        Ok(CloseMonthStepReport {
-            status: if dry_run {
-                CloseMonthStepStatus::DryRun
-            } else {
-                CloseMonthStepStatus::Executed
-            },
-            entry_count,
-            total_amount,
-            warnings,
-            failed_item_count,
-        })
-    }
-
-    /// Step 2: recognize deferred revenue through period end for active
-    /// contracts with generated schedules.
-    fn close_month_revenue_recognition(
-        &self,
-        period: &GlPeriod,
-        dry_run: bool,
-    ) -> Result<CloseMonthStepReport> {
-        if !self.db.supports_capability(DatabaseCapability::RevenueRecognition) {
-            return Ok(CloseMonthStepReport::skipped(Some(
-                "revenue recognition is not supported by the active backend".to_string(),
-            )));
-        }
-        let contracts = self.db.revenue_recognition().list_contracts(RevenueContractFilter {
-            status: Some(RevenueContractStatus::Active),
-            ..Default::default()
-        })?;
-        let mut entry_count = 0u64;
-        let mut total_amount = Decimal::ZERO;
-        let mut warnings = Vec::new();
-        let mut failed_item_count = 0u64;
-        for contract in contracts {
-            for obligation in &contract.obligations {
-                let Some(schedule) = self.db.revenue_recognition().get_schedule(obligation.id)?
-                else {
-                    warnings.push(format!(
-                        "contract {} obligation {}: no revenue schedule generated",
-                        contract.contract_number, obligation.id
-                    ));
-                    failed_item_count += 1;
-                    continue;
-                };
-                let due: Vec<_> = schedule
-                    .entries
-                    .iter()
-                    .filter(|e| {
-                        e.status == RevenueEntryStatus::Deferred
-                            && e.period_start <= period.end_date
-                    })
-                    .collect();
-                if due.is_empty() {
-                    continue;
-                }
-                let amount: Decimal = due.iter().map(|e| e.amount).sum();
-                if dry_run {
-                    entry_count += due.len() as u64;
-                    total_amount += amount;
-                    continue;
-                }
-                match self.db.revenue_recognition().recognize_period(obligation.id, period.end_date)
-                {
-                    Ok(_) => {
-                        entry_count += due.len() as u64;
-                        total_amount += amount;
-                    }
-                    Err(e) => {
-                        warnings.push(format!(
-                            "contract {} obligation {}: {e}",
-                            contract.contract_number, obligation.id
-                        ));
-                        failed_item_count += 1;
-                    }
-                }
-            }
-        }
-        Ok(CloseMonthStepReport {
-            status: if dry_run {
-                CloseMonthStepStatus::DryRun
-            } else {
-                CloseMonthStepStatus::Executed
-            },
-            entry_count,
-            total_amount,
-            warnings,
-            failed_item_count,
-        })
-    }
-
-    /// Step 3: revalue actual foreign positions, including those in base-currency control accounts.
-    fn close_month_fx_revaluation(
-        &self,
-        period: &GlPeriod,
-        dry_run: bool,
-    ) -> Result<CloseMonthStepReport> {
-        let result = if dry_run {
-            self.db.general_ledger().preview_revaluation(period.end_date, None)
-        } else {
-            self.revalue(period.end_date, None)
-        };
-        match result {
-            Ok(result) if result.lines.is_empty() => Ok(CloseMonthStepReport::skipped(None)),
-            Ok(result) => Ok(CloseMonthStepReport {
-                status: if dry_run {
-                    CloseMonthStepStatus::DryRun
-                } else {
-                    CloseMonthStepStatus::Executed
-                },
-                entry_count: u64::from(result.lines.iter().any(|line| !line.adjustment.is_zero())),
-                total_amount: result.total_unrealized_gain_loss,
-                warnings: Vec::new(),
-                failed_item_count: 0,
-            }),
-            Err(CommerceError::ValidationError(message)) => Ok(CloseMonthStepReport::skipped(
-                Some(format!("fx revaluation skipped: {message}")),
-            )),
-            Err(error) => Err(error),
-        }
     }
 
     // ========================================================================

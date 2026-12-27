@@ -360,12 +360,12 @@ async fn postgres_update_batch_atomic_ship_confirms_reservations_and_ships_lines
         .await
         .unwrap();
     assert!(
-        reservations.iter().all(|r| r.status == ReservationStatus::Confirmed),
+        reservations.iter().all(|r| r.status == ReservationStatus::Fulfilled),
         "{reservations:?}"
     );
-    // Confirming keeps the allocation against the SKU; nothing is released.
     let stock = ctx.db.inventory().get_stock_async(&ctx.sku_a).await.unwrap().unwrap();
-    assert_eq!(stock.total_allocated, dec!(2), "shipped units stay allocated");
+    assert_eq!(stock.total_on_hand, dec!(8), "shipped units deducted from on-hand");
+    assert_eq!(stock.total_allocated, dec!(0), "shipped allocation consumed");
     assert_eq!(stock.total_available, dec!(8), "nothing released back to available");
 }
 

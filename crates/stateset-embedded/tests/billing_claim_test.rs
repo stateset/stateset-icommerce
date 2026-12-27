@@ -284,3 +284,142 @@ fn trial_subscription_is_due_once_its_trial_ends_and_activates_on_first_cycle() 
     assert_eq!(reload(&commerce, elapsed.id).billing_lease_owner, None);
     assert!(subs.get_due_for_billing(now).expect("due").is_empty());
 }
+
+#[test]
+fn wave7_billing_tick_renews_duns_expires_and_applies_plan_changes() {
+    use stateset_embedded::{BillingCycleStatus, ChangeSubscriptionPlan, UpdateSubscription};
+
+    let commerce = commerce();
+    let subs = commerce.subscriptions();
+
+    let starter = subs
+        .create_plan(CreateSubscriptionPlan {
+            name: "Starter".into(),
+            billing_interval: BillingInterval::Monthly,
+            price: dec!(20.00),
+            trial_days: Some(0),
+            ..Default::default()
+        })
+        .expect("starter");
+    subs.activate_plan(starter.id).expect("activate starter");
+    let pro = subs
+        .create_plan(CreateSubscriptionPlan {
+            name: "Pro".into(),
+            billing_interval: BillingInterval::Monthly,
+            price: dec!(50.00),
+            trial_days: Some(0),
+            ..Default::default()
+        })
+        .expect("pro");
+    subs.activate_plan(pro.id).expect("activate pro");
+    let enterprise = subs
+        .create_plan(CreateSubscriptionPlan {
+            name: "Enterprise".into(),
+            billing_interval: BillingInterval::Monthly,
+            price: dec!(100.00),
+            trial_days: Some(0),
+            ..Default::default()
+        })
+        .expect("enterprise");
+    subs.activate_plan(enterprise.id).expect("activate enterprise");
+
+    let now = Utc::now();
+
+    // 1. Immediate upgrade mid-period creates an exact-decimal proration cycle without shifting next_billing_date.
+    let mid_period = subscribe(&commerce, starter.id, now - Duration::days(15));
+    let original_next = mid_period.next_billing_date.expect("next_billing_date");
+    let upgraded = subs
+        .change_plan(
+            mid_period.id,
+            ChangeSubscriptionPlan {
+                new_plan_id: pro.id,
+                prorate: Some(true),
+                immediate: Some(true),
+            },
+        )
+        .expect("immediate upgrade");
+    assert_eq!(upgraded.plan_id, pro.id);
+    assert_eq!(upgraded.price, dec!(50.00));
+    assert_eq!(upgraded.pending_plan_id, None);
+    assert_eq!(upgraded.next_billing_date, Some(original_next));
+    let cycles = subs
+        .list_billing_cycles(BillingCycleFilter {
+            subscription_id: Some(upgraded.id),
+            ..Default::default()
+        })
+        .expect("cycles");
+    let proration = cycles
+        .iter()
+        .find(|c| c.cycle_number == 2)
+        .expect("mid-period upgrade must create a proration billing cycle");
+    assert!(
+        proration.total > dec!(10.00) && proration.total < dec!(20.00),
+        "half-month proration of $30 delta should be ~$15: got {}",
+        proration.total
+    );
+
+    // 2. Deferred plan change (immediate: false) sets pending_plan_id and applies on renewal tick.
+    let renewing = subscribe(&commerce, starter.id, now - Duration::days(40));
+    subs.update(
+        renewing.id,
+        UpdateSubscription { payment_method_id: Some("pm_live_card".into()), ..Default::default() },
+    )
+    .expect("attach payment method");
+    let scheduled = subs
+        .change_plan(
+            renewing.id,
+            ChangeSubscriptionPlan {
+                new_plan_id: enterprise.id,
+                prorate: Some(false),
+                immediate: Some(false),
+            },
+        )
+        .expect("deferred plan change");
+    assert_eq!(scheduled.plan_id, starter.id);
+    assert_eq!(scheduled.pending_plan_id, Some(enterprise.id));
+
+    // 3. Subscription without payment_method_id enters dunning -> PastDue -> Expired.
+    let no_card = subscribe(&commerce, starter.id, now - Duration::days(40));
+
+    let tick1 = subs.run_billing_tick_at("worker-w7", 50, 2, now).expect("tick1");
+    assert_eq!(tick1.claimed, 2);
+    assert_eq!(tick1.renewed, 1);
+    assert_eq!(tick1.plan_changes_applied, 1);
+    assert_eq!(tick1.dunning_retried, 1);
+    assert_eq!(tick1.expired, 0);
+
+    let renewed_sub = reload(&commerce, renewing.id);
+    assert_eq!(renewed_sub.plan_id, enterprise.id);
+    assert_eq!(renewed_sub.price, dec!(100.00));
+    assert_eq!(renewed_sub.pending_plan_id, None);
+    assert_eq!(renewed_sub.billing_cycle_count, 1);
+    assert!(
+        renewed_sub.next_billing_date.expect("advanced") > scheduled.next_billing_date.unwrap()
+    );
+    let renewing_cycles = subs
+        .list_billing_cycles(BillingCycleFilter {
+            subscription_id: Some(renewing.id),
+            ..Default::default()
+        })
+        .expect("renewing cycles");
+    assert!(
+        renewing_cycles
+            .iter()
+            .any(|c| c.status == BillingCycleStatus::Paid && c.total == dec!(100.00)),
+        "renewal cycle must be charged at the new enterprise plan price: {renewing_cycles:?}"
+    );
+
+    let past_due_sub = reload(&commerce, no_card.id);
+    assert_eq!(past_due_sub.status, SubscriptionStatus::PastDue);
+    assert_eq!(past_due_sub.failed_payment_attempts, 1);
+    let retry_at = past_due_sub.next_billing_date.expect("dunning retry scheduled");
+    assert!(retry_at > now);
+
+    // Second dunning tick at retry_at hits max_dunning_attempts = 2 -> Expired.
+    let tick2 = subs.run_billing_tick_at("worker-w7", 50, 2, retry_at).expect("tick2");
+    assert_eq!(tick2.claimed, 1);
+    assert_eq!(tick2.expired, 1);
+    let expired_sub = reload(&commerce, no_card.id);
+    assert_eq!(expired_sub.status, SubscriptionStatus::Expired);
+    assert_eq!(expired_sub.failed_payment_attempts, 2);
+}

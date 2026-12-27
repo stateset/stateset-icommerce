@@ -1874,6 +1874,93 @@ fn kernel_return_transition_promotes_replays_and_rejects_stale_or_invalid_work()
         .find(|event| event.command_id == Some(apply.command_id))
         .expect("causal return event");
     assert_eq!(event.event_type, "returns.updated.v1");
+
+    // Closing the kernel bypass: completing an undispositioned return via
+    // execute_transition_return must be rejected in BOTH Preview and Apply,
+    // and once dispositioned it must settle store_credit atomically.
+    let mut to_transit =
+        transition_return_command("return-transit-w7", returned.id, ReturnStatus::InTransit);
+    to_transit.mode = ExecutionMode::Apply;
+    assert_eq!(
+        db.kernel_executor(payment_policy())
+            .execute_transition_return(&to_transit)
+            .expect("transit")
+            .status,
+        ExecutionStatus::Succeeded
+    );
+    let mut to_received =
+        transition_return_command("return-received-w7", returned.id, ReturnStatus::Received);
+    to_received.mode = ExecutionMode::Apply;
+    assert_eq!(
+        db.kernel_executor(payment_policy())
+            .execute_transition_return(&to_received)
+            .expect("received")
+            .status,
+        ExecutionStatus::Succeeded
+    );
+    let undispositioned_preview = transition_return_command(
+        "return-complete-undisp-preview",
+        returned.id,
+        ReturnStatus::Completed,
+    );
+    let preview_rej = db
+        .kernel_executor(payment_policy())
+        .execute_transition_return(&undispositioned_preview)
+        .expect("preview rejection");
+    assert_eq!(preview_rej.status, ExecutionStatus::Rejected);
+    assert_eq!(preview_rej.error_code.as_deref(), Some("commerce.return_disposition_required"));
+
+    let mut undispositioned_apply = transition_return_command(
+        "return-complete-undisp-apply",
+        returned.id,
+        ReturnStatus::Completed,
+    );
+    undispositioned_apply.mode = ExecutionMode::Apply;
+    let apply_rej = db
+        .kernel_executor(payment_policy())
+        .execute_transition_return(&undispositioned_apply)
+        .expect("apply rejection");
+    assert_eq!(apply_rej.status, ExecutionStatus::Rejected);
+    assert_eq!(apply_rej.error_code.as_deref(), Some("commerce.return_disposition_required"));
+
+    // Mark refund_method = store_credit and disposition the item, then complete via kernel.
+    db.returns()
+        .update(
+            returned.id,
+            stateset_core::UpdateReturn {
+                refund_method: Some("store_credit".into()),
+                ..Default::default()
+            },
+        )
+        .expect("set store_credit");
+    db.returns()
+        .set_item_disposition(
+            returned.id,
+            returned.items[0].id,
+            stateset_core::SetReturnDisposition {
+                disposition: stateset_core::ReturnDisposition::Scrap,
+                ..Default::default()
+            },
+        )
+        .expect("disposition item");
+    let mut complete_apply =
+        transition_return_command("return-complete-ok-w7", returned.id, ReturnStatus::Completed);
+    complete_apply.mode = ExecutionMode::Apply;
+    let completed = db
+        .kernel_executor(payment_policy())
+        .execute_transition_return(&complete_apply)
+        .expect("complete via kernel");
+    assert_eq!(completed.status, ExecutionStatus::Succeeded, "{:?}", completed.error_message);
+    let sc_id = completed
+        .result
+        .as_ref()
+        .expect("completed return")
+        .store_credit_id
+        .expect("kernel completion must settle store credit atomically");
+    let credit = stateset_core::StoreCreditRepository::get(&db.store_credits(), sc_id.into())
+        .expect("get sc")
+        .expect("sc exists");
+    assert!(credit.current_balance > dec!(0));
 }
 
 #[test]

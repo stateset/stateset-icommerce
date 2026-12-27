@@ -432,32 +432,59 @@ impl PgInvoiceRepository {
         id: Uuid,
     ) -> Result<()> {
         Self::require_draft_tx(tx, id).await?;
-        // Calculate subtotal from items
-        let subtotal: Decimal = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(line_total), 0) FROM invoice_items WHERE invoice_id = $1",
+        let (subtotal, item_tax_sum): (Decimal, Decimal) = sqlx::query_as(
+            "SELECT COALESCE(SUM(ROUND(quantity * unit_price - discount_amount, 2)), 0), COALESCE(SUM(ROUND(tax_amount, 2)), 0) FROM invoice_items WHERE invoice_id = $1",
         )
         .bind(id)
         .fetch_one(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        // Get current discount, tax, shipping, and amount_paid
-        let row: (Decimal, Decimal, Decimal, Decimal) = sqlx::query_as(
-            "SELECT discount_amount, tax_amount, shipping_amount, amount_paid FROM invoices WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
+        let row: (Decimal, Option<Decimal>, Decimal, Option<Decimal>, Decimal, Decimal) =
+            sqlx::query_as(
+                "SELECT discount_amount, discount_percent, tax_amount, tax_rate, shipping_amount, amount_paid FROM invoices WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
 
-        let (discount_amount, tax_amount, shipping_amount, amount_paid) = row;
-        let total = subtotal - discount_amount + tax_amount + shipping_amount;
-        let balance_due = total - amount_paid;
+        let (discount_amount, discount_percent, tax_amount, tax_rate, shipping_amount, amount_paid) =
+            row;
+        let round2 =
+            |v: Decimal| v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+        let subtotal = round2(subtotal);
+        let item_tax_sum = round2(item_tax_sum);
+        let effective_discount = if discount_amount > Decimal::ZERO {
+            round2(discount_amount)
+        } else if let Some(pct) = discount_percent {
+            round2(subtotal * pct / Decimal::from(100))
+        } else {
+            Decimal::ZERO
+        };
+        let effective_tax = if item_tax_sum > Decimal::ZERO {
+            item_tax_sum
+        } else if tax_amount > Decimal::ZERO {
+            round2(tax_amount)
+        } else if let Some(rate) = tax_rate {
+            if rate > Decimal::ZERO {
+                round2((subtotal - effective_discount) * rate / Decimal::from(100))
+            } else {
+                Decimal::ZERO
+            }
+        } else {
+            Decimal::ZERO
+        };
+        let shipping_amount = round2(shipping_amount);
+        let total = round2(subtotal - effective_discount + effective_tax + shipping_amount);
+        let balance_due = round2(total - amount_paid);
 
         sqlx::query(
-            "UPDATE invoices SET subtotal = $1, total = $2, balance_due = $3, updated_at = $4 WHERE id = $5",
+            "UPDATE invoices SET subtotal = $1, discount_amount = $2, tax_amount = $3, total = $4, balance_due = $5, updated_at = $6 WHERE id = $7",
         )
         .bind(subtotal)
+        .bind(effective_discount)
+        .bind(effective_tax)
         .bind(total)
         .bind(balance_due)
         .bind(Utc::now())
@@ -483,6 +510,20 @@ impl PgInvoiceRepository {
     ) -> Result<Invoice> {
         let id = Uuid::new_v4();
         let now = Utc::now();
+        let round2 =
+            |v: Decimal| v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+        let item_tax_sum: Decimal =
+            input.items.iter().map(|it| round2(it.tax_amount.unwrap_or_default())).sum();
+        if let Some(header_tax) = input.tax_amount
+            && item_tax_sum > Decimal::ZERO
+            && header_tax > Decimal::ZERO
+            && round2(header_tax) != item_tax_sum
+        {
+            return Err(CommerceError::ValidationError(format!(
+                "Conflicting invoice tax: line items sum to {item_tax_sum} but header tax_amount is {}",
+                round2(header_tax)
+            )));
+        }
         let invoice_number = generate_invoice_number();
         let invoice_date = input.invoice_date.unwrap_or(now);
         let due_date = input.due_date.unwrap_or_else(|| {
@@ -539,6 +580,22 @@ impl PgInvoiceRepository {
         .await
         .map_err(map_db_error)?;
 
+        // Reject conflicting line-level and header-level tax amounts before inserting lines
+        let round2 =
+            |v: Decimal| v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+        let item_tax_sum: Decimal =
+            input.items.iter().map(|it| round2(it.tax_amount.unwrap_or_default())).sum();
+        if let Some(header_tax) = input.tax_amount
+            && item_tax_sum > Decimal::ZERO
+            && header_tax > Decimal::ZERO
+            && round2(header_tax) != item_tax_sum
+        {
+            return Err(CommerceError::ValidationError(format!(
+                "Conflicting invoice tax: line items sum to {item_tax_sum} but header tax_amount is {}",
+                round2(header_tax)
+            )));
+        }
+
         // Add items
         for (i, item) in input.items.into_iter().enumerate() {
             let item_id = Uuid::new_v4();
@@ -575,30 +632,7 @@ impl PgInvoiceRepository {
         }
 
         // Recalculate totals within transaction
-        let subtotal: Decimal = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(line_total), 0) FROM invoice_items WHERE invoice_id = $1",
-        )
-        .bind(id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let discount_amount = input.discount_amount.unwrap_or_default();
-        let tax_amount = input.tax_amount.unwrap_or_default();
-        let shipping_amount = input.shipping_amount.unwrap_or_default();
-        let total = subtotal - discount_amount + tax_amount + shipping_amount;
-        let balance_due = total;
-
-        sqlx::query(
-            "UPDATE invoices SET subtotal = $1, total = $2, balance_due = $3 WHERE id = $4",
-        )
-        .bind(subtotal)
-        .bind(total)
-        .bind(balance_due)
-        .bind(id)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
+        Self::recalculate_tx(tx, id).await?;
 
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         let id_str = id.to_string();
@@ -836,19 +870,26 @@ impl PgInvoiceRepository {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
     ) -> Result<Invoice> {
-        // `send` was an unguarded status flip too: sending a voided or
-        // written-off invoice pushed it back to `sent`, which puts its full
-        // balance back into AR aging and the collection reports, and sending a
-        // paid invoice discarded the `paid` status while leaving `paid_at` set.
-        self.guarded_status_change_tx(
-            tx,
-            id,
-            InvoiceStatus::Sent,
-            "status IN ('draft','sent','viewed')",
-            Some("sent_at"),
-            "send",
-        )
-        .await
+        let invoice = self
+            .guarded_status_change_tx(
+                tx,
+                id,
+                InvoiceStatus::Sent,
+                "status IN ('draft','sent','viewed')",
+                Some("sent_at"),
+                "send",
+            )
+            .await?;
+        if invoice.invoice_type != InvoiceType::Proforma
+            && super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
+                .await?
+                .is_some()
+        {
+            super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone())
+                .auto_post_invoice_tx(tx, id)
+                .await?;
+        }
+        Ok(invoice)
     }
 
     pub async fn mark_viewed_async(&self, id: Uuid) -> Result<Invoice> {
@@ -906,13 +947,14 @@ impl PgInvoiceRepository {
         payment: RecordInvoicePayment,
     ) -> Result<Invoice> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let invoice = Self::record_payment_tx(&mut tx, id, payment).await?;
+        let invoice = Self::record_payment_tx(&mut tx, &self.pool, id, payment).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
     }
 
     pub(super) async fn record_payment_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &sqlx::PgPool,
         id: Uuid,
         payment: RecordInvoicePayment,
     ) -> Result<Invoice> {
@@ -1052,6 +1094,30 @@ impl PgInvoiceRepository {
         // caller to retry and double-pay.
         super::accounts_receivable::PgAccountsReceivableRepository::recalculate_invoice_tx(tx, id)
             .await?;
+        if super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
+            .await?
+            .is_some()
+        {
+            let already_posted_by_payment =
+                super::general_ledger::PgGeneralLedgerRepository::existing_entry_for_source_tx(
+                    tx, "payment", payment_id,
+                )
+                .await?
+                .is_some_and(|entry| entry.status == stateset_core::JournalEntryStatus::Posted);
+            if !already_posted_by_payment {
+                super::general_ledger::PgGeneralLedgerRepository::new(pool.clone())
+                    .auto_post_invoice_direct_payment_tx(
+                        tx,
+                        id,
+                        payment_id,
+                        payment
+                            .amount
+                            .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero),
+                        now.date_naive(),
+                    )
+                    .await?;
+            }
+        }
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
@@ -1092,26 +1158,32 @@ impl PgInvoiceRepository {
         // Voiding a *paid* invoice silently erases recognized receivable, and
         // re-voiding an already terminal invoice is a no-op that reads as
         // success; both are rejected.
-        self.guarded_status_change_tx(
-            tx,
-            id,
-            InvoiceStatus::Voided,
-            &format!("status IN {OPEN_STATUS_SQL_LIST}"),
-            Some("voided_at"),
-            "void",
-        )
-        .await
+        let invoice = self
+            .guarded_status_change_tx(
+                tx,
+                id,
+                InvoiceStatus::Voided,
+                &format!("status IN {OPEN_STATUS_SQL_LIST}"),
+                Some("voided_at"),
+                "void",
+            )
+            .await?;
+        let gl = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
+        super::ledger_reversal::reverse_source(tx, &gl, "invoice", id, Utc::now().date_naive())
+            .await?;
+        Ok(invoice)
     }
 
     pub async fn write_off_async(&self, id: Uuid) -> Result<Invoice> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let (invoice, _) = Self::write_off_tx(&mut tx, id).await?;
+        let (invoice, _) = Self::write_off_tx(&mut tx, &self.pool, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(invoice)
     }
 
     pub(super) async fn write_off_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &PgPool,
         id: Uuid,
     ) -> Result<(Invoice, Decimal)> {
         let invoice = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
@@ -1129,8 +1201,10 @@ impl PgInvoiceRepository {
             notes: Some("Invoice write-off".into()),
             approved_by: None,
         };
-        super::accounts_receivable::PgAccountsReceivableRepository::create_write_off_tx(tx, input)
-            .await?;
+        super::accounts_receivable::PgAccountsReceivableRepository::create_write_off_tx(
+            tx, pool, input,
+        )
+        .await?;
         let updated = Self::fetch_invoice_in_tx(tx.as_mut(), id).await?;
         Ok((updated, amount))
     }
@@ -1468,204 +1542,7 @@ impl PgInvoiceRepository {
         let mut invoices = Vec::with_capacity(inputs.len());
 
         for input in inputs {
-            let id = Uuid::new_v4();
-            let now = Utc::now();
-            let invoice_number = generate_invoice_number();
-            let invoice_date = input.invoice_date.unwrap_or(now);
-            let due_date = input.due_date.unwrap_or_else(|| {
-                invoice_date + chrono::Duration::days(input.days_until_due.unwrap_or(30) as i64)
-            });
-            let currency = resolve_currency_with_executor(input.currency, tx.as_mut()).await?;
-
-            sqlx::query(
-                r#"INSERT INTO invoices (
-                    id, invoice_number, customer_id, order_id, status, invoice_type,
-                    invoice_date, due_date, payment_terms, currency, billing_name, billing_email,
-                    billing_address, billing_city, billing_state, billing_postal_code, billing_country,
-                    subtotal, discount_amount, discount_percent, tax_amount, tax_rate, shipping_amount,
-                    total, amount_paid, balance_due, po_number, notes, terms, footer, created_at, updated_at
-                ) VALUES (
-                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                    $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32
-                )"#,
-            )
-            .bind(id)
-            .bind(&invoice_number)
-            .bind(input.customer_id)
-            .bind(input.order_id)
-            .bind(InvoiceStatus::Draft.to_string())
-            .bind(input.invoice_type.unwrap_or_default().to_string())
-            .bind(invoice_date)
-            .bind(due_date)
-            .bind(&input.payment_terms)
-            .bind(currency)
-            .bind(&input.billing_name)
-            .bind(&input.billing_email)
-            .bind(&input.billing_address)
-            .bind(&input.billing_city)
-            .bind(&input.billing_state)
-            .bind(&input.billing_postal_code)
-            .bind(&input.billing_country)
-            .bind(Decimal::ZERO)
-            .bind(input.discount_amount.unwrap_or_default())
-            .bind(input.discount_percent)
-            .bind(input.tax_amount.unwrap_or_default())
-            .bind(input.tax_rate)
-            .bind(input.shipping_amount.unwrap_or_default())
-            .bind(Decimal::ZERO)
-            .bind(Decimal::ZERO)
-            .bind(Decimal::ZERO)
-            .bind(&input.po_number)
-            .bind(&input.notes)
-            .bind(&input.terms)
-            .bind(&input.footer)
-            .bind(now)
-            .bind(now)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-            // Add items
-            let mut items = Vec::new();
-            for (i, item) in input.items.into_iter().enumerate() {
-                let item_id = Uuid::new_v4();
-                let sort_order = item.sort_order.unwrap_or(i as i32);
-                let line_total = item.quantity * item.unit_price
-                    - item.discount_amount.unwrap_or_default()
-                    + item.tax_amount.unwrap_or_default();
-
-                sqlx::query(
-                    r#"INSERT INTO invoice_items (
-                        id, invoice_id, order_item_id, product_id, sku, description,
-                        quantity, unit_of_measure, unit_price, discount_amount, tax_amount, line_total,
-                        sort_order, created_at, updated_at
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"#,
-                )
-                .bind(item_id)
-                .bind(id)
-                .bind(item.order_item_id)
-                .bind(item.product_id)
-                .bind(&item.sku)
-                .bind(&item.description)
-                .bind(item.quantity)
-                .bind(&item.unit_of_measure)
-                .bind(item.unit_price)
-                .bind(item.discount_amount.unwrap_or_default())
-                .bind(item.tax_amount.unwrap_or_default())
-                .bind(line_total)
-                .bind(sort_order)
-                .bind(now)
-                .bind(now)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-
-                items.push(InvoiceItem {
-                    id: item_id,
-                    invoice_id: id.into(),
-                    order_item_id: item.order_item_id,
-                    product_id: item.product_id,
-                    sku: item.sku,
-                    description: item.description,
-                    quantity: item.quantity,
-                    unit_of_measure: item.unit_of_measure,
-                    unit_price: item.unit_price,
-                    discount_amount: item.discount_amount.unwrap_or_default(),
-                    tax_amount: item.tax_amount.unwrap_or_default(),
-                    line_total,
-                    sort_order,
-                    created_at: now,
-                    updated_at: now,
-                });
-            }
-
-            // Recalculate totals within transaction
-            let subtotal: Decimal = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(line_total), 0) FROM invoice_items WHERE invoice_id = $1",
-            )
-            .bind(id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-            let discount_amount = input.discount_amount.unwrap_or_default();
-            let tax_amount = input.tax_amount.unwrap_or_default();
-            let shipping_amount = input.shipping_amount.unwrap_or_default();
-            let total = subtotal - discount_amount + tax_amount + shipping_amount;
-            let balance_due = total;
-
-            sqlx::query(
-                "UPDATE invoices SET subtotal = $1, total = $2, balance_due = $3 WHERE id = $4",
-            )
-            .bind(subtotal)
-            .bind(total)
-            .bind(balance_due)
-            .bind(id)
-            .execute(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
-
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                &mut tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "invoice.created",
-                    aggregate_type: "invoice",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "invoice_id": &id_str,
-                        "invoice_number": &invoice_number,
-                        "customer_id": input.customer_id.to_string(),
-                        "order_id": input.order_id.map(|oid| oid.to_string()),
-                        "status": InvoiceStatus::Draft.to_string(),
-                        "total": total.to_string(),
-                        "balance_due": balance_due.to_string(),
-                        "currency": currency.as_str(),
-                        "item_count": items.len(),
-                    }),
-                },
-            )
-            .await?;
-
-            invoices.push(Invoice {
-                id: id.into(),
-                invoice_number,
-                customer_id: input.customer_id,
-                order_id: input.order_id,
-                status: InvoiceStatus::Draft,
-                invoice_type: input.invoice_type.unwrap_or_default(),
-                invoice_date,
-                due_date,
-                payment_terms: input.payment_terms,
-                currency,
-                billing_name: input.billing_name,
-                billing_email: input.billing_email,
-                billing_address: input.billing_address,
-                billing_city: input.billing_city,
-                billing_state: input.billing_state,
-                billing_postal_code: input.billing_postal_code,
-                billing_country: input.billing_country,
-                subtotal,
-                discount_amount,
-                discount_percent: input.discount_percent,
-                tax_amount,
-                tax_rate: input.tax_rate,
-                shipping_amount,
-                total,
-                amount_paid: Decimal::ZERO,
-                balance_due,
-                po_number: input.po_number,
-                notes: input.notes,
-                terms: input.terms,
-                footer: input.footer,
-                sent_at: None,
-                viewed_at: None,
-                paid_at: None,
-                voided_at: None,
-                items,
-                created_at: now,
-                updated_at: now,
-            });
+            invoices.push(Self::create_tx(&mut tx, input).await?);
         }
 
         tx.commit().await.map_err(map_db_error)?;

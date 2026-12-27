@@ -159,7 +159,7 @@ impl SqliteAccountsPayableRepository {
                     &run_method,
                     amount.to_string(),
                     bill.currency,
-                    PaymentStatusAP::Pending.to_string(),
+                    PaymentStatusAP::Processed.to_string(),
                     now.to_rfc3339(),
                 ],
             )?;
@@ -195,6 +195,14 @@ impl SqliteAccountsPayableRepository {
                 "UPDATE ap_bills SET status = ?1 WHERE id = ?2",
                 params![new_status.to_string(), bill.id.to_string()],
             )?;
+
+            if super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(tx)?
+                .is_some()
+            {
+                super::general_ledger::SqliteGeneralLedgerRepository::auto_post_bill_payment_tx(
+                    tx, payment_id,
+                )?;
+            }
 
             disbursed_total += amount;
             disbursed_count += 1;
@@ -412,26 +420,11 @@ impl SqliteAccountsPayableRepository {
         Self::read_payment_run_on(tx, id)
     }
 
-    pub(super) fn void_payment_tx(
+    fn release_payment_allocations_tx(
         tx: &rusqlite::Transaction<'_>,
         id: Uuid,
-    ) -> rusqlite::Result<BillPayment> {
-        // Immediate (write-locked) transaction with a status guard so a
-        // duplicate/concurrent void cannot reverse the same payment twice, and so
-        // it serializes (with BUSY retry) against create_payment on the same bill.
+    ) -> rusqlite::Result<usize> {
         let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-
-        // Guard: only a not-yet-voided payment can be voided.
-        let rows = tx.execute(
-            "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status != ?1",
-            params![PaymentStatusAP::Voided.to_string(), id.to_string()],
-        )?;
-        if rows == 0 {
-            return Err(to_rusqlite(CommerceError::Conflict(
-                "Payment not found or already voided".into(),
-            )));
-        }
-
         let allocations: Vec<PaymentAllocation> = {
             let mut stmt = tx.prepare("SELECT id, payment_id, bill_id, amount, created_at FROM ap_payment_allocations WHERE payment_id = ?1")?;
             let mut rows = stmt.query(params![id.to_string()])?;
@@ -498,12 +491,34 @@ impl SqliteAccountsPayableRepository {
             )?;
         }
 
-        super::ledger_reversal::reverse_source(
-            tx,
-            "bill_payment",
-            id,
-            chrono::Utc::now().date_naive(),
+        Ok(allocation_count)
+    }
+
+    pub(super) fn void_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<BillPayment> {
+        // Immediate (write-locked) transaction with a status guard so a
+        // duplicate/concurrent void or void-after-fail cannot reverse the same
+        // payment twice, and so it serializes against create_payment.
+        let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+
+        // Guard: only a live (not voided, not failed) payment can be voided.
+        let rows = tx.execute(
+            "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status NOT IN ('voided', 'failed')",
+            params![PaymentStatusAP::Voided.to_string(), id.to_string()],
         )?;
+        if rows == 0 {
+            return Err(to_rusqlite(CommerceError::Conflict(
+                "Payment not found or already voided/failed".into(),
+            )));
+        }
+
+        let allocation_count = Self::release_payment_allocations_tx(tx, id)?;
+
+        let today = chrono::Utc::now().date_naive();
+        super::ledger_reversal::reverse_source(tx, "bill_payment", id, today)?;
+        super::ledger_reversal::reverse_source(tx, "ap_fx_settlement", id, today)?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx,
@@ -515,6 +530,88 @@ impl SqliteAccountsPayableRepository {
                     "id": id_str,
                     "allocation_count": allocation_count,
                     "status": PaymentStatusAP::Voided.to_string(),
+                }),
+            },
+        )?;
+        Self::read_payment_on(tx, id)
+    }
+
+    pub(super) fn process_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<BillPayment> {
+        let id_str = id.to_string();
+        let rows = tx.execute(
+            "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status = 'pending'",
+            params![PaymentStatusAP::Processed.to_string(), &id_str],
+        )?;
+        if rows == 0 {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Payment not found or not in pending status".into(),
+            )));
+        }
+        if super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
+            tx,
+        )?
+        .is_some()
+        {
+            super::general_ledger::SqliteGeneralLedgerRepository::auto_post_bill_payment_tx(
+                tx, id,
+            )?;
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.processed",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": PaymentStatusAP::Processed.to_string(),
+                }),
+            },
+        )?;
+        Self::read_payment_on(tx, id)
+    }
+
+    pub(super) fn fail_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        reason: Option<&str>,
+    ) -> rusqlite::Result<BillPayment> {
+        let id_str = id.to_string();
+        let reason_trimmed = reason.map(str::trim).filter(|s| !s.is_empty());
+        let rows = if let Some(note) = reason_trimmed {
+            tx.execute(
+                "UPDATE ap_payments SET status = ?1, memo = CASE WHEN memo IS NULL OR memo = '' THEN ?2 ELSE memo || '; failed: ' || ?2 END WHERE id = ?3 AND status IN ('pending', 'processed')",
+                params![PaymentStatusAP::Failed.to_string(), note, &id_str],
+            )?
+        } else {
+            tx.execute(
+                "UPDATE ap_payments SET status = ?1 WHERE id = ?2 AND status IN ('pending', 'processed')",
+                params![PaymentStatusAP::Failed.to_string(), &id_str],
+            )?
+        };
+        if rows == 0 {
+            return Err(super::bins::smuggle(CommerceError::Conflict(
+                "Payment not found or not in a failable status".into(),
+            )));
+        }
+        let allocation_count = Self::release_payment_allocations_tx(tx, id)?;
+        let today = chrono::Utc::now().date_naive();
+        super::ledger_reversal::reverse_source(tx, "bill_payment", id, today)?;
+        super::ledger_reversal::reverse_source(tx, "ap_fx_settlement", id, today)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.failed",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "allocation_count": allocation_count,
+                    "reason": reason_trimmed,
+                    "status": PaymentStatusAP::Failed.to_string(),
                 }),
             },
         )?;
@@ -768,6 +865,32 @@ impl SqliteAccountsPayableRepository {
         Self::read_bill_tx(tx, id)
     }
 
+    fn validate_bill_item(item: &CreateBillItem) -> rusqlite::Result<()> {
+        if item.description.trim().is_empty() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Bill item description is required".into(),
+            )));
+        }
+        if item.quantity <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Bill item quantity must be greater than zero".into(),
+            )));
+        }
+        if item.unit_price < Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Bill item unit_price must be non-negative".into(),
+            )));
+        }
+        if let Some(rate) = item.tax_rate
+            && (rate < Decimal::ZERO || rate > Decimal::from(100))
+        {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Bill item tax_rate must be between 0 and 100".into(),
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn create_bill_tx(
         tx: &rusqlite::Transaction<'_>,
         input: &CreateBill,
@@ -788,6 +911,59 @@ impl SqliteAccountsPayableRepository {
             items,
             ..
         } = input.clone();
+        if supplier_id.is_nil() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "supplier_id must not be nil".into(),
+            )));
+        }
+        if let Some(bd) = bill_date
+            && due_date.date_naive() < bd.date_naive()
+        {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "Bill due_date cannot be earlier than bill_date".into(),
+            )));
+        }
+        for item in &items {
+            Self::validate_bill_item(item)?;
+        }
+        if let Some(po_id) = purchase_order_id {
+            let po_supplier: Option<String> = tx
+                .query_row(
+                    "SELECT supplier_id FROM purchase_orders WHERE id = ?1",
+                    params![po_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(po_supplier_str) = po_supplier else {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(format!(
+                    "Purchase order {po_id} not found"
+                ))));
+            };
+            let po_supplier_id = parse_uuid_row(&po_supplier_str, "purchase_order", "supplier_id")?;
+            if po_supplier_id != supplier_id {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(
+                    "Bill supplier_id does not match purchase order supplier".into(),
+                )));
+            }
+        }
+        if let Some(ref ref_num) = reference_number
+            && !ref_num.trim().is_empty()
+        {
+            let duplicate: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM ap_bills WHERE supplier_id = ?1 AND reference_number IS NOT NULL AND LOWER(TRIM(reference_number)) = LOWER(TRIM(?2)) AND status != 'cancelled' LIMIT 1",
+                    params![supplier_id.to_string(), ref_num],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if duplicate.is_some() {
+                return Err(super::bins::smuggle(CommerceError::Conflict(format!(
+                    "Duplicate bill reference_number '{}' for supplier {}",
+                    ref_num.trim(),
+                    supplier_id
+                ))));
+            }
+        }
         let bill_number = bill_number.unwrap_or_else(generate_bill_number);
 
         // Header, every line, and the recalculated totals commit together: a
@@ -874,6 +1050,13 @@ impl SqliteAccountsPayableRepository {
         actor: Option<&str>,
     ) -> rusqlite::Result<Bill> {
         super::ap_match::approve(tx, id, reason, actor)?;
+        if super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
+            tx,
+        )?
+        .is_some()
+        {
+            super::general_ledger::SqliteGeneralLedgerRepository::auto_post_bill_tx(tx, id)?;
+        }
         Self::read_bill_tx(tx, id)
     }
 
@@ -906,12 +1089,31 @@ impl SqliteAccountsPayableRepository {
 
         let due_date = ap_date_rfc3339(input.due_date.unwrap_or(existing.due_date));
         let payment_terms = input.payment_terms.clone().or(existing.payment_terms);
+        let new_reference = input.reference_number.clone().or(existing.reference_number);
+        if let Some(ref ref_num) = new_reference
+            && !ref_num.trim().is_empty()
+        {
+            let duplicate: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM ap_bills WHERE supplier_id = ?1 AND id != ?2 AND reference_number IS NOT NULL AND LOWER(TRIM(reference_number)) = LOWER(TRIM(?3)) AND status != 'cancelled' LIMIT 1",
+                    params![existing.supplier_id.to_string(), &id_str, ref_num],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if duplicate.is_some() {
+                return Err(super::bins::smuggle(CommerceError::Conflict(format!(
+                    "Duplicate bill reference_number '{}' for supplier {}",
+                    ref_num.trim(),
+                    existing.supplier_id
+                ))));
+            }
+        }
         let rows = tx.execute(
             "UPDATE ap_bills SET due_date = ?1, payment_terms = ?2, reference_number = ?3, memo = ?4 WHERE id = ?5",
             params![
                 &due_date,
                 &payment_terms,
-                input.reference_number.clone().or(existing.reference_number),
+                new_reference,
                 input.memo.clone().or(existing.memo),
                 &id_str,
             ],
@@ -966,6 +1168,7 @@ impl SqliteAccountsPayableRepository {
             ))));
         }
 
+        Self::validate_bill_item(item)?;
         Self::insert_bill_item_with_conn(tx, id, bill_id, item, &now)?;
         Self::recalculate_bill_with_conn(tx, bill_id).map_err(to_rusqlite)?;
 
@@ -1037,6 +1240,15 @@ impl SqliteAccountsPayableRepository {
             return Err(super::bins::smuggle(CommerceError::Conflict(
                 "Payment not found or not in a clearable status".into(),
             )));
+        }
+        if super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
+            tx,
+        )?
+        .is_some()
+        {
+            super::general_ledger::SqliteGeneralLedgerRepository::auto_post_bill_payment_tx(
+                tx, id,
+            )?;
         }
         super::kernel_outbox::record_outbox_fact(
             tx,
@@ -1340,7 +1552,16 @@ impl SqliteAccountsPayableRepository {
             subtotal_dec += parse_decimal_strict(&amount_str, "ap_bill_items", "amount")?;
             tax_dec += parse_decimal_strict(&tax_str, "ap_bill_items", "tax_amount")?;
         }
-        let total = subtotal_dec + tax_dec;
+        let (shipping_str, discount_str): (String, String) = conn
+            .query_row(
+                "SELECT shipping_amount, discount_amount FROM ap_bills WHERE id = ?1",
+                params![&bill_id_param],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(map_db_error)?;
+        let shipping_dec = parse_decimal_strict(&shipping_str, "ap_bills", "shipping_amount")?;
+        let discount_dec = parse_decimal_strict(&discount_str, "ap_bills", "discount_amount")?;
+        let total = subtotal_dec + tax_dec + shipping_dec - discount_dec;
 
         let payment_params: [&dyn rusqlite::ToSql; 1] = [&bill_id_param];
         let paid = sum_decimal_query(
@@ -1405,7 +1626,9 @@ impl SqliteAccountsPayableRepository {
             // NOT overdue — exactly matching Postgres's strict
             // `due_date < CURRENT_DATE`. (Only `<=` comparisons diverge; see
             // `get_bills_due_soon`.)
-            sql.push_str(" AND due_date < datetime('now') AND status NOT IN ('paid', 'cancelled')");
+            sql.push_str(
+                " AND due_date < datetime('now') AND status IN ('approved', 'partially_paid', 'overdue')",
+            );
         }
         // `bill_date` is stored truncated to midnight UTC (like Postgres's `DATE`),
         // and the bound value is likewise midnight UTC, so the RFC3339 string
@@ -1668,7 +1891,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
         // Postgres's `due_date <= CURRENT_DATE + $1`. `date()` normalizes both
         // sides to 'YYYY-MM-DD'.
         let mut stmt = conn.prepare(
-            "SELECT * FROM ap_bills WHERE date(due_date) <= date('now', '+' || ?1 || ' days') AND status NOT IN ('paid', 'cancelled') ORDER BY due_date"
+            "SELECT * FROM ap_bills WHERE date(due_date) <= date('now', '+' || ?1 || ' days') AND status IN ('approved', 'partially_paid', 'overdue') ORDER BY due_date"
         ).map_err(map_db_error)?;
 
         let mut rows = stmt.query(params![days]).map_err(map_db_error)?;
@@ -1734,6 +1957,14 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
 
     fn void_payment(&self, id: Uuid) -> Result<BillPayment> {
         with_immediate_transaction(&self.pool, |tx| Self::void_payment_tx(tx, id))
+    }
+
+    fn process_payment(&self, id: Uuid) -> Result<BillPayment> {
+        with_immediate_transaction(&self.pool, |tx| Self::process_payment_tx(tx, id))
+    }
+
+    fn fail_payment(&self, id: Uuid, reason: Option<&str>) -> Result<BillPayment> {
+        with_immediate_transaction(&self.pool, |tx| Self::fail_payment_tx(tx, id, reason))
     }
 
     fn clear_payment(&self, id: Uuid) -> Result<BillPayment> {
@@ -1900,7 +2131,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
         let mut days_over_90 = Decimal::ZERO;
 
         let mut stmt = conn.prepare(
-            "SELECT due_date, amount_due FROM ap_bills WHERE status NOT IN ('paid', 'cancelled')",
+            "SELECT due_date, amount_due FROM ap_bills WHERE status IN ('approved', 'partially_paid', 'overdue')",
         ).map_err(map_db_error)?;
         let mut rows = stmt.query([]).map_err(map_db_error)?;
 
@@ -1928,6 +2159,100 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
         Ok(ApAgingSummary { current, days_1_30, days_31_60, days_61_90, days_over_90, total })
     }
 
+    fn get_aging_summary_for_currency(&self, currency: CurrencyCode) -> Result<ApAgingSummary> {
+        let conn = self.conn()?;
+        let now = Utc::now().date_naive().and_time(NaiveTime::MIN).and_utc();
+        let cutoff_30 = now - chrono::Duration::days(30);
+        let cutoff_60 = now - chrono::Duration::days(60);
+        let cutoff_90 = now - chrono::Duration::days(90);
+
+        let mut current = Decimal::ZERO;
+        let mut days_1_30 = Decimal::ZERO;
+        let mut days_31_60 = Decimal::ZERO;
+        let mut days_61_90 = Decimal::ZERO;
+        let mut days_over_90 = Decimal::ZERO;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT due_date, amount_due FROM ap_bills WHERE currency = ?1 AND status IN ('approved', 'partially_paid', 'overdue')",
+            )
+            .map_err(map_db_error)?;
+        let mut rows = stmt.query(params![currency.as_str()]).map_err(map_db_error)?;
+
+        while let Some(row) = rows.next().map_err(map_db_error)? {
+            let due_date_str: String = row.get(0).map_err(map_db_error)?;
+            let due_date = parse_datetime(&due_date_str, "ap_bill", "due_date")?;
+            let amount_str: String = row.get(1).map_err(map_db_error)?;
+            let amount = parse_decimal_strict(&amount_str, "ap_bills", "amount_due")?;
+
+            if due_date >= now {
+                current += amount;
+            } else if due_date >= cutoff_30 {
+                days_1_30 += amount;
+            } else if due_date >= cutoff_60 {
+                days_31_60 += amount;
+            } else if due_date >= cutoff_90 {
+                days_61_90 += amount;
+            } else {
+                days_over_90 += amount;
+            }
+        }
+
+        let total = current + days_1_30 + days_31_60 + days_61_90 + days_over_90;
+        Ok(ApAgingSummary { current, days_1_30, days_31_60, days_61_90, days_over_90, total })
+    }
+
+    fn get_aging_summary_by_currency(
+        &self,
+    ) -> Result<std::collections::BTreeMap<CurrencyCode, ApAgingSummary>> {
+        let conn = self.conn()?;
+        let now = Utc::now().date_naive().and_time(NaiveTime::MIN).and_utc();
+        let cutoff_30 = now - chrono::Duration::days(30);
+        let cutoff_60 = now - chrono::Duration::days(60);
+        let cutoff_90 = now - chrono::Duration::days(90);
+
+        let mut by_currency: std::collections::BTreeMap<CurrencyCode, ApAgingSummary> =
+            std::collections::BTreeMap::new();
+        let mut stmt = conn
+            .prepare(
+                "SELECT currency, due_date, amount_due FROM ap_bills WHERE status IN ('approved', 'partially_paid', 'overdue')",
+            )
+            .map_err(map_db_error)?;
+        let mut rows = stmt.query([]).map_err(map_db_error)?;
+
+        while let Some(row) = rows.next().map_err(map_db_error)? {
+            let currency_str: String = row.get(0).map_err(map_db_error)?;
+            let currency: CurrencyCode =
+                parse_enum_row(&currency_str, "ap_bills", "currency").map_err(map_db_error)?;
+            let due_date_str: String = row.get(1).map_err(map_db_error)?;
+            let due_date = parse_datetime(&due_date_str, "ap_bill", "due_date")?;
+            let amount_str: String = row.get(2).map_err(map_db_error)?;
+            let amount = parse_decimal_strict(&amount_str, "ap_bills", "amount_due")?;
+
+            let entry = by_currency.entry(currency).or_insert_with(|| ApAgingSummary {
+                current: Decimal::ZERO,
+                days_1_30: Decimal::ZERO,
+                days_31_60: Decimal::ZERO,
+                days_61_90: Decimal::ZERO,
+                days_over_90: Decimal::ZERO,
+                total: Decimal::ZERO,
+            });
+            if due_date >= now {
+                entry.current += amount;
+            } else if due_date >= cutoff_30 {
+                entry.days_1_30 += amount;
+            } else if due_date >= cutoff_60 {
+                entry.days_31_60 += amount;
+            } else if due_date >= cutoff_90 {
+                entry.days_61_90 += amount;
+            } else {
+                entry.days_over_90 += amount;
+            }
+            entry.total += amount;
+        }
+        Ok(by_currency)
+    }
+
     fn get_supplier_summary(&self, supplier_id: Uuid) -> Result<Option<SupplierApSummary>> {
         let conn = self.conn()?;
         // Overdue means past the due DATE (Postgres: `due_date < CURRENT_DATE`),
@@ -1950,7 +2275,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
         }
 
         let mut stmt = conn.prepare(
-            "SELECT due_date, amount_due FROM ap_bills WHERE supplier_id = ?1 AND status NOT IN ('paid', 'cancelled')",
+            "SELECT due_date, amount_due FROM ap_bills WHERE supplier_id = ?1 AND status IN ('approved', 'partially_paid', 'overdue')",
         ).map_err(map_db_error)?;
         let mut rows = stmt.query(params![&supplier_id_param]).map_err(map_db_error)?;
         let mut outstanding = Decimal::ZERO;
@@ -1982,7 +2307,7 @@ impl AccountsPayableRepository for SqliteAccountsPayableRepository {
         let conn = self.conn()?;
         let total = sum_decimal_query(
             &conn,
-            "SELECT amount_due FROM ap_bills WHERE status NOT IN ('paid', 'cancelled')",
+            "SELECT amount_due FROM ap_bills WHERE status IN ('approved', 'partially_paid', 'overdue')",
             &[],
             "ap_bills",
             "amount_due",
@@ -2022,6 +2347,7 @@ mod tests {
     use stateset_core::{
         AccountsPayableRepository, BillFilter, BillPaymentFilter, BillStatus, CreateBill,
         CreateBillItem, CreateBillPayment, PaymentAllocationInput, PaymentMethodAP,
+        PurchaseOrderRepository,
     };
 
     fn fresh_repo() -> SqliteAccountsPayableRepository {
@@ -2091,9 +2417,32 @@ mod tests {
 
     #[test]
     fn list_bills_honors_po_amount_and_offset_filters() {
-        let repo = fresh_repo();
-        let supplier = Uuid::new_v4();
-        let po = Uuid::new_v4();
+        let db = SqliteDatabase::in_memory().expect("in-memory");
+        let repo = db.accounts_payable();
+        let supplier = db
+            .purchase_orders()
+            .create_supplier(stateset_core::CreateSupplier {
+                name: "Filter Supplier".into(),
+                ..Default::default()
+            })
+            .expect("supplier")
+            .id;
+        let po: Uuid = db
+            .purchase_orders()
+            .create(stateset_core::CreatePurchaseOrder {
+                supplier_id: supplier,
+                items: vec![stateset_core::CreatePurchaseOrderItem {
+                    sku: "SKU-FILT".into(),
+                    name: "Filter Item".into(),
+                    quantity: dec!(1),
+                    unit_cost: dec!(50),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .expect("po")
+            .id
+            .into();
 
         make_bill(&repo, supplier, dec!(1), dec!(20));
         let big = make_bill(&repo, supplier, dec!(1), dec!(200));
@@ -2479,5 +2828,265 @@ mod tests {
 
         let error = repo.delete_bill(Uuid::new_v4()).expect_err("a missing bill must not delete");
         assert!(matches!(error, CommerceError::NotFound), "expected NotFound, got {error:?}");
+    }
+
+    #[test]
+    fn wave2_ap_ar_gl_currency_and_validation_invariants() {
+        use chrono::{Datelike, NaiveDate};
+        use stateset_core::{
+            AccountsReceivableRepository, ApplyCreditMemo, CreateAutoPostingConfig,
+            CreateCreditMemo, CreateCustomer, CreateGlPeriod, CreateInvoice, CreateInvoiceItem,
+            CreateWriteOff, CreditMemoReason, CurrencyRepository, CustomerRepository,
+            DunningLetterType, GeneralLedgerRepository, InvoiceRepository, RecordInvoicePayment,
+            WriteOffReason,
+        };
+
+        let db = SqliteDatabase::in_memory().expect("in-memory");
+        let gl = db.general_ledger();
+        for acct in stateset_core::create_erp_chart_of_accounts() {
+            gl.create_account(acct).expect("create erp account");
+        }
+        let acct = |num: &str| gl.get_account_by_number(num).unwrap().unwrap().id;
+        let today = Utc::now().date_naive();
+        let period = gl
+            .create_period(CreateGlPeriod {
+                period_name: "Wave2".into(),
+                fiscal_year: today.year(),
+                period_number: 1,
+                start_date: NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap(),
+                end_date: NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap(),
+            })
+            .unwrap();
+        gl.open_period(period.id).unwrap();
+        gl.set_auto_posting_config(CreateAutoPostingConfig {
+            config_name: "ERP".into(),
+            cash_account_id: acct("1010"),
+            accounts_receivable_account_id: acct("1100"),
+            inventory_account_id: acct("1200"),
+            accounts_payable_account_id: acct("2010"),
+            unearned_revenue_account_id: Some(acct("2300")),
+            sales_revenue_account_id: acct("4010"),
+            shipping_revenue_account_id: Some(acct("4020")),
+            sales_tax_payable_account_id: Some(acct("2100")),
+            goods_received_not_invoiced_account_id: Some(acct("2050")),
+            inventory_adjustment_account_id: Some(acct("5200")),
+            work_in_progress_account_id: Some(acct("1250")),
+            cogs_account_id: acct("5010"),
+            bad_debt_expense_account_id: Some(acct("5900")),
+            fx_gain_loss_account_id: Some(acct("6900")),
+            auto_post_depreciation: false,
+            auto_post_revenue_recognition: false,
+        })
+        .unwrap();
+
+        let ap = db.accounts_payable();
+        let supplier = Uuid::new_v4();
+
+        // 1. Validation & duplicate bill reference detection
+        assert!(
+            ap.create_bill(CreateBill {
+                supplier_id: Uuid::nil(),
+                due_date: Utc::now() + Duration::days(30),
+                items: vec![CreateBillItem {
+                    description: "Bad".into(),
+                    quantity: dec!(1),
+                    unit_price: dec!(10),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            ap.create_bill(CreateBill {
+                supplier_id: supplier,
+                due_date: Utc::now() + Duration::days(30),
+                items: vec![CreateBillItem {
+                    description: "   ".into(),
+                    quantity: dec!(1),
+                    unit_price: dec!(10),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        let bill_usd = ap
+            .create_bill(CreateBill {
+                supplier_id: supplier,
+                due_date: Utc::now() + Duration::days(15),
+                currency: Some(CurrencyCode::USD),
+                reference_number: Some("VINV-100".into()),
+                items: vec![CreateBillItem {
+                    description: "Supplies".into(),
+                    account_code: Some("5010".into()),
+                    quantity: dec!(2),
+                    unit_price: dec!(50),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .expect("create usd bill");
+
+        // Duplicate supplier reference must fail with Conflict
+        let dup = ap.create_bill(CreateBill {
+            supplier_id: supplier,
+            due_date: Utc::now() + Duration::days(15),
+            reference_number: Some("  vinv-100 ".into()),
+            items: vec![CreateBillItem {
+                description: "Dup".into(),
+                account_code: Some("5010".into()),
+                quantity: dec!(1),
+                unit_price: dec!(10),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(matches!(dup, Err(CommerceError::Conflict(_))));
+
+        // Draft bill must NOT appear in AP aging
+        assert_eq!(ap.get_aging_summary().unwrap().total, dec!(0));
+
+        // 2. Approving bill automatically posts to GL and includes bill in USD aging
+        ap.approve_bill(bill_usd.id).unwrap();
+        assert_eq!(gl.get_account(acct("2010")).unwrap().unwrap().current_balance, dec!(100));
+        assert_eq!(ap.get_aging_summary_for_currency(CurrencyCode::USD).unwrap().total, dec!(100));
+        let by_curr = ap.get_aging_summary_by_currency().unwrap();
+        assert_eq!(by_curr.get(&CurrencyCode::USD).unwrap().total, dec!(100));
+
+        // 3. Payment lifecycle: Pending -> Processed (auto-posts GL) -> Failed (releases bill & reverses GL)
+        let pay = ap
+            .create_payment(CreateBillPayment {
+                supplier_id: supplier,
+                payment_date: None,
+                payment_method: PaymentMethodAP::Ach,
+                amount: dec!(100),
+                currency: None,
+                reference_number: None,
+                bank_account: None,
+                check_number: None,
+                memo: None,
+                allocations: vec![PaymentAllocationInput {
+                    bill_id: bill_usd.id,
+                    amount: dec!(100),
+                }],
+            })
+            .unwrap();
+        assert_eq!(pay.status, PaymentStatusAP::Pending);
+        let processed = ap.process_payment(pay.id).unwrap();
+        assert_eq!(processed.status, PaymentStatusAP::Processed);
+        assert_eq!(gl.get_account(acct("2010")).unwrap().unwrap().current_balance, dec!(0));
+
+        let failed = ap.fail_payment(pay.id, Some("NSF return")).unwrap();
+        assert_eq!(failed.status, PaymentStatusAP::Failed);
+        assert_eq!(ap.get_bill(bill_usd.id).unwrap().unwrap().amount_due, dec!(100));
+        assert_eq!(gl.get_account(acct("2010")).unwrap().unwrap().current_balance, dec!(100));
+
+        // 4. Invoice line tax is never double-counted; send & direct payment auto-post to GL
+        let customer = db
+            .customers()
+            .create(CreateCustomer {
+                email: "wave2@example.com".into(),
+                first_name: "Wave".into(),
+                last_name: "Two".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let inv = db
+            .invoices()
+            .create(CreateInvoice {
+                customer_id: customer.id,
+                due_date: Some(Utc::now() - Duration::days(10)),
+                items: vec![CreateInvoiceItem {
+                    description: "Widget".into(),
+                    quantity: dec!(2),
+                    unit_price: dec!(50),
+                    tax_amount: Some(dec!(8)),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(inv.subtotal, dec!(100));
+        assert_eq!(inv.tax_amount, dec!(8));
+        assert_eq!(inv.total, dec!(108));
+
+        db.invoices().send(inv.id).unwrap();
+        assert_eq!(gl.get_account(acct("1100")).unwrap().unwrap().current_balance, dec!(108));
+        assert_eq!(gl.get_account(acct("4010")).unwrap().unwrap().current_balance, dec!(100));
+        assert_eq!(gl.get_account(acct("2100")).unwrap().unwrap().current_balance, dec!(8));
+
+        // Dunning progression guard (cannot regress Reminder2 -> Reminder1)
+        let ar = db.accounts_receivable();
+        ar.send_dunning_letter(inv.id, DunningLetterType::Reminder2, Some("ar")).unwrap();
+        assert!(ar.send_dunning_letter(inv.id, DunningLetterType::Reminder1, Some("ar")).is_err());
+
+        // Direct payment auto-posts cash/AR
+        db.invoices()
+            .record_payment(inv.id, RecordInvoicePayment { amount: dec!(58), ..Default::default() })
+            .unwrap();
+        assert_eq!(gl.get_account(acct("1100")).unwrap().unwrap().current_balance, dec!(50));
+
+        // Write-off auto-posts Bad Debt Expense / AR and populates gl_journal_entry_id
+        let wo = ar
+            .create_write_off(CreateWriteOff {
+                invoice_id: inv.id.into(),
+                amount: dec!(50),
+                reason: WriteOffReason::Uncollectible,
+                notes: None,
+                approved_by: Some("cfo".into()),
+            })
+            .unwrap();
+        assert!(wo.gl_journal_entry_id.is_some());
+        assert_eq!(gl.get_account(acct("1100")).unwrap().unwrap().current_balance, dec!(0));
+        assert_eq!(gl.get_account(acct("5900")).unwrap().unwrap().current_balance, dec!(50));
+
+        // Credit memo currency enforcement: USD credit memo cannot apply to EUR invoice
+        db.currency()
+            .set_rate_at(
+                stateset_core::SetExchangeRate {
+                    base_currency: stateset_core::Currency::EUR,
+                    quote_currency: stateset_core::Currency::USD,
+                    rate: dec!(1.10),
+                    source: Some("test".into()),
+                },
+                Utc::now() - Duration::days(1),
+            )
+            .unwrap();
+        let eur_inv = db
+            .invoices()
+            .create(CreateInvoice {
+                customer_id: customer.id,
+                currency: Some(CurrencyCode::EUR),
+                items: vec![CreateInvoiceItem {
+                    description: "EU Service".into(),
+                    quantity: dec!(1),
+                    unit_price: dec!(100),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        db.invoices().send(eur_inv.id).unwrap();
+        let usd_cm = ar
+            .create_credit_memo(CreateCreditMemo {
+                customer_id: customer.id.into(),
+                original_invoice_id: None,
+                reason: CreditMemoReason::GoodwillAdjustment,
+                amount: dec!(20),
+                notes: None,
+            })
+            .unwrap();
+        assert_eq!(usd_cm.currency, CurrencyCode::USD);
+        assert!(
+            ar.apply_credit_memo(ApplyCreditMemo {
+                credit_memo_id: usd_cm.id,
+                invoice_id: eur_inv.id.into(),
+                amount: dec!(20),
+            })
+            .is_err(),
+            "USD credit memo must not apply to EUR invoice"
+        );
     }
 }

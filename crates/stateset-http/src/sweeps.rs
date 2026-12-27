@@ -29,8 +29,9 @@ use std::time::Duration;
 use serde::Serialize;
 use stateset_embedded::Commerce;
 use stateset_jobs::{
-    FnReservationSweeper, FnTraceabilitySweeper, InMemoryJobStore, JobError, JobRunner,
-    JobRunnerHandle, ReservationSweepJob, Scheduler, TraceabilitySweepJob,
+    BillingTickJob, FnReservationSweeper, FnSubscriptionBiller, FnTraceabilitySweeper,
+    InMemoryJobStore, JobError, JobRunner, JobRunnerHandle, ReservationSweepJob, Scheduler,
+    TraceabilitySweepJob,
 };
 
 use crate::error::HttpError;
@@ -41,11 +42,13 @@ pub const RESERVATION_SWEEP_JOB: &str = "reservation_sweep";
 /// Registered name of the traceability sweep (lot expiry, lot and serial
 /// reservations).
 pub const TRACEABILITY_SWEEP_JOB: &str = "traceability_sweep";
+/// Registered name of the subscription billing and dunning sweep.
+pub const BILLING_TICK_JOB: &str = "billing_tick";
 
 /// Name of the OS thread the background runner uses.
 const SWEEP_THREAD_NAME: &str = "stateset-sweeps";
 
-/// How the two sweeps are scheduled.
+/// How the engine background sweeps are scheduled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SweepConfig {
@@ -53,6 +56,10 @@ pub struct SweepConfig {
     pub reservation_interval: Duration,
     /// Gap between traceability sweeps.
     pub traceability_interval: Duration,
+    /// Gap between subscription billing/dunning ticks.
+    pub billing_interval: Duration,
+    /// Maximum failed billing attempts before expiring a past-due subscription.
+    pub max_dunning_attempts: i32,
     /// Inventory reservations expired per transaction.
     pub batch_size: u32,
     /// Maximum batches per reservation-sweep run.
@@ -66,6 +73,8 @@ impl Default for SweepConfig {
         Self {
             reservation_interval: stateset_jobs::builtins::RESERVATION_SWEEP_INTERVAL,
             traceability_interval: Duration::from_secs(300),
+            billing_interval: Duration::from_secs(300),
+            max_dunning_attempts: 3,
             batch_size: stateset_jobs::builtins::RESERVATION_SWEEP_BATCH_SIZE,
             max_batches: stateset_jobs::builtins::RESERVATION_SWEEP_MAX_BATCHES,
             tick_interval: stateset_jobs::DEFAULT_TICK_INTERVAL,
@@ -126,7 +135,24 @@ pub fn traceability_sweeper(commerce: &Arc<Commerce>) -> FnTraceabilitySweeper {
     )
 }
 
-/// Build a scheduler carrying both engine sweeps against `commerce`.
+/// Wrap `commerce`'s subscription billing & dunning tick for [`BillingTickJob`].
+#[must_use]
+pub fn subscription_biller(
+    commerce: &Arc<Commerce>,
+    max_dunning_attempts: i32,
+) -> FnSubscriptionBiller {
+    let engine = Arc::clone(commerce);
+    FnSubscriptionBiller::new(move |now, limit| {
+        let summary = engine
+            .subscriptions()
+            .run_billing_tick_at("http-billing-sweep", limit, max_dunning_attempts, now)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(summary).map_err(|e| e.to_string())
+    })
+}
+
+/// Build a scheduler carrying all engine sweeps (reservation, traceability,
+/// and subscription billing/dunning) against `commerce`.
 ///
 /// # Errors
 ///
@@ -146,6 +172,13 @@ pub fn sweep_scheduler(
     scheduler.register(
         TraceabilitySweepJob::new(Arc::new(traceability_sweeper(commerce)))
             .with_interval(config.traceability_interval)
+            .to_definition(),
+    )?;
+    scheduler.register(
+        BillingTickJob::new()
+            .with_biller(Arc::new(subscription_biller(commerce, config.max_dunning_attempts)))
+            .with_interval(config.billing_interval)
+            .with_batch_size(config.batch_size)
             .to_definition(),
     )?;
     Ok(scheduler)
@@ -217,8 +250,8 @@ pub async fn run_sweeps_now(
             .map_err(|e| HttpError::InternalError(format!("could not start sweep runtime: {e}")))?;
         let mut runner = JobRunner::new(scheduler);
         runtime.block_on(async move {
-            let mut sweeps = Vec::with_capacity(2);
-            for job in [RESERVATION_SWEEP_JOB, TRACEABILITY_SWEEP_JOB] {
+            let mut sweeps = Vec::with_capacity(3);
+            for job in [RESERVATION_SWEEP_JOB, TRACEABILITY_SWEEP_JOB, BILLING_TICK_JOB] {
                 let now = chrono::Utc::now();
                 sweeps.push(match runner.run_now(job, now).await {
                     Ok(output) => SweepJobReport {
@@ -277,9 +310,13 @@ mod tests {
         let scheduler = sweep_scheduler(&commerce, SweepConfig::default()).expect("scheduler");
         assert_eq!(
             scheduler.definition_names(),
-            vec![RESERVATION_SWEEP_JOB.to_owned(), TRACEABILITY_SWEEP_JOB.to_owned()]
+            vec![
+                BILLING_TICK_JOB.to_owned(),
+                RESERVATION_SWEEP_JOB.to_owned(),
+                TRACEABILITY_SWEEP_JOB.to_owned(),
+            ]
         );
-        assert_eq!(scheduler.status().registered_definitions, 2);
+        assert_eq!(scheduler.status().registered_definitions, 3);
     }
 
     #[tokio::test]
@@ -295,7 +332,7 @@ mod tests {
         runner.bootstrap(now).expect("bootstrap");
         let outcomes = runner.tick_once(now).await;
 
-        assert_eq!(outcomes.len(), 2, "one tick must run both sweeps: {outcomes:?}");
+        assert_eq!(outcomes.len(), 3, "one tick must run all three sweeps: {outcomes:?}");
         assert!(outcomes.iter().all(stateset_jobs::JobRunOutcome::is_ok), "{outcomes:?}");
         let reservation = outcomes
             .iter()
@@ -317,7 +354,7 @@ mod tests {
 
         let report =
             run_sweeps_now(Arc::clone(&commerce), SweepConfig::default()).await.expect("sweep");
-        assert_eq!(report.sweeps.len(), 2);
+        assert_eq!(report.sweeps.len(), 3);
         assert!(report.sweeps.iter().all(|s| s.ok), "{report:?}");
         let reservation = report
             .sweeps

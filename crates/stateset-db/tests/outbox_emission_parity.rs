@@ -209,9 +209,9 @@ const SAFE_EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "payments.rs",
-        "mark_completed_tx",
-        "shared transactional payment-completion helper called exclusively by \
-         `SqlitePaymentRepository::mark_completed` and `SqliteKernelExecutor::execute_complete_payment`, \
+        "capture_tx",
+        "shared transactional payment-capture helper called exclusively by \
+         `SqlitePaymentRepository::capture` (and `mark_completed`) and `SqliteKernelExecutor::execute_complete_payment`, \
          each of which appends `payments.completed.v1` in the same transaction",
     ),
     (
@@ -310,9 +310,9 @@ const SAFE_EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "fixed_assets.rs",
-        "auto_post_depreciation_entry_with_conn",
-        "called exclusively inside `post_depreciation`'s single transaction, which \
-         emits `fixed_asset.depreciation_posted`, while this helper posts the GL \
+        "auto_post_depreciation_entry_on_date_with_conn",
+        "called exclusively inside `post_depreciation` and `post_usage_depreciation`'s single transaction, \
+         which emits `fixed_asset.depreciation_posted`, while this helper posts the GL \
          journal entry (`ledger.journal_entry_posted.v1`) via `create_posted_entry_with_conn`",
     ),
     (
@@ -529,6 +529,30 @@ const SAFE_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "*",
         "internal physical reservation allocation helpers (`allocate`, `consume`, `release`, \
          `split`) called exclusively inside emitting `inventory` transactions",
+    ),
+    (
+        "accounts_payable.rs",
+        "release_payment_allocations_tx",
+        "internal helper called exclusively inside `void_payment_tx` and `fail_payment_tx`, \
+         each of which emits its AP payment lifecycle outbox fact in the same transaction",
+    ),
+    (
+        "receiving.rs",
+        "allocate_landed_costs_tx",
+        "internal landed-cost allocation helper called exclusively inside `create_receipt_tx` \
+         and `update_receipt_tx`, each of which emits its receipt outbox fact in the same transaction",
+    ),
+    (
+        "returns.rs",
+        "settle_refund_tx",
+        "internal completion settlement helper called exclusively inside `apply_update_inner_tx`; \
+         payment refunds and store credits emit their own facts and the caller appends `returns.updated.v1`",
+    ),
+    (
+        "returns.rs",
+        "apply_update_inner_tx",
+        "shared transactional return-update helper called exclusively by `apply_update_tx` \
+         and `SqliteKernelExecutor::execute_transition_return`, each of which appends `returns.updated.v1` in the same transaction",
     ),
 ];
 

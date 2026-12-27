@@ -77,6 +77,21 @@ impl AccountsReceivable {
         self.db.accounts_receivable().get_aging_summary()
     }
 
+    /// Get AR aging summary filtered to a single currency.
+    pub fn get_aging_summary_for_currency(
+        &self,
+        currency: stateset_core::CurrencyCode,
+    ) -> Result<ArAgingSummary> {
+        self.db.accounts_receivable().get_aging_summary_for_currency(currency)
+    }
+
+    /// Get AR aging summary grouped by currency.
+    pub fn get_aging_summary_by_currency(
+        &self,
+    ) -> Result<std::collections::BTreeMap<stateset_core::CurrencyCode, ArAgingSummary>> {
+        self.db.accounts_receivable().get_aging_summary_by_currency()
+    }
+
     /// Get AR aging for a specific customer.
     pub fn get_customer_aging(&self, customer_id: Uuid) -> Result<Option<CustomerArAging>> {
         self.db.accounts_receivable().get_customer_aging(customer_id)

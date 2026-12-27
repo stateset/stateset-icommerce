@@ -168,6 +168,8 @@ fn op_strategy() -> impl Strategy<Value = Op> {
 #[derive(Debug, Clone)]
 struct MLine {
     item_id: OrderItemId,
+    sku_idx: usize,
+    qty: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -254,8 +256,57 @@ impl Harness {
             .expect("create customer")
             .id;
 
+        let gl = commerce.general_ledger();
+        gl.initialize_chart_of_accounts().expect("init chart of accounts");
+        let by_number =
+            |n: &str| gl.get_account_by_number(n).expect("get account").expect("seeded account").id;
+        let ar_account_id = by_number("1100");
+        let cogs_account_id = by_number("5010");
+        // Auto-posting stamps entries with today's date, which must fall in an
+        // open period before any inventory or invoice postings occur.
+        let period = gl
+            .create_period(CreateGlPeriod {
+                period_name: "INV-wide".into(),
+                fiscal_year: 2026,
+                period_number: 1,
+                start_date: date(2020, 1, 1),
+                end_date: AS_OF,
+            })
+            .expect("create period");
+        gl.open_period(period.id).expect("open period");
+        gl.set_auto_posting_config(CreateAutoPostingConfig {
+            config_name: "invariants".into(),
+            cash_account_id: by_number("1010"),
+            accounts_receivable_account_id: ar_account_id,
+            inventory_account_id: by_number("1200"),
+            accounts_payable_account_id: by_number("2010"),
+            unearned_revenue_account_id: None,
+            sales_revenue_account_id: by_number("4010"),
+            shipping_revenue_account_id: None,
+            sales_tax_payable_account_id: None,
+            goods_received_not_invoiced_account_id: Some(by_number("2010")),
+            inventory_adjustment_account_id: Some(cogs_account_id),
+            work_in_progress_account_id: None,
+            cogs_account_id,
+            bad_debt_expense_account_id: None,
+            fx_gain_loss_account_id: None,
+            auto_post_depreciation: false,
+            auto_post_revenue_recognition: false,
+        })
+        .expect("auto-posting config");
+
         let mut item_ids = [0i64; 3];
         for (idx, sku) in SKUS.iter().enumerate() {
+            commerce
+                .cost_accounting()
+                .set_item_cost(stateset_core::SetItemCost {
+                    sku: (*sku).into(),
+                    cost_method: Some(stateset_core::CostMethod::Average),
+                    standard_cost: Some(dec!(5.00)),
+                    currency: Some(stateset_core::CurrencyCode::USD),
+                    ..Default::default()
+                })
+                .expect("set item cost");
             let item = commerce
                 .inventory()
                 .create_item(CreateInventoryItem {
@@ -267,44 +318,6 @@ impl Harness {
                 .expect("create inventory item");
             item_ids[idx] = item.id;
         }
-
-        let gl = commerce.general_ledger();
-        gl.initialize_chart_of_accounts().expect("init chart of accounts");
-        let by_number =
-            |n: &str| gl.get_account_by_number(n).expect("get account").expect("seeded account").id;
-        let ar_account_id = by_number("1100");
-        gl.set_auto_posting_config(CreateAutoPostingConfig {
-            config_name: "invariants".into(),
-            cash_account_id: by_number("1010"),
-            accounts_receivable_account_id: ar_account_id,
-            inventory_account_id: by_number("1200"),
-            accounts_payable_account_id: by_number("2010"),
-            unearned_revenue_account_id: None,
-            sales_revenue_account_id: by_number("4010"),
-            shipping_revenue_account_id: None,
-            sales_tax_payable_account_id: None,
-            goods_received_not_invoiced_account_id: None,
-            inventory_adjustment_account_id: None,
-            work_in_progress_account_id: None,
-            cogs_account_id: by_number("5010"),
-            bad_debt_expense_account_id: None,
-            fx_gain_loss_account_id: None,
-            auto_post_depreciation: false,
-            auto_post_revenue_recognition: false,
-        })
-        .expect("auto-posting config");
-        // Auto-posting stamps entries with today's date, which must fall in an
-        // open period.
-        let period = gl
-            .create_period(CreateGlPeriod {
-                period_name: "INV-wide".into(),
-                fiscal_year: 2026,
-                period_number: 1,
-                start_date: date(2020, 1, 1),
-                end_date: AS_OF,
-            })
-            .expect("create period");
-        gl.open_period(period.id).expect("open period");
 
         let model = Model { on_hand: [Decimal::from(INITIAL_STOCK); 3], ..Default::default() };
         Self { commerce, customer_id, ar_account_id, item_ids, model }
@@ -412,7 +425,14 @@ impl Harness {
                     items,
                     ..Default::default()
                 })?;
-                let lines = order.items.iter().map(|i| MLine { item_id: i.id }).collect();
+                let lines = order
+                    .items
+                    .iter()
+                    .map(|i| {
+                        let sku_idx = SKUS.iter().position(|s| *s == i.sku).unwrap_or(0);
+                        MLine { item_id: i.id, sku_idx, qty: i.quantity }
+                    })
+                    .collect();
                 self.model.orders.push(MOrder {
                     id: order.id,
                     total: order.total_amount,
@@ -449,8 +469,14 @@ impl Harness {
             }
             Op::Ship { order } => {
                 let Some(o) = Self::pick(&self.model.orders, *order) else { return Ok(()) };
+                let was_shipped = self.model.orders[o].shipped;
                 self.commerce.orders().ship(self.model.orders[o].id, None)?;
                 self.model.orders[o].shipped = true;
+                if !was_shipped {
+                    for line in &self.model.orders[o].lines {
+                        self.model.on_hand[line.sku_idx] -= Decimal::from(line.qty);
+                    }
+                }
             }
             Op::Deliver { order } => {
                 let Some(o) = Self::pick(&self.model.orders, *order) else { return Ok(()) };

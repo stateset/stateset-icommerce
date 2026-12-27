@@ -21,8 +21,9 @@ pub(crate) struct CreateObligationRequest {
     pub description: String,
     /// Decimal standalone selling price as a string.
     pub standalone_selling_price: Option<String>,
-    /// Decimal allocated amount as a string.
-    pub allocated_amount: String,
+    /// Decimal allocated amount as a string. Omit on all obligations when
+    /// providing `standalone_selling_price` to auto-allocate pro-rata.
+    pub allocated_amount: Option<String>,
     /// One of `point_in_time`, `ratable_over_time`, `milestone`.
     pub recognition_method: String,
     /// ISO date; required for `ratable_over_time`.
@@ -39,6 +40,8 @@ pub(crate) struct CreateRevenueContractRequest {
     pub invoice_id: Option<String>,
     /// Decimal transaction price as a string.
     pub transaction_price: String,
+    /// ISO 4217 currency code (defaults to store base currency).
+    pub currency: Option<String>,
     /// ISO date (`YYYY-MM-DD`).
     pub effective_date: String,
     pub obligations: Vec<CreateObligationRequest>,
@@ -60,6 +63,24 @@ pub(crate) struct RecognizeRevenueRequest {
     pub through: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub(crate) struct RecognizeMilestoneRequest {
+    /// Milestone revenue amount to recognize (decimal string).
+    pub amount: String,
+    /// ISO date (`YYYY-MM-DD`) the milestone was achieved.
+    pub achieved_date: String,
+    /// Optional milestone narrative.
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema, Default)]
+pub(crate) struct CancelRevenueContractRequest {
+    /// Effective cancellation date (`YYYY-MM-DD`, defaults to today UTC).
+    pub cancellation_date: Option<String>,
+    /// Optional cancellation reason.
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Default, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct RevenueContractFilterParams {
@@ -76,10 +97,13 @@ pub(crate) struct PerformanceObligationResponse {
     pub id: String,
     pub contract_id: String,
     pub description: String,
+    pub standalone_selling_price: Option<String>,
     pub allocated_amount: String,
     pub recognized_amount: String,
     pub deferred_amount: String,
     pub recognition_method: String,
+    pub recognition_start: Option<String>,
+    pub recognition_end: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -87,6 +111,8 @@ pub(crate) struct RevenueContractResponse {
     pub id: String,
     pub contract_number: String,
     pub customer_id: String,
+    pub order_id: Option<String>,
+    pub invoice_id: Option<String>,
     pub status: String,
     pub transaction_price: String,
     pub total_recognized: String,
@@ -95,6 +121,7 @@ pub(crate) struct RevenueContractResponse {
     pub effective_date: String,
     pub obligations: Vec<PerformanceObligationResponse>,
     pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -135,14 +162,23 @@ const fn method_name(m: RecognitionMethod) -> &'static str {
 }
 
 fn obligation_resp(o: &stateset_core::PerformanceObligation) -> PerformanceObligationResponse {
+    let (recognition_start, recognition_end) = match o.recognition_method {
+        RecognitionMethod::RatableOverTime { start, end } => {
+            (Some(start.to_string()), Some(end.to_string()))
+        }
+        _ => (None, None),
+    };
     PerformanceObligationResponse {
         id: o.id.to_string(),
         contract_id: o.contract_id.to_string(),
         description: o.description.clone(),
+        standalone_selling_price: o.standalone_selling_price.map(|d| d.to_string()),
         allocated_amount: o.allocated_amount.to_string(),
         recognized_amount: o.recognized_amount.to_string(),
         deferred_amount: o.deferred_amount().to_string(),
         recognition_method: method_name(o.recognition_method).to_string(),
+        recognition_start,
+        recognition_end,
     }
 }
 
@@ -151,6 +187,8 @@ fn to_resp(c: &stateset_core::RevenueContract) -> RevenueContractResponse {
         id: c.id.to_string(),
         contract_number: c.contract_number.clone(),
         customer_id: c.customer_id.to_string(),
+        order_id: c.order_id.map(|id| id.to_string()),
+        invoice_id: c.invoice_id.map(|id| id.to_string()),
         status: c.status.to_string(),
         transaction_price: c.transaction_price.to_string(),
         total_recognized: c.total_recognized().to_string(),
@@ -159,6 +197,7 @@ fn to_resp(c: &stateset_core::RevenueContract) -> RevenueContractResponse {
         effective_date: c.effective_date.to_string(),
         obligations: c.obligations.iter().map(obligation_resp).collect(),
         created_at: c.created_at.to_rfc3339(),
+        updated_at: c.updated_at.to_rfc3339(),
     }
 }
 
@@ -210,9 +249,11 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/revenue-contracts", post(create_contract).get(list_contracts))
         .route("/revenue-contracts/{id}", get(get_contract).put(update_contract))
+        .route("/revenue-contracts/{id}/cancel", post(cancel_contract))
         .route("/revenue-contracts/{id}/obligations", get(list_obligations))
         .route("/revenue-obligations/{id}/schedule", post(generate_schedule).get(get_schedule))
         .route("/revenue-obligations/{id}/recognize", post(recognize))
+        .route("/revenue-obligations/{id}/recognize-milestone", post(recognize_milestone))
 }
 
 #[utoipa::path(post, operation_id = "revenue_recognition_create_contract", path = "/api/v1/revenue-contracts", tag = "revenue_recognition",
@@ -235,26 +276,81 @@ pub(crate) async fn create_contract(
                 Some(s) => Some(parse_id::<Uuid>(s, "invoice_id")?),
                 None => None,
             };
-            let mut obligations = Vec::with_capacity(req.obligations.len());
+            let transaction_price = parse_decimal(&req.transaction_price, "transaction_price")?;
+            let currency: Option<stateset_core::CurrencyCode> =
+                req.currency.as_deref().map(|v| parse_id(v, "currency")).transpose()?;
+            let mut parsed_obs = Vec::with_capacity(req.obligations.len());
+            let mut any_allocated = false;
+            let mut all_allocated = !req.obligations.is_empty();
             for ob in &req.obligations {
                 let standalone_selling_price = match ob.standalone_selling_price.as_deref() {
                     Some(s) => Some(parse_decimal(s, "standalone_selling_price")?),
                     None => None,
                 };
-                obligations.push(stateset_core::CreatePerformanceObligation {
-                    description: ob.description.clone(),
+                let allocated_amount = match ob.allocated_amount.as_deref() {
+                    Some(s) => {
+                        any_allocated = true;
+                        Some(parse_decimal(s, "allocated_amount")?)
+                    }
+                    None => {
+                        all_allocated = false;
+                        None
+                    }
+                };
+                parsed_obs.push((
+                    ob.description.clone(),
                     standalone_selling_price,
-                    allocated_amount: parse_decimal(&ob.allocated_amount, "allocated_amount")?,
-                    recognition_method: parse_method(ob)?,
-                });
+                    allocated_amount,
+                    parse_method(ob)?,
+                ));
             }
+            if any_allocated && !all_allocated {
+                return Err(HttpError::BadRequest(
+                    "either provide allocated_amount on every obligation or omit it on all obligations to allocate by standalone_selling_price"
+                        .into(),
+                ));
+            }
+            let auto_allocs = if !any_allocated && !parsed_obs.is_empty() {
+                let ssps: Vec<_> = parsed_obs
+                    .iter()
+                    .map(|(_, ssp, _, _)| {
+                        ssp.ok_or_else(|| {
+                            HttpError::BadRequest(
+                                "standalone_selling_price is required on every obligation when allocated_amount is omitted"
+                                    .into(),
+                            )
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let alloc_currency = currency.unwrap_or_default();
+                Some(stateset_core::allocate_transaction_price_by_ssp(
+                    transaction_price,
+                    &ssps,
+                    alloc_currency,
+                )?)
+            } else {
+                None
+            };
+            let obligations: Vec<_> = parsed_obs
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (description, standalone_selling_price, allocated, method))| {
+                    stateset_core::CreatePerformanceObligation {
+                        description,
+                        standalone_selling_price,
+                        allocated_amount: allocated
+                            .unwrap_or_else(|| auto_allocs.as_ref().map_or(rust_decimal::Decimal::ZERO, |v| v[idx])),
+                        recognition_method: method,
+                    }
+                })
+                .collect();
             let input = stateset_core::CreateRevenueContract {
                 contract_number: req.contract_number,
                 customer_id: parse_id::<Uuid>(&req.customer_id, "customer_id")?,
                 order_id,
                 invoice_id,
-                transaction_price: parse_decimal(&req.transaction_price, "transaction_price")?,
-                currency: None,
+                transaction_price,
+                currency,
                 effective_date: parse_date(&req.effective_date, "effective_date")?,
                 obligations,
             };
@@ -464,6 +560,59 @@ pub(crate) async fn recognize(
         .run_blocking(tid.as_deref(), move |c| {
             let through = parse_date(&req.through, "through")?;
             Ok(Json(schedule_resp(&c.revenue_recognition().recognize_period(id, through)?)))
+        })
+        .await
+}
+
+#[utoipa::path(post, operation_id = "revenue_recognition_recognize_milestone", path = "/api/v1/revenue-obligations/{id}/recognize-milestone", tag = "revenue_recognition",
+    request_body = RecognizeMilestoneRequest,
+    params(("id" = String, Path, description = "Performance obligation ID")),
+    responses((status = 200, body = RevenueScheduleResponse), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn recognize_milestone(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<RecognizeMilestoneRequest>,
+) -> Result<Json<RevenueScheduleResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let amount = parse_decimal(&req.amount, "amount")?;
+            let achieved_date = parse_date(&req.achieved_date, "achieved_date")?;
+            Ok(Json(schedule_resp(&c.revenue_recognition().recognize_milestone(
+                id,
+                amount,
+                achieved_date,
+                req.description.as_deref(),
+            )?)))
+        })
+        .await
+}
+
+#[utoipa::path(post, operation_id = "revenue_recognition_cancel_contract", path = "/api/v1/revenue-contracts/{id}/cancel", tag = "revenue_recognition",
+    request_body = CancelRevenueContractRequest,
+    params(("id" = String, Path, description = "Revenue contract ID")),
+    responses((status = 200, body = RevenueContractResponse), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn cancel_contract(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<CancelRevenueContractRequest>,
+) -> Result<Json<RevenueContractResponse>, HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let date = match req.cancellation_date.as_deref() {
+                Some(s) => parse_date(s, "cancellation_date")?,
+                None => chrono::Utc::now().date_naive(),
+            };
+            Ok(Json(to_resp(&c.revenue_recognition().cancel_contract(
+                id,
+                date,
+                req.reason.as_deref(),
+            )?)))
         })
         .await
 }

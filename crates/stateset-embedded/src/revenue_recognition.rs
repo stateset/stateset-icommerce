@@ -203,25 +203,66 @@ impl RevenueRecognition {
                 // completed by an earlier call cannot have deferred entries
                 // left, so `newly_recognized > 0` guarantees this is a fresh
                 // transition when the owning contract is now completed.
-                if schedule.deferred_total().is_zero() {
-                    let completed =
-                        self.db.revenue_recognition().list_contracts(RevenueContractFilter {
-                            status: Some(stateset_core::RevenueContractStatus::Completed),
-                            limit: Some(u32::MAX),
-                            ..Default::default()
-                        })?;
-                    if let Some(contract) = completed
-                        .iter()
-                        .find(|c| c.obligations.iter().any(|o| o.id == obligation_id))
-                    {
-                        self.emit_contract_completed_if_transitioned(
-                            stateset_core::RevenueContractStatus::Active,
-                            contract,
-                        );
-                    }
+                if schedule.deferred_total().is_zero()
+                    && let Some(contract) =
+                        self.db.revenue_recognition().get_contract_for_obligation(obligation_id)?
+                    && contract.status == stateset_core::RevenueContractStatus::Completed
+                {
+                    self.emit_contract_completed_if_transitioned(
+                        stateset_core::RevenueContractStatus::Active,
+                        &contract,
+                    );
                 }
             }
         }
         Ok(schedule)
+    }
+
+    /// Recognize a milestone achievement on a `Milestone` performance obligation.
+    pub fn recognize_milestone(
+        &self,
+        obligation_id: Uuid,
+        amount: rust_decimal::Decimal,
+        achieved_date: NaiveDate,
+        description: Option<&str>,
+    ) -> Result<RevenueSchedule> {
+        self.ensure()?;
+        let schedule = self.db.revenue_recognition().recognize_milestone(
+            obligation_id,
+            amount,
+            achieved_date,
+            description,
+        )?;
+        #[cfg(feature = "events")]
+        {
+            self.emit(CommerceEvent::RevenueRecognized {
+                obligation_id,
+                amount,
+                total_recognized: schedule.recognized_total(),
+                timestamp: Utc::now(),
+            });
+            if let Some(contract) =
+                self.db.revenue_recognition().get_contract_for_obligation(obligation_id)?
+                && contract.status == stateset_core::RevenueContractStatus::Completed
+            {
+                self.emit_contract_completed_if_transitioned(
+                    stateset_core::RevenueContractStatus::Active,
+                    &contract,
+                );
+            }
+        }
+        Ok(schedule)
+    }
+
+    /// Cancel a revenue contract, cancelling remaining deferred schedule entries
+    /// and releasing funded unearned revenue in the GL when enabled.
+    pub fn cancel_contract(
+        &self,
+        id: Uuid,
+        cancellation_date: NaiveDate,
+        reason: Option<&str>,
+    ) -> Result<RevenueContract> {
+        self.ensure()?;
+        self.db.revenue_recognition().cancel_contract(id, cancellation_date, reason)
     }
 }

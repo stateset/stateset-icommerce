@@ -39,8 +39,8 @@ use super::payments::{
 };
 use super::{
     build_in_clause, map_db_error, params_refs, parse_datetime_opt_row, parse_datetime_row,
-    parse_decimal_opt_row, parse_decimal_row, parse_enum_row, parse_uuid_row, uuid_params,
-    with_immediate_transaction,
+    parse_decimal_opt_row, parse_decimal_row, parse_enum_row, parse_uuid_opt_row, parse_uuid_row,
+    uuid_params, with_immediate_transaction,
 };
 use crate::KernelOutboxEvent;
 use crate::kernel_outbox::RecordedFact;
@@ -51,10 +51,10 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use stateset_core::{
-    BatchResult, BinType, CommerceError, CreateReturn, CustomerId, LotTransactionType, OrderId,
-    OrderItemId, OrderStatus, Result, Return, ReturnDisposition, ReturnFilter, ReturnId,
-    ReturnItem, ReturnRepository, ReturnStatus, SerialEventType, SerialStatus,
-    SetReturnDisposition, UpdateReturn, validate_batch_size,
+    BatchResult, BinType, CommerceError, CreateReturn, CreateStoreCredit, CurrencyCode, CustomerId,
+    LotTransactionType, OrderId, OrderItemId, OrderStatus, Result, Return, ReturnDisposition,
+    ReturnFilter, ReturnId, ReturnItem, ReturnRepository, ReturnStatus, SerialEventType,
+    SerialStatus, SetReturnDisposition, StoreCreditReason, UpdateReturn, validate_batch_size,
 };
 use uuid::Uuid;
 
@@ -442,23 +442,57 @@ pub(crate) fn insert_return_tx(
     Ok(ret)
 }
 
-/// Settle a completed return's refund through the payments ledger: create a
-/// `pending` refund against each of the order's captured payments (oldest
-/// first) until `refund_amount` is covered. Returns the refund ids and any
-/// amount no captured payment could cover (recorded on the completion event
-/// for follow-up; the return still completes). Nothing is created when the
-/// refund is zero or `refund_method` settles out of band (store credit,
-/// exchange, ...).
+/// Settle a completed return's refund atomically in the same transaction:
+/// - When `refund_method = "store_credit"` (case-insensitive), issues a live
+///   `StoreCredit` for `refund_amount` in the order's currency and persists
+///   `returns.store_credit_id` (idempotent if already set).
+/// - When `refund_method` is unset or `original_payment`, creates `pending`
+///   refunds against each of the order's captured payments (oldest first) until
+///   `refund_amount` is covered.
+/// - Returns `(payment_refund_ids, uncovered_amount, store_credit_id)`.
 fn settle_refund_tx(
     tx: &rusqlite::Transaction<'_>,
     ret: &Return,
     now: DateTime<Utc>,
-) -> rusqlite::Result<(Vec<Uuid>, Decimal)> {
+) -> rusqlite::Result<(Vec<Uuid>, Decimal, Option<Uuid>)> {
     let amount = ret.refund_amount.unwrap_or(Decimal::ZERO);
-    if amount <= Decimal::ZERO
-        || !UpdateReturn::refund_method_uses_payments(ret.refund_method.as_deref())
-    {
-        return Ok((Vec::new(), Decimal::ZERO));
+    if amount <= Decimal::ZERO {
+        return Ok((Vec::new(), Decimal::ZERO, ret.store_credit_id));
+    }
+    if ret.refund_method.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("store_credit")) {
+        if let Some(existing_id) = ret.store_credit_id {
+            return Ok((Vec::new(), Decimal::ZERO, Some(existing_id)));
+        }
+        let currency: CurrencyCode = tx
+            .query_row(
+                "SELECT currency FROM orders WHERE id = ?",
+                [ret.order_id.to_string()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|raw| raw.parse().ok())
+            .unwrap_or(CurrencyCode::USD);
+        let credit = super::store_credits::SqliteStoreCreditRepository::create_tx(
+            tx,
+            &CreateStoreCredit {
+                customer_id: ret.customer_id,
+                amount,
+                currency,
+                reason: StoreCreditReason::Return,
+                reference_id: Some(ret.id.to_string()),
+                note: Some(format!("Store credit for return {}", ret.id)),
+                expires_at: None,
+            },
+        )?;
+        let credit_uuid = credit.id.into_uuid();
+        tx.execute(
+            "UPDATE returns SET store_credit_id = ?1 WHERE id = ?2",
+            rusqlite::params![credit_uuid.to_string(), ret.id.to_string()],
+        )?;
+        return Ok((Vec::new(), Decimal::ZERO, Some(credit_uuid)));
+    }
+    if !UpdateReturn::refund_method_uses_payments(ret.refund_method.as_deref()) {
+        return Ok((Vec::new(), Decimal::ZERO, ret.store_credit_id));
     }
     let mut remaining = amount;
     let mut refund_ids = Vec::new();
@@ -485,18 +519,19 @@ fn settle_refund_tx(
         refund_ids.push(refund_id);
         remaining -= portion;
     }
-    Ok((refund_ids, remaining))
+    Ok((refund_ids, remaining, None))
 }
 
-/// Apply an update (field changes and/or a status transition) on the caller's
-/// transaction with every guard in force, returning the stored return. Every
-/// status write in this module goes through here.
-pub(crate) fn apply_update_tx(
+/// Core transactional update + settlement body shared by [`apply_update_tx`]
+/// and the governed `returns.transition` kernel executor. Returns the updated
+/// return and the `returns.updated.v1` event payload without appending the
+/// event yet so governed callers can attach command context.
+pub(crate) fn apply_update_inner_tx(
     tx: &rusqlite::Transaction<'_>,
     id: ReturnId,
     input: &UpdateReturn,
     now: DateTime<Utc>,
-) -> rusqlite::Result<Return> {
+) -> rusqlite::Result<(Return, serde_json::Value)> {
     let before = load_return_conn(tx, &id.to_string())?
         .ok_or_else(|| smuggle(CommerceError::ReturnNotFound(id.into())))?;
     let status_before = before.status;
@@ -559,7 +594,7 @@ pub(crate) fn apply_update_tx(
         }));
     }
 
-    let ret = load_return_conn(tx, &id.to_string())?
+    let mut ret = load_return_conn(tx, &id.to_string())?
         .ok_or_else(|| smuggle(CommerceError::ReturnNotFound(id.into())))?;
 
     let mut payload = serde_json::json!({
@@ -572,7 +607,11 @@ pub(crate) fn apply_update_tx(
         "refund_method": ret.refund_method,
     });
     if transition == Some(ReturnStatus::Completed) {
-        let (refund_ids, uncovered) = settle_refund_tx(tx, &ret, now)?;
+        let (refund_ids, uncovered, store_credit_id) = settle_refund_tx(tx, &ret, now)?;
+        if let Some(sc_id) = store_credit_id {
+            ret.store_credit_id = Some(sc_id);
+            payload["store_credit_id"] = serde_json::json!(sc_id.to_string());
+        }
         let written_off: i64 =
             ret.undispositioned_items().map(|item| i64::from(item.quantity)).sum();
         payload["payment_refund_ids"] =
@@ -581,6 +620,19 @@ pub(crate) fn apply_update_tx(
         payload["undispositioned_units"] = serde_json::json!(written_off);
     }
 
+    Ok((ret, payload))
+}
+
+/// Apply an update (field changes and/or a status transition) on the caller's
+/// transaction with every guard in force, returning the stored return. Every
+/// status write in this module goes through here.
+pub(crate) fn apply_update_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: ReturnId,
+    input: &UpdateReturn,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<Return> {
+    let (ret, payload) = apply_update_inner_tx(tx, id, input, now)?;
     append_kernel_event_tx(
         tx,
         &KernelOutboxEvent::domain("returns.updated.v1", "return", id.to_string(), payload, None),
@@ -917,6 +969,16 @@ impl SqliteReturnRepository {
                 "refund_amount",
             )?,
             refund_method: row.get("refund_method")?,
+            store_credit_id: parse_uuid_opt_row(
+                row.get::<_, Option<String>>("store_credit_id").ok().flatten(),
+                "return",
+                "store_credit_id",
+            )?,
+            exchange_order_id: parse_uuid_opt_row(
+                row.get::<_, Option<String>>("exchange_order_id").ok().flatten(),
+                "return",
+                "exchange_order_id",
+            )?,
             tracking_number: row.get("tracking_number")?,
             items: vec![], // Loaded separately
             notes: row.get("notes")?,

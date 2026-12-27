@@ -509,6 +509,7 @@ impl Receiving {
                     tracking_number: input.tracking_number,
                     expected_date: parse_optional_datetime(input.expected_date, "expected date")?,
                     notes: input.notes,
+                    ..Default::default()
                 },
             )
             .map_err(|e| wrap(ErrCode::Internal, "Failed to update receipt", e))?;

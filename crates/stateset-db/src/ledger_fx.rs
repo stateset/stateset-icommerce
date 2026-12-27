@@ -131,21 +131,24 @@ pub(crate) fn prepare_with_rate(
             .ok_or_else(|| invalid("Transaction total overflow"))?;
         line.debit_amount = amount.debit;
         line.credit_amount = amount.credit;
-        // Revaluation changes carrying value without buying or selling any
-        // foreign units. The currency suffix preserves that attribution when
-        // one control account contains balances in several currencies.
+        // Revaluation and realized-FX settlement adjustments change base-currency
+        // carrying value without buying or selling any foreign units. The currency
+        // suffix preserves that attribution when one control account contains
+        // balances in several currencies.
         let reference = line.reference_type.as_deref().unwrap_or("");
         if reference == stateset_core::FX_REVALUATION_REFERENCE
             || reference.starts_with("fx_revaluation/")
+            || reference.starts_with("fx_realized/")
         {
             if transaction_currency != base_currency {
-                return Err(invalid("FX revaluation adjustments must be entered in base currency"));
+                return Err(invalid("FX adjustments must be entered in base currency"));
             }
             let currency = reference
                 .strip_prefix("fx_revaluation/")
+                .or_else(|| reference.strip_prefix("fx_realized/"))
                 .map(|code| {
                     code.parse::<CurrencyCode>()
-                        .map_err(|_| invalid("Invalid revaluation currency"))
+                        .map_err(|_| invalid("Invalid FX adjustment currency"))
                 })
                 .transpose()?
                 .unwrap_or(base_currency);

@@ -4,8 +4,7 @@ use super::parse_helpers::parse_decimal as parse_decimal_with_context;
 use super::{
     build_in_clause, map_db_error, params_refs, parse_datetime_opt_row, parse_datetime_row,
     parse_decimal_opt_row, parse_decimal_row, parse_enum, parse_enum_row, parse_uuid_opt_row,
-    parse_uuid_row, resolve_currency_with_conn, sum_decimal_query, uuid_params,
-    with_immediate_transaction,
+    parse_uuid_row, resolve_currency_with_conn, uuid_params, with_immediate_transaction,
 };
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -13,8 +12,8 @@ use rusqlite::{OptionalExtension, Row, params};
 use rust_decimal::{Decimal, RoundingStrategy};
 use stateset_core::{
     BatchResult, CommerceError, CreateInvoice, CreateInvoiceItem, CustomerId, Invoice,
-    InvoiceFilter, InvoiceId, InvoiceItem, InvoiceRepository, InvoiceStatus, OrderId, OrderItemId,
-    ProductId, RecordInvoicePayment, Result, UpdateInvoice, generate_invoice_number,
+    InvoiceFilter, InvoiceId, InvoiceItem, InvoiceRepository, InvoiceStatus, InvoiceType, OrderId,
+    OrderItemId, ProductId, RecordInvoicePayment, Result, UpdateInvoice, generate_invoice_number,
     validate_batch_size,
 };
 use uuid::Uuid;
@@ -210,6 +209,28 @@ impl SqliteInvoiceRepository {
         }
 
         super::accounts_receivable::SqliteAccountsReceivableRepository::recalculate_invoice_with_conn(tx, id).map_err(Self::to_rusqlite)?;
+        if super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
+            tx,
+        )?
+        .is_some()
+        {
+            let already_posted_by_payment =
+                super::general_ledger::SqliteGeneralLedgerRepository::existing_entry_for_source_with_conn(
+                    tx,
+                    "payment",
+                    payment_id,
+                )?
+                .is_some_and(|entry| entry.status == stateset_core::JournalEntryStatus::Posted);
+            if !already_posted_by_payment {
+                super::general_ledger::SqliteGeneralLedgerRepository::auto_post_invoice_direct_payment_tx(
+                    tx,
+                    id,
+                    payment_id,
+                    money(payment.amount),
+                    now.date_naive(),
+                )?;
+            }
+        }
         let invoice = Self::get_invoice_with_conn(tx, id)
             .map_err(Self::to_rusqlite)?
             .ok_or_else(|| Self::to_rusqlite(CommerceError::NotFound))?;
@@ -259,14 +280,21 @@ impl SqliteInvoiceRepository {
         // Voiding a *paid* invoice silently erases recognized receivable, and
         // re-voiding an already terminal invoice is a no-op that reads as
         // success; both are rejected.
-        Self::guarded_status_change_tx(
+        let invoice = Self::guarded_status_change_tx(
             tx,
             id,
             InvoiceStatus::Voided,
             &format!("status IN {OPEN_STATUS_SQL_LIST}"),
             Some("voided_at"),
             "void",
-        )
+        )?;
+        super::ledger_reversal::reverse_source(
+            tx,
+            "invoice",
+            id.into(),
+            chrono::Utc::now().date_naive(),
+        )?;
+        Ok(invoice)
     }
 
     pub(super) fn send_tx(
@@ -277,14 +305,23 @@ impl SqliteInvoiceRepository {
         // written-off invoice pushed it back to `sent`, which puts its full
         // balance back into AR aging and the collection reports, and sending a
         // paid invoice discarded the `paid` status while leaving `paid_at` set.
-        Self::guarded_status_change_tx(
+        let invoice = Self::guarded_status_change_tx(
             tx,
             id,
             InvoiceStatus::Sent,
             "status IN ('draft','sent','viewed')",
             Some("sent_at"),
             "send",
-        )
+        )?;
+        if invoice.invoice_type != InvoiceType::Proforma
+            && super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
+                tx,
+            )?
+            .is_some()
+        {
+            super::general_ledger::SqliteGeneralLedgerRepository::auto_post_invoice_tx(tx, id)?;
+        }
+        Ok(invoice)
     }
 
     pub(super) fn update_tx(
@@ -448,8 +485,10 @@ impl SqliteInvoiceRepository {
         Self::require_draft(tx, invoice_id)?;
         let id = Uuid::new_v4();
         let now = chrono::Utc::now();
-        let line_total = item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
-            + item.tax_amount.unwrap_or_default();
+        let line_total = money(
+            item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
+                + item.tax_amount.unwrap_or_default(),
+        );
 
         let inserted = tx
             .execute(
@@ -467,8 +506,8 @@ impl SqliteInvoiceRepository {
                     item.quantity.to_string(),
                     &item.unit_of_measure,
                     item.unit_price.to_string(),
-                    item.discount_amount.unwrap_or_default().to_string(),
-                    item.tax_amount.unwrap_or_default().to_string(),
+                    money(item.discount_amount.unwrap_or_default()).to_string(),
+                    money(item.tax_amount.unwrap_or_default()).to_string(),
                     line_total.to_string(),
                     item.sort_order.unwrap_or(0),
                     now.to_rfc3339(),
@@ -530,8 +569,10 @@ impl SqliteInvoiceRepository {
             .map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
         Self::require_draft(tx, invoice_id)?;
         let now = chrono::Utc::now();
-        let line_total = item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
-            + item.tax_amount.unwrap_or_default();
+        let line_total = money(
+            item.quantity * item.unit_price - item.discount_amount.unwrap_or_default()
+                + item.tax_amount.unwrap_or_default(),
+        );
 
         let updated = tx
             .execute(
@@ -544,8 +585,8 @@ impl SqliteInvoiceRepository {
                     item.quantity.to_string(),
                     &item.unit_of_measure,
                     item.unit_price.to_string(),
-                    item.discount_amount.unwrap_or_default().to_string(),
-                    item.tax_amount.unwrap_or_default().to_string(),
+                    money(item.discount_amount.unwrap_or_default()).to_string(),
+                    money(item.tax_amount.unwrap_or_default()).to_string(),
                     line_total.to_string(),
                     item.sort_order.unwrap_or(0),
                     now.to_rfc3339(),
@@ -647,6 +688,18 @@ impl SqliteInvoiceRepository {
     ) -> Result<Invoice> {
         let id = InvoiceId::new();
         let now = chrono::Utc::now();
+        let item_tax_sum: Decimal =
+            input.items.iter().map(|it| money(it.tax_amount.unwrap_or_default())).sum();
+        if let Some(header_tax) = input.tax_amount
+            && item_tax_sum > Decimal::ZERO
+            && header_tax > Decimal::ZERO
+            && money(header_tax) != item_tax_sum
+        {
+            return Err(CommerceError::ValidationError(format!(
+                "Conflicting invoice tax: line items sum to {item_tax_sum} but header tax_amount is {}",
+                money(header_tax)
+            )));
+        }
         let invoice_number = generate_invoice_number();
         let invoice_date = input.invoice_date.unwrap_or(now);
         let due_date = input.due_date.unwrap_or_else(|| {
@@ -1158,38 +1211,100 @@ impl SqliteInvoiceRepository {
 
     fn recalculate_with_conn(conn: &rusqlite::Connection, id: InvoiceId) -> Result<()> {
         Self::require_draft(conn, id)?;
-        // Calculate subtotal from items
-        let invoice_id_param = id.to_string();
-        let invoice_params: [&dyn rusqlite::ToSql; 1] = [&invoice_id_param];
-        let subtotal = sum_decimal_query(
-            conn,
-            "SELECT line_total FROM invoice_items WHERE invoice_id = ?",
-            &invoice_params,
-            "invoice_item",
-            "line_total",
-        )?;
+        // Compute pre-tax merchandise subtotal and line-level tax separately so
+        // line-level tax is NEVER double-counted with header tax_amount or hidden
+        // inside subtotal/sales revenue.
+        let mut stmt = conn
+            .prepare(
+                "SELECT quantity, unit_price, discount_amount, tax_amount FROM invoice_items WHERE invoice_id = ?",
+            )
+            .map_err(map_db_error)?;
+        let rows = stmt
+            .query_map([id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(map_db_error)?;
+        let mut subtotal = Decimal::ZERO;
+        let mut item_tax_sum = Decimal::ZERO;
+        for row in rows {
+            let (qty_s, price_s, disc_s, tax_s) = row.map_err(map_db_error)?;
+            let qty = parse_decimal_with_context(&qty_s, "invoice_item", "quantity")?;
+            let price = parse_decimal_with_context(&price_s, "invoice_item", "unit_price")?;
+            let disc = parse_decimal_with_context(&disc_s, "invoice_item", "discount_amount")?;
+            let tax = parse_decimal_with_context(&tax_s, "invoice_item", "tax_amount")?;
+            subtotal += money(qty * price - disc);
+            item_tax_sum += money(tax);
+        }
+        drop(stmt);
 
-        let (discount_amount, tax_amount, shipping_amount, amount_paid): (String, String, String, String) = conn
+        let (discount_amount, discount_percent, tax_amount, tax_rate, shipping_amount, amount_paid): (
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            String,
+            String,
+        ) = conn
             .query_row(
-                "SELECT discount_amount, tax_amount, shipping_amount, amount_paid FROM invoices WHERE id = ?",
+                "SELECT discount_amount, discount_percent, tax_amount, tax_rate, shipping_amount, amount_paid FROM invoices WHERE id = ?",
                 [id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
             .map_err(map_db_error)?;
 
         let subtotal = money(subtotal);
-        let total = money(
-            subtotal - parse_decimal_with_context(&discount_amount, "invoice", "discount_amount")?
-                + parse_decimal_with_context(&tax_amount, "invoice", "tax_amount")?
-                + parse_decimal_with_context(&shipping_amount, "invoice", "shipping_amount")?,
-        );
-        let balance_due =
-            money(total - parse_decimal_with_context(&amount_paid, "invoice", "amount_paid")?);
+        let header_discount =
+            parse_decimal_with_context(&discount_amount, "invoice", "discount_amount")?;
+        let effective_discount = if header_discount > Decimal::ZERO {
+            money(header_discount)
+        } else if let Some(pct_s) = discount_percent {
+            let pct = parse_decimal_with_context(&pct_s, "invoice", "discount_percent")?;
+            money(subtotal * pct / Decimal::from(100))
+        } else {
+            Decimal::ZERO
+        };
+        let header_tax = parse_decimal_with_context(&tax_amount, "invoice", "tax_amount")?;
+        let effective_tax = if item_tax_sum > Decimal::ZERO {
+            money(item_tax_sum)
+        } else if header_tax > Decimal::ZERO {
+            money(header_tax)
+        } else if let Some(rate_s) = tax_rate {
+            let rate = parse_decimal_with_context(&rate_s, "invoice", "tax_rate")?;
+            if rate > Decimal::ZERO {
+                money((subtotal - effective_discount) * rate / Decimal::from(100))
+            } else {
+                Decimal::ZERO
+            }
+        } else {
+            Decimal::ZERO
+        };
+        let shipping =
+            money(parse_decimal_with_context(&shipping_amount, "invoice", "shipping_amount")?);
+        let paid = parse_decimal_with_context(&amount_paid, "invoice", "amount_paid")?;
+
+        let total = money(subtotal - effective_discount + effective_tax + shipping);
+        let balance_due = money(total - paid);
 
         conn.execute(
-            "UPDATE invoices SET subtotal = ?, total = ?, balance_due = ?, updated_at = ? WHERE id = ?",
+            "UPDATE invoices SET subtotal = ?, discount_amount = ?, tax_amount = ?, total = ?, balance_due = ?, updated_at = ? WHERE id = ?",
             params![
                 subtotal.to_string(),
+                effective_discount.to_string(),
+                effective_tax.to_string(),
                 total.to_string(),
                 balance_due.to_string(),
                 chrono::Utc::now().to_rfc3339(),
@@ -1532,189 +1647,8 @@ impl InvoiceRepository for SqliteInvoiceRepository {
         let tx = super::begin_immediate(&mut conn).map_err(map_db_error)?;
         let mut results = Vec::with_capacity(inputs.len());
 
-        for input in inputs {
-            let id = InvoiceId::new();
-            let now = chrono::Utc::now();
-            let invoice_number = generate_invoice_number();
-            let invoice_date = input.invoice_date.unwrap_or(now);
-            let due_date = input.due_date.unwrap_or_else(|| {
-                invoice_date + chrono::Duration::days(i64::from(input.days_until_due.unwrap_or(30)))
-            });
-            let currency = resolve_currency_with_conn(input.currency, &tx)?;
-
-            tx.execute(
-                "INSERT INTO invoices (id, invoice_number, customer_id, order_id, status, invoice_type,
-                 invoice_date, due_date, payment_terms, currency, billing_name, billing_email,
-                 billing_address, billing_city, billing_state, billing_postal_code, billing_country,
-                 subtotal, discount_amount, discount_percent, tax_amount, tax_rate, shipping_amount,
-                 total, amount_paid, balance_due, po_number, notes, terms, footer, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    id.to_string(),
-                    invoice_number.clone(),
-                    input.customer_id.to_string(),
-                    input.order_id.map(|id| id.to_string()),
-                    InvoiceStatus::Draft.to_string(),
-                    input.invoice_type.unwrap_or_default().to_string(),
-                    invoice_date.to_rfc3339(),
-                    due_date.to_rfc3339(),
-                    input.payment_terms.clone(),
-                    currency,
-                    input.billing_name.clone(),
-                    input.billing_email.clone(),
-                    input.billing_address.clone(),
-                    input.billing_city.clone(),
-                    input.billing_state.clone(),
-                    input.billing_postal_code.clone(),
-                    input.billing_country.clone(),
-                    "0",
-                    input.discount_amount.unwrap_or_default().to_string(),
-                    input.discount_percent.map(|d| d.to_string()),
-                    input.tax_amount.unwrap_or_default().to_string(),
-                    input.tax_rate.map(|d| d.to_string()),
-                    input.shipping_amount.unwrap_or_default().to_string(),
-                    "0",
-                    "0",
-                    "0",
-                    input.po_number.clone(),
-                    input.notes.clone(),
-                    input.terms.clone(),
-                    input.footer.clone(),
-                    now.to_rfc3339(),
-                    now.to_rfc3339(),
-                ],
-            ).map_err(map_db_error)?;
-
-            // Add items
-            let mut items = Vec::with_capacity(input.items.len());
-            for (i, item) in input.items.into_iter().enumerate() {
-                let item_id = Uuid::new_v4();
-                let mut item_with_order = item;
-                if item_with_order.sort_order.is_none() {
-                    item_with_order.sort_order = Some(i as i32);
-                }
-
-                let line_total = item_with_order.quantity * item_with_order.unit_price
-                    - item_with_order.discount_amount.unwrap_or_default()
-                    + item_with_order.tax_amount.unwrap_or_default();
-
-                tx.execute(
-                    "INSERT INTO invoice_items (id, invoice_id, order_item_id, product_id, sku, description,
-                     quantity, unit_of_measure, unit_price, discount_amount, tax_amount, line_total,
-                     sort_order, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    params![
-                        item_id.to_string(),
-                        id.to_string(),
-                        item_with_order.order_item_id.map(|id| id.to_string()),
-                        item_with_order.product_id.map(|id| id.to_string()),
-                        item_with_order.sku.clone(),
-                        item_with_order.description.clone(),
-                        item_with_order.quantity.to_string(),
-                        item_with_order.unit_of_measure.clone(),
-                        item_with_order.unit_price.to_string(),
-                        item_with_order.discount_amount.unwrap_or_default().to_string(),
-                        item_with_order.tax_amount.unwrap_or_default().to_string(),
-                        line_total.to_string(),
-                        item_with_order.sort_order.unwrap_or(0),
-                        now.to_rfc3339(),
-                        now.to_rfc3339(),
-                    ],
-                )
-                .map_err(map_db_error)?;
-
-                items.push(InvoiceItem {
-                    id: item_id,
-                    invoice_id: id,
-                    order_item_id: item_with_order.order_item_id,
-                    product_id: item_with_order.product_id,
-                    sku: item_with_order.sku,
-                    description: item_with_order.description,
-                    quantity: item_with_order.quantity,
-                    unit_of_measure: item_with_order.unit_of_measure,
-                    unit_price: item_with_order.unit_price,
-                    discount_amount: item_with_order.discount_amount.unwrap_or_default(),
-                    tax_amount: item_with_order.tax_amount.unwrap_or_default(),
-                    line_total,
-                    sort_order: item_with_order.sort_order.unwrap_or(0),
-                    created_at: now,
-                    updated_at: now,
-                });
-            }
-
-            // Recalculate totals
-            Self::recalculate_with_conn(&tx, id)?;
-
-            // Query for the computed invoice values
-            let invoice = tx
-                .query_row(
-                    "SELECT * FROM invoices WHERE id = ?",
-                    [id.to_string()],
-                    Self::row_to_invoice,
-                )
-                .map_err(map_db_error)?;
-
-            let id_str = id.to_string();
-            super::kernel_outbox::record_outbox_fact(
-                &tx,
-                crate::kernel_outbox::RecordedFact {
-                    event_type: "invoice.created",
-                    aggregate_type: "invoice",
-                    aggregate_id: &id_str,
-                    payload: serde_json::json!({
-                        "invoice_id": &id_str,
-                        "invoice_number": &invoice_number,
-                        "customer_id": input.customer_id.to_string(),
-                        "order_id": input.order_id.map(|oid| oid.to_string()),
-                        "status": InvoiceStatus::Draft.to_string(),
-                        "total": invoice.total.to_string(),
-                        "balance_due": invoice.balance_due.to_string(),
-                        "currency": currency.as_str(),
-                        "item_count": items.len(),
-                    }),
-                },
-            )
-            .map_err(map_db_error)?;
-
-            results.push(Invoice {
-                id,
-                invoice_number,
-                customer_id: input.customer_id,
-                order_id: input.order_id,
-                status: InvoiceStatus::Draft,
-                invoice_type: input.invoice_type.unwrap_or_default(),
-                invoice_date,
-                due_date,
-                payment_terms: input.payment_terms,
-                currency,
-                billing_name: input.billing_name,
-                billing_email: input.billing_email,
-                billing_address: input.billing_address,
-                billing_city: input.billing_city,
-                billing_state: input.billing_state,
-                billing_postal_code: input.billing_postal_code,
-                billing_country: input.billing_country,
-                subtotal: invoice.subtotal,
-                discount_amount: input.discount_amount.unwrap_or_default(),
-                discount_percent: input.discount_percent,
-                tax_amount: input.tax_amount.unwrap_or_default(),
-                tax_rate: input.tax_rate,
-                shipping_amount: input.shipping_amount.unwrap_or_default(),
-                total: invoice.total,
-                amount_paid: Decimal::ZERO,
-                balance_due: invoice.balance_due,
-                po_number: input.po_number,
-                notes: input.notes,
-                terms: input.terms,
-                footer: input.footer,
-                sent_at: None,
-                viewed_at: None,
-                paid_at: None,
-                voided_at: None,
-                items,
-                created_at: now,
-                updated_at: now,
-            });
+        for input in &inputs {
+            results.push(Self::create_tx(&tx, input)?);
         }
 
         tx.commit().map_err(map_db_error)?;

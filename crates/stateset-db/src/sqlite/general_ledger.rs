@@ -408,9 +408,27 @@ impl SqliteGeneralLedgerRepository {
         tx: &rusqlite::Transaction<'_>,
         id: Uuid,
     ) -> rusqlite::Result<JournalEntry> {
+        Self::void_entry_with_options_tx(tx, id, false)
+    }
+
+    pub(super) fn void_internal_entry_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+    ) -> rusqlite::Result<JournalEntry> {
+        Self::void_entry_with_options_tx(tx, id, true)
+    }
+
+    fn void_entry_with_options_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        allow_sourced: bool,
+    ) -> rusqlite::Result<JournalEntry> {
         // Re-read inside the write transaction so a concurrent voider
         // cannot pass validation against stale state.
         let entry = Self::load_journal_entry_with_conn(tx, id)?;
+
+        crate::rules::general_ledger::guard_manual_mutation(&entry, "void", allow_sourced)
+            .map_err(super::bins::smuggle)?;
 
         if !entry.can_void() {
             return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
@@ -1324,6 +1342,357 @@ prepared.rates[line_num].map(|v| v.to_string()),
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         Self::load_journal_entry_with_conn(conn, id).map(Some)
     }
+
+    pub(super) fn auto_post_invoice_tx(
+        tx: &rusqlite::Transaction<'_>,
+        invoice_id: InvoiceId,
+    ) -> rusqlite::Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("invoice"), Some(invoice_id.into()))?;
+        if let Some(existing) =
+            Self::existing_entry_for_source_with_conn(tx, "invoice", invoice_id.into())?
+        {
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing)
+                .map_err(super::bins::smuggle);
+        }
+        let config = Self::require_auto_posting_config_with_conn(tx)?;
+        let (total, tax, shipping, invoice_date, invoice_type): (
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = tx.query_row(
+            "SELECT total, tax_amount, shipping_amount, invoice_date, invoice_type FROM invoices WHERE id = ?1",
+            params![invoice_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?;
+        let lines = crate::ledger_posting::invoice_lines(
+            &config,
+            parse_decimal_required(total, 0)?,
+            parse_decimal_required(tax, 1)?,
+            parse_decimal_required(shipping, 2)?,
+            super::revenue_invoice::is_deferred(tx, invoice_id.into())?,
+            invoice_type == "credit_memo",
+        )
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let entry_date = parse_rfc3339_date_with_conn(&invoice_date, "invoice_date")?;
+        Self::create_posted_entry_with_conn(
+            tx,
+            &stateset_core::CreateJournalEntry {
+                entry_date,
+                entry_type: Some(JournalEntryType::Standard),
+                description: format!("Invoice {invoice_id}"),
+                lines,
+                source_document_type: Some("invoice".to_string()),
+                source_document_id: Some(invoice_id.into()),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )
+    }
+
+    pub(super) fn auto_post_invoice_direct_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        invoice_id: InvoiceId,
+        payment_id: Uuid,
+        amount: Decimal,
+        entry_date: NaiveDate,
+    ) -> rusqlite::Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("invoice_direct_payment"), Some(payment_id))?;
+        if let Some(existing) =
+            Self::existing_entry_for_source_with_conn(tx, "invoice_direct_payment", payment_id)?
+        {
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing)
+                .map_err(super::bins::smuggle);
+        }
+        let config = Self::require_auto_posting_config_with_conn(tx)?;
+        let entry = Self::create_posted_entry_with_conn(
+            tx,
+            &stateset_core::CreateJournalEntry {
+                entry_date,
+                entry_type: Some(JournalEntryType::Standard),
+                description: format!(
+                    "Direct invoice payment {payment_id} for invoice {invoice_id}"
+                ),
+                lines: vec![
+                    stateset_core::CreateJournalEntryLine::debit(
+                        config.cash_account_id,
+                        amount,
+                        Some("Cash".to_string()),
+                    ),
+                    stateset_core::CreateJournalEntryLine::credit(
+                        config.accounts_receivable_account_id,
+                        amount,
+                        Some("Accounts Receivable".to_string()),
+                    ),
+                ],
+                source_document_type: Some("invoice_direct_payment".to_string()),
+                source_document_id: Some(payment_id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )?;
+        let (currency_str, invoice_date_str): (String, String) = tx.query_row(
+            "SELECT currency, substr(CAST(invoice_date AS TEXT),1,10) FROM invoices WHERE id = ?1",
+            params![invoice_id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let base = super::ledger_fx::base_currency(tx)?;
+        let inv_currency: stateset_core::CurrencyCode = currency_str.parse().map_err(|_| {
+            super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Invalid invoice currency".into(),
+            ))
+        })?;
+        if inv_currency != base {
+            let base_precision: stateset_core::Currency = base.as_str().parse().map_err(|_| {
+                super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                    "Unsupported base currency precision".into(),
+                ))
+            })?;
+            let places = u32::from(base_precision.decimal_places());
+            let inv_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "invoice",
+                invoice_id.into(),
+                inv_currency,
+                base,
+                &invoice_date_str,
+            )?;
+            let pay_date_str = entry_date.to_string();
+            let pay_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "invoice_direct_payment",
+                payment_id,
+                inv_currency,
+                base,
+                &pay_date_str,
+            )?;
+            let inv_base = (amount * inv_rate).round_dp(places);
+            let pay_base = (amount * pay_rate).round_dp(places);
+            let ar_delta_debit = pay_base - inv_base;
+            super::ledger_fx::post_realized_fx(
+                tx,
+                "ar_fx_settlement",
+                payment_id,
+                entry_date,
+                config.accounts_receivable_account_id,
+                inv_currency,
+                ar_delta_debit,
+                format!("Realized FX on direct invoice payment {payment_id}"),
+            )?;
+        }
+        Ok(entry)
+    }
+
+    pub(super) fn auto_post_bill_tx(
+        tx: &rusqlite::Transaction<'_>,
+        bill_id: Uuid,
+    ) -> rusqlite::Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("bill"), Some(bill_id))?;
+        if let Some(existing) = Self::existing_entry_for_source_with_conn(tx, "bill", bill_id)? {
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing)
+                .map_err(super::bins::smuggle);
+        }
+        let config = Self::require_auto_posting_config_with_conn(tx)?;
+        let (total, bill_date): (String, String) = tx.query_row(
+            "SELECT total_amount, bill_date FROM ap_bills WHERE id = ?1",
+            params![bill_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let amount = parse_decimal_required(total, 0)?;
+        let entry_date = parse_rfc3339_date_with_conn(&bill_date, "bill_date")?;
+        let items = {
+            let mut stmt = tx.prepare("SELECT i.account_code, a.id, i.amount, i.tax_amount FROM ap_bill_items i LEFT JOIN gl_accounts a ON a.account_number = i.account_code WHERE i.bill_id = ?1 ORDER BY i.line_number")?;
+            let rows = stmt.query_map(rusqlite::params![(bill_id).to_string()], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    super::parse_uuid_opt_row(r.get(1)?, "stock", "id")?,
+                    super::parse_decimal_row(&r.get::<_, String>(2)?, "stock", "quantity")?,
+                    super::parse_decimal_row(&r.get::<_, String>(3)?, "stock", "quantity")?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let lines = crate::ledger_posting::bill_lines(&config, amount, items)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        Self::create_posted_entry_with_conn(
+            tx,
+            &stateset_core::CreateJournalEntry {
+                entry_date,
+                entry_type: Some(JournalEntryType::Standard),
+                description: format!("Bill {bill_id}"),
+                lines,
+                source_document_type: Some("bill".to_string()),
+                source_document_id: Some(bill_id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )
+    }
+
+    pub(super) fn auto_post_bill_payment_tx(
+        tx: &rusqlite::Transaction<'_>,
+        payment_id: Uuid,
+    ) -> rusqlite::Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("bill_payment"), Some(payment_id))?;
+        if let Some(existing) =
+            Self::existing_entry_for_source_with_conn(tx, "bill_payment", payment_id)?
+        {
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing)
+                .map_err(super::bins::smuggle);
+        }
+        let config = Self::require_auto_posting_config_with_conn(tx)?;
+        let (amount_str, payment_date, currency_str): (String, String, String) = tx.query_row(
+            "SELECT amount, payment_date, currency FROM ap_payments WHERE id = ?1",
+            params![payment_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let amount = parse_decimal_required(amount_str, 0)?;
+        let entry_date = parse_rfc3339_date_with_conn(&payment_date, "payment date")?;
+        let entry = Self::create_posted_entry_with_conn(
+            tx,
+            &stateset_core::CreateJournalEntry {
+                entry_date,
+                entry_type: Some(JournalEntryType::Standard),
+                description: format!("Bill Payment {payment_id}"),
+                lines: vec![
+                    stateset_core::CreateJournalEntryLine::debit(
+                        config.accounts_payable_account_id,
+                        amount,
+                        Some("Accounts Payable".to_string()),
+                    ),
+                    stateset_core::CreateJournalEntryLine::credit(
+                        config.cash_account_id,
+                        amount,
+                        Some("Cash".to_string()),
+                    ),
+                ],
+                source_document_type: Some("bill_payment".to_string()),
+                source_document_id: Some(payment_id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )?;
+        let base = super::ledger_fx::base_currency(tx)?;
+        let pay_currency: stateset_core::CurrencyCode = currency_str.parse().map_err(|_| {
+            super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                "Invalid bill payment currency".into(),
+            ))
+        })?;
+        if pay_currency != base {
+            let base_precision: stateset_core::Currency = base.as_str().parse().map_err(|_| {
+                super::bins::smuggle(stateset_core::CommerceError::ValidationError(
+                    "Unsupported base currency precision".into(),
+                ))
+            })?;
+            let places = u32::from(base_precision.decimal_places());
+            let pay_date_str = entry_date.to_string();
+            let pay_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "bill_payment",
+                payment_id,
+                pay_currency,
+                base,
+                &pay_date_str,
+            )?;
+            let allocs = {
+                let mut stmt = tx.prepare(
+                    "SELECT a.bill_id, a.amount, substr(CAST(b.bill_date AS TEXT),1,10) FROM ap_payment_allocations a JOIN ap_bills b ON b.id = a.bill_id WHERE a.payment_id = ?1 ORDER BY a.id",
+                )?;
+                let rows = stmt.query_map(params![payment_id.to_string()], |r| {
+                    Ok((
+                        super::parse_uuid_row(&r.get::<_, String>(0)?, "ap_alloc", "bill_id")?,
+                        super::parse_decimal_row(&r.get::<_, String>(1)?, "ap_alloc", "amount")?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let mut ap_booked_base = Decimal::ZERO;
+            let mut ap_settled_base = Decimal::ZERO;
+            for (bill_id, alloc_amt, bill_date_str) in allocs {
+                let bill_rate = super::ledger_fx::frozen_or_as_of_rate(
+                    tx,
+                    "bill",
+                    bill_id,
+                    pay_currency,
+                    base,
+                    &bill_date_str,
+                )?;
+                ap_booked_base += (alloc_amt * bill_rate).round_dp(places);
+                ap_settled_base += (alloc_amt * pay_rate).round_dp(places);
+            }
+            let ap_delta_debit = ap_booked_base - ap_settled_base;
+            super::ledger_fx::post_realized_fx(
+                tx,
+                "ap_fx_settlement",
+                payment_id,
+                entry_date,
+                config.accounts_payable_account_id,
+                pay_currency,
+                ap_delta_debit,
+                format!("Realized FX on bill payment {payment_id}"),
+            )?;
+        }
+        Ok(entry)
+    }
+
+    pub(super) fn auto_post_write_off_tx(
+        tx: &rusqlite::Transaction<'_>,
+        write_off_id: Uuid,
+    ) -> rusqlite::Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("write_off"), Some(write_off_id))?;
+        if let Some(existing) =
+            Self::existing_entry_for_source_with_conn(tx, "write_off", write_off_id)?
+        {
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing)
+                .map_err(super::bins::smuggle);
+        }
+        let config = Self::require_auto_posting_config_with_conn(tx)?;
+        let Some(bad_debt_account) = config.bad_debt_expense_account_id else {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                stateset_core::CommerceError::ValidationError(
+                    "Bad debt expense account not configured".to_string(),
+                ),
+            )));
+        };
+        let (amount_str, write_off_date): (String, String) = tx.query_row(
+            "SELECT amount, write_off_date FROM ar_write_offs WHERE id = ?1",
+            params![write_off_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let amount = parse_decimal_required(amount_str, 0)?;
+        let entry_date = parse_rfc3339_date_with_conn(&write_off_date, "write_off_date")?;
+        Self::create_posted_entry_with_conn(
+            tx,
+            &stateset_core::CreateJournalEntry {
+                entry_date,
+                entry_type: Some(JournalEntryType::Standard),
+                description: format!("Write-off {write_off_id}"),
+                lines: vec![
+                    stateset_core::CreateJournalEntryLine::debit(
+                        bad_debt_account,
+                        amount,
+                        Some("Bad Debt Expense".to_string()),
+                    ),
+                    stateset_core::CreateJournalEntryLine::credit(
+                        config.accounts_receivable_account_id,
+                        amount,
+                        Some("Accounts Receivable".to_string()),
+                    ),
+                ],
+                source_document_type: Some("write_off".to_string()),
+                source_document_id: Some(write_off_id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )
+    }
 }
 
 impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
@@ -1529,7 +1898,25 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     }
 
     fn get_account_hierarchy(&self) -> Result<Vec<GlAccount>> {
-        self.list_accounts(GlAccountFilter::default())
+        let conn = self
+            .pool
+            .get()
+            .map_err(|e| stateset_core::CommerceError::DatabaseError(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, account_number, name, description, account_type, account_sub_type,
+                        parent_account_id, is_header, is_posting, normal_balance, currency,
+                        status, current_balance, created_at, updated_at
+                 FROM gl_accounts
+                 ORDER BY account_number",
+            )
+            .map_err(map_db_error)?;
+        let rows = stmt.query_map([], Self::map_account_row).map_err(map_db_error)?;
+        let mut accounts = Vec::new();
+        for row in rows {
+            accounts.push(row.map_err(map_db_error)?);
+        }
+        Ok(accounts)
     }
 
     fn delete_account(&self, id: Uuid) -> Result<()> {
@@ -2025,47 +2412,7 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     }
 
     fn auto_post_invoice(&self, invoice_id: InvoiceId) -> Result<JournalEntry> {
-        // One IMMEDIATE transaction covers the idempotency check, the source
-        // document read, and the posted entry: SQLite serializes writers, so
-        // the same document can never post twice even under concurrent retry.
-        with_immediate_transaction(&self.pool, |tx| {
-            super::ledger_source::validate(tx, Some("invoice"), Some(invoice_id.into()))?;
-            if let Some(existing) =
-                Self::existing_entry_for_source_with_conn(tx, "invoice", invoice_id.into())?
-            {
-                return Ok(existing);
-            }
-            let config = Self::require_auto_posting_config_with_conn(tx)?;
-            let (total, tax, shipping, invoice_date, invoice_type): (String, String, String, String, String) = tx.query_row(
-                "SELECT total, tax_amount, shipping_amount, invoice_date, invoice_type FROM invoices WHERE id = ?1",
-                params![invoice_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            )?;
-            let lines = crate::ledger_posting::invoice_lines(
-                &config,
-                parse_decimal_required(total, 0)?,
-                parse_decimal_required(tax, 1)?,
-                parse_decimal_required(shipping, 2)?,
-                super::revenue_invoice::is_deferred(tx, invoice_id.into())?,
-                invoice_type == "credit_memo",
-            )
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            let entry_date = parse_rfc3339_date_with_conn(&invoice_date, "invoice_date")?;
-            Self::create_posted_entry_with_conn(
-                tx,
-                &stateset_core::CreateJournalEntry {
-                    entry_date,
-                    entry_type: Some(JournalEntryType::Standard),
-                    description: format!("Invoice {invoice_id}"),
-                    lines,
-                    source_document_type: Some("invoice".to_string()),
-                    source_document_id: Some(invoice_id.into()),
-                    auto_post: Some(true),
-                    fx: None,
-                },
-                "system",
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::auto_post_invoice_tx(tx, invoice_id))
     }
 
     fn auto_post_payment_received(&self, payment_id: Uuid) -> Result<JournalEntry> {
@@ -2074,7 +2421,8 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
             if let Some(existing) =
                 Self::existing_entry_for_source_with_conn(tx, "payment", payment_id)?
             {
-                return Ok(existing);
+                return crate::rules::general_ledger::ensure_auto_post_reusable(existing)
+                    .map_err(super::bins::smuggle);
             }
             let config = Self::require_auto_posting_config_with_conn(tx)?;
             // The payment date is `paid_at` (nullable) falling back to
@@ -2115,97 +2463,11 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     }
 
     fn auto_post_bill(&self, bill_id: Uuid) -> Result<JournalEntry> {
-        with_immediate_transaction(&self.pool, |tx| {
-            super::ledger_source::validate(tx, Some("bill"), Some(bill_id))?;
-            if let Some(existing) = Self::existing_entry_for_source_with_conn(tx, "bill", bill_id)?
-            {
-                return Ok(existing);
-            }
-            let config = Self::require_auto_posting_config_with_conn(tx)?;
-            // AP bills live in `ap_bills`; `bill_date` is a full RFC3339
-            // timestamp reduced to its date.
-            let (total, bill_date): (String, String) = tx.query_row(
-                "SELECT total_amount, bill_date FROM ap_bills WHERE id = ?1",
-                params![bill_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let amount = parse_decimal_required(total, 0)?;
-            let entry_date = parse_rfc3339_date_with_conn(&bill_date, "bill_date")?;
-            let items = {
-                let mut stmt = tx.prepare("SELECT i.account_code, a.id, i.amount, i.tax_amount FROM ap_bill_items i LEFT JOIN gl_accounts a ON a.account_number = i.account_code WHERE i.bill_id = ?1 ORDER BY i.line_number")?;
-                let rows = stmt.query_map(rusqlite::params![(bill_id).to_string()], |r| {
-                    Ok((
-                        r.get::<_, Option<String>>(0)?,
-                        super::parse_uuid_opt_row(r.get(1)?, "stock", "id")?,
-                        super::parse_decimal_row(&r.get::<_, String>(2)?, "stock", "quantity")?,
-                        super::parse_decimal_row(&r.get::<_, String>(3)?, "stock", "quantity")?,
-                    ))
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            let lines = crate::ledger_posting::bill_lines(&config, amount, items)
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            Self::create_posted_entry_with_conn(
-                tx,
-                &stateset_core::CreateJournalEntry {
-                    entry_date,
-                    entry_type: Some(JournalEntryType::Standard),
-                    description: format!("Bill {bill_id}"),
-                    lines,
-                    source_document_type: Some("bill".to_string()),
-                    source_document_id: Some(bill_id),
-                    auto_post: Some(true),
-                    fx: None,
-                },
-                "system",
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::auto_post_bill_tx(tx, bill_id))
     }
 
     fn auto_post_bill_payment(&self, payment_id: Uuid) -> Result<JournalEntry> {
-        with_immediate_transaction(&self.pool, |tx| {
-            super::ledger_source::validate(tx, Some("bill_payment"), Some(payment_id))?;
-            if let Some(existing) =
-                Self::existing_entry_for_source_with_conn(tx, "bill_payment", payment_id)?
-            {
-                return Ok(existing);
-            }
-            let config = Self::require_auto_posting_config_with_conn(tx)?;
-            // AP payments live in `ap_payments`; `payment_date` is a full
-            // RFC3339 timestamp reduced to its date.
-            let (amount_str, payment_date): (String, String) = tx.query_row(
-                "SELECT amount, payment_date FROM ap_payments WHERE id = ?1",
-                params![payment_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let amount = parse_decimal_required(amount_str, 0)?;
-            let entry_date = parse_rfc3339_date_with_conn(&payment_date, "payment date")?;
-            Self::create_posted_entry_with_conn(
-                tx,
-                &stateset_core::CreateJournalEntry {
-                    entry_date,
-                    entry_type: Some(JournalEntryType::Standard),
-                    description: format!("Bill Payment {payment_id}"),
-                    lines: vec![
-                        stateset_core::CreateJournalEntryLine::debit(
-                            config.accounts_payable_account_id,
-                            amount,
-                            Some("Accounts Payable".to_string()),
-                        ),
-                        stateset_core::CreateJournalEntryLine::credit(
-                            config.cash_account_id,
-                            amount,
-                            Some("Cash".to_string()),
-                        ),
-                    ],
-                    source_document_type: Some("bill_payment".to_string()),
-                    source_document_id: Some(payment_id),
-                    auto_post: Some(true),
-                    fx: None,
-                },
-                "system",
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::auto_post_bill_payment_tx(tx, payment_id))
     }
 
     fn auto_post_inventory_cost(&self, cost_transaction_id: Uuid) -> Result<Option<JournalEntry>> {
@@ -2215,7 +2477,9 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
                 "cost_transaction",
                 cost_transaction_id,
             )? {
-                return Ok(Some(existing));
+                return crate::rules::general_ledger::ensure_auto_post_reusable(existing)
+                    .map(Some)
+                    .map_err(super::bins::smuggle);
             }
             let config = Self::require_auto_posting_config_with_conn(tx)?;
             // The date column is `created_at`, a full RFC3339 timestamp
@@ -2262,54 +2526,7 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     }
 
     fn auto_post_write_off(&self, write_off_id: Uuid) -> Result<JournalEntry> {
-        with_immediate_transaction(&self.pool, |tx| {
-            super::ledger_source::validate(tx, Some("write_off"), Some(write_off_id))?;
-            if let Some(existing) =
-                Self::existing_entry_for_source_with_conn(tx, "write_off", write_off_id)?
-            {
-                return Ok(existing);
-            }
-            let config = Self::require_auto_posting_config_with_conn(tx)?;
-            let Some(bad_debt_account) = config.bad_debt_expense_account_id else {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    stateset_core::CommerceError::ValidationError(
-                        "Bad debt expense account not configured".to_string(),
-                    ),
-                )));
-            };
-            let (amount_str, write_off_date): (String, String) = tx.query_row(
-                "SELECT amount, write_off_date FROM ar_write_offs WHERE id = ?1",
-                params![write_off_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let amount = parse_decimal_required(amount_str, 0)?;
-            let entry_date = parse_rfc3339_date_with_conn(&write_off_date, "write_off_date")?;
-            Self::create_posted_entry_with_conn(
-                tx,
-                &stateset_core::CreateJournalEntry {
-                    entry_date,
-                    entry_type: Some(JournalEntryType::Standard),
-                    description: format!("Write-off {write_off_id}"),
-                    lines: vec![
-                        stateset_core::CreateJournalEntryLine::debit(
-                            bad_debt_account,
-                            amount,
-                            Some("Bad Debt Expense".to_string()),
-                        ),
-                        stateset_core::CreateJournalEntryLine::credit(
-                            config.accounts_receivable_account_id,
-                            amount,
-                            Some("Accounts Receivable".to_string()),
-                        ),
-                    ],
-                    source_document_type: Some("write_off".to_string()),
-                    source_document_id: Some(write_off_id),
-                    auto_post: Some(true),
-                    fx: None,
-                },
-                "system",
-            )
-        })
+        with_immediate_transaction(&self.pool, |tx| Self::auto_post_write_off_tx(tx, write_off_id))
     }
 
     // ========================================================================
@@ -2567,6 +2784,26 @@ impl GeneralLedgerRepository for SqliteGeneralLedgerRepository {
     fn reclose_period(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry> {
         with_immediate_transaction(&self.pool, |tx| {
             super::ledger_close::reclose(tx, period_id, closed_by)
+        })
+    }
+
+    fn close_month(
+        &self,
+        period_id: Uuid,
+        options: stateset_core::CloseMonthOptions,
+    ) -> Result<stateset_core::CloseMonthReport> {
+        let actor = options.closed_by.as_deref().unwrap_or("system");
+        let cmd = stateset_core::CloseAccountingMonth {
+            period_id,
+            dry_run: options.dry_run,
+            skip_depreciation: options.skip_depreciation,
+            skip_revenue_recognition: options.skip_revenue_recognition,
+            skip_fx_revaluation: options.skip_fx_revaluation,
+            skip_period_close: options.skip_period_close,
+            fail_on_warnings: options.fail_on_warnings,
+        };
+        with_immediate_transaction(&self.pool, |tx| {
+            super::month_close::run_tx(tx, &cmd, actor).map_err(super::bins::smuggle)
         })
     }
 
@@ -3088,13 +3325,13 @@ mod tests {
         // one is rejected by the unique index even though this path has no
         // application-level idempotency check — the database is the backstop.
         let first =
-            make_sourced_entry(&repo, &cash, &revenue, "fx_revaluation", doc, true).expect("first");
-        let dup = make_sourced_entry(&repo, &cash, &revenue, "fx_revaluation", doc, false);
+            make_sourced_entry(&repo, &cash, &revenue, "merchant_event", doc, true).expect("first");
+        let dup = make_sourced_entry(&repo, &cash, &revenue, "merchant_event", doc, false);
         assert!(dup.is_err(), "duplicate source document must be rejected: {dup:?}");
 
         // Voiding frees the document for a corrected re-post.
         repo.void_journal_entry(first.id).expect("void");
-        make_sourced_entry(&repo, &cash, &revenue, "fx_revaluation", doc, false)
+        make_sourced_entry(&repo, &cash, &revenue, "merchant_event", doc, false)
             .expect("re-post after void");
 
         // Other source families permit multiple journal entries.
@@ -3364,13 +3601,20 @@ mod tests {
             None,
         );
         let revenue = make_account(&repo, "4000", AccountType::Revenue);
-        // Fallback FX gain/loss account (no auto-posting config set).
+        // Fallback FX gain/loss account (dedicated foreign_exchange_gain_loss sub-type, never OtherExpense/Bad Debt).
+        let _bad_debt = make_currency_account(
+            &repo,
+            "5900",
+            AccountType::Expense,
+            stateset_core::CurrencyCode::USD,
+            Some(AccountSubType::OtherExpense),
+        );
         let fx = make_currency_account(
             &repo,
             "7900",
             AccountType::Expense,
             stateset_core::CurrencyCode::USD,
-            Some(AccountSubType::OtherExpense),
+            Some(AccountSubType::ForeignExchangeGainLoss),
         );
 
         // Book 1000 EUR at parity, then move the rate to 1.10.
@@ -3432,7 +3676,7 @@ mod tests {
             "7900",
             AccountType::Expense,
             stateset_core::CurrencyCode::USD,
-            Some(AccountSubType::OtherExpense),
+            Some(AccountSubType::ForeignExchangeGainLoss),
         );
 
         set_rate(&db, Currency::EUR, Currency::USD, dec!(1));
@@ -3476,11 +3720,265 @@ mod tests {
             .expect_err("missing rate");
         assert!(matches!(err, CommerceError::ValidationError(_)));
 
-        // Rate configured, but no FX gain/loss account resolvable.
+        // Rate configured, but no FX gain/loss account resolvable (even if an
+        // OtherExpense account such as Bad Debt Expense exists).
+        let _bad_debt = make_currency_account(
+            &repo,
+            "5900",
+            AccountType::Expense,
+            stateset_core::CurrencyCode::USD,
+            Some(AccountSubType::OtherExpense),
+        );
         set_rate(&db, Currency::EUR, Currency::USD, dec!(1.10));
         let err = repo
             .revalue(NaiveDate::from_ymd_opt(2026, 1, 31).expect("date"), None)
-            .expect_err("missing fx account");
+            .expect_err("missing fx account must not fall back to Bad Debt / OtherExpense");
         assert!(matches!(err, CommerceError::ValidationError(_)));
+    }
+
+    #[test]
+    fn auto_post_rejects_existing_draft_and_reversed_entries_and_guards_manual_void() {
+        use stateset_core::{CustomerRepository, InvoiceRepository};
+        let db = SqliteDatabase::in_memory().expect("in-memory");
+        let gl = db.general_ledger();
+        gl.initialize_chart_of_accounts().expect("init chart");
+        let _period = fy_period(&gl);
+        let feb = gl
+            .create_period(CreateGlPeriod {
+                period_name: "2026-02".into(),
+                fiscal_year: 2026,
+                period_number: 2,
+                start_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                end_date: NaiveDate::from_ymd_opt(2026, 2, 28).unwrap(),
+            })
+            .expect("feb period");
+        gl.open_period(feb.id).expect("open feb");
+        let acct = |num: &str| gl.get_account_by_number(num).unwrap().unwrap().id;
+        gl.set_auto_posting_config(CreateAutoPostingConfig {
+            config_name: "default".into(),
+            cash_account_id: acct("1010"),
+            accounts_receivable_account_id: acct("1100"),
+            inventory_account_id: acct("1200"),
+            accounts_payable_account_id: acct("2010"),
+            unearned_revenue_account_id: None,
+            sales_revenue_account_id: acct("4010"),
+            shipping_revenue_account_id: None,
+            sales_tax_payable_account_id: None,
+            goods_received_not_invoiced_account_id: None,
+            inventory_adjustment_account_id: None,
+            work_in_progress_account_id: None,
+            cogs_account_id: acct("5010"),
+            bad_debt_expense_account_id: Some(acct("5900")),
+            fx_gain_loss_account_id: Some(acct("6900")),
+            auto_post_depreciation: false,
+            auto_post_revenue_recognition: false,
+        })
+        .expect("config");
+
+        let customer = db
+            .customers()
+            .create(stateset_core::CreateCustomer {
+                email: "draft-guard@example.com".into(),
+                first_name: "Draft".into(),
+                last_name: "Guard".into(),
+                ..Default::default()
+            })
+            .expect("customer");
+        let inv = db
+            .invoices()
+            .create(stateset_core::CreateInvoice {
+                customer_id: customer.id,
+                invoice_date: Some("2026-01-15T12:00:00Z".parse().unwrap()),
+                items: vec![stateset_core::CreateInvoiceItem {
+                    description: "Widget".into(),
+                    quantity: dec!(1),
+                    unit_price: dec!(100),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .expect("invoice");
+        db.invoices().send(inv.id).expect("send");
+
+        // Create an unposted DRAFT entry linked to this invoice.
+        let draft = gl
+            .create_journal_entry(CreateJournalEntry {
+                entry_date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+                entry_type: Some(JournalEntryType::Standard),
+                description: "Draft invoice entry".into(),
+                lines: vec![
+                    CreateJournalEntryLine::debit(acct("1100"), dec!(100), None),
+                    CreateJournalEntryLine::credit(acct("4010"), dec!(100), None),
+                ],
+                source_document_type: Some("invoice".into()),
+                source_document_id: Some(inv.id.into()),
+                auto_post: Some(false),
+                fx: None,
+            })
+            .expect("draft");
+        assert_eq!(draft.status, JournalEntryStatus::Draft);
+
+        // auto_post_invoice must refuse the unposted Draft rather than returning Ok(draft).
+        let err = gl.auto_post_invoice(inv.id).expect_err("draft must fail auto_post");
+        assert!(matches!(err, CommerceError::Conflict(_)));
+
+        // Post the draft; now auto_post_invoice returns the posted entry idempotently,
+        // and direct void/reverse on the subledger-linked entry are rejected.
+        gl.post_journal_entry(draft.id, "tester").expect("post");
+        let posted = gl.auto_post_invoice(inv.id).expect("idempotent posted");
+        assert_eq!(posted.id, draft.id);
+        assert!(matches!(gl.void_journal_entry(posted.id), Err(CommerceError::Conflict(_))));
+        assert!(matches!(
+            gl.reverse_journal_entry(posted.id, NaiveDate::from_ymd_opt(2026, 1, 20).unwrap()),
+            Err(CommerceError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn effective_dated_rates_and_realized_fx_clear_ar_and_ap_cleanly() {
+        use stateset_core::{
+            AccountsPayableRepository, CurrencyRepository, PurchaseOrderRepository,
+        };
+        let db = SqliteDatabase::in_memory().expect("in-memory");
+        let gl = db.general_ledger();
+        gl.initialize_chart_of_accounts().expect("init chart");
+        let _period = fy_period(&gl);
+        let feb = gl
+            .create_period(CreateGlPeriod {
+                period_name: "2026-02".into(),
+                fiscal_year: 2026,
+                period_number: 2,
+                start_date: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                end_date: NaiveDate::from_ymd_opt(2026, 2, 28).unwrap(),
+            })
+            .expect("feb period");
+        gl.open_period(feb.id).expect("open feb");
+        let acct = |num: &str| gl.get_account_by_number(num).unwrap().unwrap().id;
+        gl.set_auto_posting_config(CreateAutoPostingConfig {
+            config_name: "FX".into(),
+            cash_account_id: acct("1010"),
+            accounts_receivable_account_id: acct("1100"),
+            inventory_account_id: acct("1200"),
+            accounts_payable_account_id: acct("2010"),
+            unearned_revenue_account_id: None,
+            sales_revenue_account_id: acct("4010"),
+            shipping_revenue_account_id: None,
+            sales_tax_payable_account_id: None,
+            goods_received_not_invoiced_account_id: None,
+            inventory_adjustment_account_id: None,
+            work_in_progress_account_id: None,
+            cogs_account_id: acct("5010"),
+            bad_debt_expense_account_id: Some(acct("5900")),
+            fx_gain_loss_account_id: Some(acct("6900")),
+            auto_post_depreciation: false,
+            auto_post_revenue_recognition: false,
+        })
+        .expect("config");
+
+        // Set spot rate on Feb 15 (1.30), then backfill historical rate on Jan 15 (1.20)
+        // without clobbering the newer spot quote!
+        let cur = db.currency();
+        assert!(
+            cur.set_rate(stateset_core::SetExchangeRate {
+                base_currency: Currency::EUR,
+                quote_currency: Currency::USD,
+                rate: dec!(0),
+                source: Some("manual".into()),
+            })
+            .is_err(),
+            "zero rate must be rejected"
+        );
+        cur.set_rate_at(
+            stateset_core::SetExchangeRate {
+                base_currency: Currency::EUR,
+                quote_currency: Currency::USD,
+                rate: dec!(1.30),
+                source: Some("ecb".into()),
+            },
+            "2026-02-15T00:00:00Z".parse().unwrap(),
+        )
+        .expect("feb rate");
+        cur.set_rate_at(
+            stateset_core::SetExchangeRate {
+                base_currency: Currency::EUR,
+                quote_currency: Currency::USD,
+                rate: dec!(1.20),
+                source: Some("ecb".into()),
+            },
+            "2026-01-15T00:00:00Z".parse().unwrap(),
+        )
+        .expect("jan historical rate");
+        // Live spot must still be 1.30 while as-of Jan 20 returns 1.20!
+        assert_eq!(cur.get_rate(Currency::EUR, Currency::USD).unwrap().unwrap().rate, dec!(1.30));
+        assert_eq!(
+            cur.get_rate_as_of(
+                Currency::EUR,
+                Currency::USD,
+                NaiveDate::from_ymd_opt(2026, 1, 20).unwrap()
+            )
+            .unwrap()
+            .unwrap()
+            .rate,
+            dec!(1.20)
+        );
+
+        // 1) AP Realized FX Loss: EUR 1000 bill on Jan 15 @ 1.20 ($1200) paid on Feb 15 @ 1.30 ($1300)
+        let supplier = db
+            .purchase_orders()
+            .create_supplier(stateset_core::CreateSupplier {
+                name: "Euro Vendor".into(),
+                ..Default::default()
+            })
+            .expect("supplier");
+        let bill = db
+            .accounts_payable()
+            .create_bill(stateset_core::CreateBill {
+                supplier_id: supplier.id,
+                bill_date: Some("2026-01-15T12:00:00Z".parse().unwrap()),
+                due_date: "2026-02-28T12:00:00Z".parse().unwrap(),
+                currency: Some(stateset_core::CurrencyCode::EUR),
+                items: vec![stateset_core::CreateBillItem {
+                    description: "Parts".into(),
+                    quantity: dec!(1),
+                    unit_price: dec!(1000),
+                    account_code: Some("5010".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .expect("bill");
+        db.accounts_payable().approve_bill(bill.id).expect("approve");
+        gl.auto_post_bill(bill.id).expect("post bill");
+        assert_eq!(account_balance(&gl, acct("2010")), dec!(1200.00));
+
+        let ap_pay = db
+            .accounts_payable()
+            .create_payment(stateset_core::CreateBillPayment {
+                supplier_id: supplier.id,
+                payment_date: Some("2026-02-15T12:00:00Z".parse().unwrap()),
+                amount: dec!(1000),
+                currency: Some(stateset_core::CurrencyCode::EUR),
+                payment_method: stateset_core::PaymentMethodAP::Wire,
+                reference_number: None,
+                bank_account: None,
+                check_number: None,
+                memo: None,
+                allocations: vec![stateset_core::PaymentAllocationInput {
+                    bill_id: bill.id,
+                    amount: dec!(1000),
+                }],
+            })
+            .expect("ap payment");
+        db.accounts_payable().clear_payment(ap_pay.id).expect("clear");
+        gl.auto_post_bill_payment(ap_pay.id).expect("post bill payment");
+
+        // AP functional balance must clear to $0.00 and FX Gain/Loss holds +$100 loss!
+        assert_eq!(account_balance(&gl, acct("2010")), dec!(0.00));
+        assert_eq!(account_balance(&gl, acct("6900")), dec!(100.00));
+        // Month-end revaluation on Feb 28 sees zero open AP balance (no phantom unrealized FX).
+        let reval =
+            gl.revalue(NaiveDate::from_ymd_opt(2026, 2, 28).unwrap(), None).expect("revalue");
+        assert_eq!(reval.total_unrealized_gain_loss, dec!(0));
+        assert!(reval.journal_entry.is_none());
     }
 }

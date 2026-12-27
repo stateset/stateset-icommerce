@@ -7,17 +7,17 @@ use axum::{Json, Router, routing::get};
 use utoipa::OpenApi;
 
 use crate::dto::{
-    AddressDto, CancelShipmentRequest, CreateCustomerRequest, CreateInvoiceRequest,
-    CreateOrderItemRequest, CreateOrderRequest, CreatePaymentRequest, CreateProductRequest,
-    CreateRefundRequest, CreateReturnItemRequest, CreateReturnRequest, CreateShipmentItemRequest,
-    CreateShipmentRequest, CustomerListResponse, CustomerResponse, HealthResponse,
-    InventoryAdjustRequest, InventoryItemResponse, InventoryListResponse, InventoryResponse,
-    InvoiceListResponse, InvoiceResponse, OrderItemResponse, OrderListResponse, OrderResponse,
-    PaymentListResponse, PaymentResponse, ProductListResponse, ProductResponse, ReadyResponse,
-    RecordInvoicePaymentRequest, ReturnListResponse, ReturnResponse, ShipOrderLineRequest,
-    ShipOrderRequest, ShipmentItemResponse, ShipmentListResponse, ShipmentResponse, StockPolicyDto,
-    TenantCacheResponse, UpdateCustomerRequest, UpdateProductRequest, UpdateShipmentRequest,
-    VersionResponse,
+    AddressDto, CancelShipmentRequest, CompletePaymentRequest, CreateCustomerRequest,
+    CreateInvoiceRequest, CreateOrderItemRequest, CreateOrderRequest, CreatePaymentRequest,
+    CreateProductRequest, CreateRefundRequest, CreateReturnItemRequest, CreateReturnRequest,
+    CreateShipmentItemRequest, CreateShipmentRequest, CustomerListResponse, CustomerResponse,
+    HealthResponse, InventoryAdjustRequest, InventoryItemResponse, InventoryListResponse,
+    InventoryResponse, InvoiceListResponse, InvoiceResponse, OrderItemResponse, OrderListResponse,
+    OrderResponse, PaymentListResponse, PaymentResponse, ProductListResponse, ProductResponse,
+    ReadyResponse, RecordInvoicePaymentRequest, ReturnListResponse, ReturnResponse,
+    ShipOrderLineRequest, ShipOrderRequest, ShipmentItemResponse, ShipmentListResponse,
+    ShipmentResponse, StockPolicyDto, TenantCacheResponse, UpdateCustomerRequest,
+    UpdateProductRequest, UpdateShipmentRequest, VersionResponse,
 };
 use crate::error::ErrorBody;
 use crate::routes::a2a_credit::{
@@ -47,6 +47,7 @@ use crate::routes::store_credits::{
     StoreCreditResponse,
 };
 use crate::routes::subscriptions::{
+    BillingCycleListResponse, BillingCycleResponse, ChangeSubscriptionPlanRequest,
     CreateSubscriptionRequest, SubscriptionListResponse, SubscriptionResponse,
 };
 use crate::routes::warranties::{CreateWarrantyRequest, WarrantyListResponse, WarrantyResponse};
@@ -147,6 +148,7 @@ use crate::state::AppState;
         crate::routes::inventory::list_reservations,
         crate::routes::inventory::release_reservation,
         crate::routes::inventory::confirm_reservation,
+        crate::routes::inventory::fulfill_order_stock,
         crate::routes::inventory::expire_reservations,
         crate::routes::inventory::run_sweeps,
         // Returns
@@ -172,7 +174,9 @@ use crate::state::AppState;
         crate::routes::payments::list_payments,
         crate::routes::payments::get_payment,
         crate::routes::payments::complete_payment,
+        crate::routes::payments::cancel_payment,
         crate::routes::payments::create_refund,
+        crate::routes::payments::complete_refund,
         // Invoices
         crate::routes::invoices::create_invoice,
         crate::routes::invoices::list_invoices,
@@ -229,6 +233,8 @@ use crate::state::AppState;
         crate::routes::subscriptions::pause_subscription,
         crate::routes::subscriptions::resume_subscription,
         crate::routes::subscriptions::cancel_subscription,
+        crate::routes::subscriptions::change_subscription_plan,
+        crate::routes::subscriptions::list_subscription_billing_cycles,
         // Store Credits
         crate::routes::store_credits::create_store_credit,
         crate::routes::store_credits::list_store_credits,
@@ -503,6 +509,7 @@ use crate::state::AppState;
         // general_ledger
         crate::routes::general_ledger::get_posting_config,
         crate::routes::general_ledger::set_posting_config,
+        crate::routes::general_ledger::initialize_chart,
         crate::routes::general_ledger::create_account,
         crate::routes::general_ledger::list_accounts,
         crate::routes::general_ledger::get_account,
@@ -534,15 +541,18 @@ use crate::state::AppState;
         crate::routes::fixed_assets::generate_schedule,
         crate::routes::fixed_assets::get_schedule,
         crate::routes::fixed_assets::post_depreciation,
+        crate::routes::fixed_assets::depreciate_usage,
         // revenue_recognition
         crate::routes::revenue_recognition::create_contract,
         crate::routes::revenue_recognition::list_contracts,
         crate::routes::revenue_recognition::get_contract,
         crate::routes::revenue_recognition::update_contract,
+        crate::routes::revenue_recognition::cancel_contract,
         crate::routes::revenue_recognition::list_obligations,
         crate::routes::revenue_recognition::generate_schedule,
         crate::routes::revenue_recognition::get_schedule,
         crate::routes::revenue_recognition::recognize,
+        crate::routes::revenue_recognition::recognize_milestone,
         // accounts_payable
         crate::routes::accounts_payable::create_bill,
         crate::routes::accounts_payable::list_bills,
@@ -552,15 +562,22 @@ use crate::state::AppState;
         crate::routes::accounts_payable::dispute_bill,
         crate::routes::accounts_payable::resolve_bill_dispute,
         crate::routes::accounts_payable::create_payment,
+        crate::routes::accounts_payable::list_payments,
+        crate::routes::accounts_payable::get_payment,
+        crate::routes::accounts_payable::process_payment,
+        crate::routes::accounts_payable::clear_payment,
+        crate::routes::accounts_payable::fail_payment,
         crate::routes::accounts_payable::void_payment,
         crate::routes::accounts_payable::create_payment_run,
         crate::routes::accounts_payable::approve_payment_run,
         crate::routes::accounts_payable::process_payment_run,
         crate::routes::accounts_payable::cancel_payment_run,
         crate::routes::accounts_payable::aging,
+        crate::routes::accounts_payable::aging_by_currency,
         crate::routes::accounts_payable::three_way_match_bill,
         // accounts_receivable
         crate::routes::accounts_receivable::aging_summary,
+        crate::routes::accounts_receivable::aging_by_currency,
         crate::routes::accounts_receivable::aging_report,
         crate::routes::accounts_receivable::customer_aging,
         crate::routes::accounts_receivable::apply_payment,
@@ -608,6 +625,8 @@ use crate::state::AppState;
         crate::routes::fulfillment::list_waves,
         crate::routes::fulfillment::get_wave,
         crate::routes::fulfillment::release_wave,
+        crate::routes::fulfillment::create_pick,
+        crate::routes::fulfillment::create_picks_for_order,
         crate::routes::fulfillment::list_picks,
         crate::routes::fulfillment::assign_pick,
         crate::routes::fulfillment::complete_pick,
@@ -734,6 +753,7 @@ use crate::state::AppState;
         InventoryListResponse,
         ShipmentResponse,
         ShipmentListResponse,
+        CompletePaymentRequest,
         PaymentResponse,
         PaymentListResponse,
         InvoiceResponse,
@@ -779,8 +799,11 @@ use crate::state::AppState;
         CreditEntryResponse,
         // Subscriptions
         CreateSubscriptionRequest,
+        ChangeSubscriptionPlanRequest,
         SubscriptionResponse,
         SubscriptionListResponse,
+        BillingCycleResponse,
+        BillingCycleListResponse,
         // Store Credits
         CreateStoreCreditRequest,
         AdjustStoreCreditRequest,

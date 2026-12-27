@@ -732,6 +732,13 @@ impl Payments {
                         ..Default::default()
                     }
                 }
+                ::stateset_embedded::ProviderDecision::Voided { reference } => {
+                    RouteCardJsonOutput {
+                        state: "voided".to_string(),
+                        reference: Some(reference),
+                        ..Default::default()
+                    }
+                }
                 ::stateset_embedded::ProviderDecision::Declined { code, message } => {
                     RouteCardJsonOutput {
                         state: "declined".to_string(),

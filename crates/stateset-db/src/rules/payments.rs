@@ -13,17 +13,24 @@ pub(crate) fn refund_completion_balance(
     }
     stateset_core::validate_money_scale(payment.currency, refund.amount)?;
     stateset_core::validate_money_scale(payment.currency, payment.amount)?;
+    stateset_core::validate_money_scale(payment.currency, payment.amount_captured)?;
     stateset_core::validate_money_scale(payment.currency, payment.amount_refunded)?;
-    if payment.amount_refunded < rust_decimal::Decimal::ZERO
-        || payment.amount_refunded > payment.amount
+    if payment.amount_captured < rust_decimal::Decimal::ZERO
+        || payment.amount_captured > payment.amount
     {
+        return Err(CommerceError::ValidationError(
+            "Payment captured balance requires reconciliation".into(),
+        ));
+    }
+    let captured = payment.captured_amount();
+    if payment.amount_refunded < rust_decimal::Decimal::ZERO || payment.amount_refunded > captured {
         return Err(CommerceError::ValidationError(
             "Payment refunded balance requires reconciliation".into(),
         ));
     }
     payment.validate_refund(Some(refund.amount))?;
     let refunded = payment.amount_refunded + refund.amount;
-    let status = if refunded == payment.amount {
+    let status = if refunded == captured {
         PaymentTransactionStatus::Refunded
     } else {
         PaymentTransactionStatus::PartiallyRefunded

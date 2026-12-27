@@ -63,6 +63,13 @@ impl PgStoreCreditRepository {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         input: CreateStoreCredit,
     ) -> Result<StoreCredit> {
+        Self::create_on(tx.as_mut(), input).await
+    }
+
+    pub(super) async fn create_on(
+        conn: &mut sqlx::PgConnection,
+        input: CreateStoreCredit,
+    ) -> Result<StoreCredit> {
         // Reject non-positive issuance with a clean ValidationError before hitting
         // the DB CHECK constraint (matches the SQLite backend's guard).
         if input.amount <= Decimal::ZERO {
@@ -92,7 +99,7 @@ impl PgStoreCreditRepository {
         .bind(input.expires_at)
         .bind(now)
         .bind(now)
-        .execute(tx.as_mut())
+        .execute(&mut *conn)
         .await
         .map_err(map_db_error)?
         .rows_affected();
@@ -116,7 +123,7 @@ impl PgStoreCreditRepository {
         .bind(StoreCreditTransactionType::Issue.to_string())
         .bind(&input.reference_id)
         .bind(now)
-        .execute(tx.as_mut())
+        .execute(&mut *conn)
         .await
         .map_err(map_db_error)?
         .rows_affected();
@@ -128,7 +135,7 @@ impl PgStoreCreditRepository {
 
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
-            tx,
+            conn,
             crate::kernel_outbox::RecordedFact {
                 event_type: "store_credit.created",
                 aggregate_type: "store_credit",
@@ -146,7 +153,7 @@ impl PgStoreCreditRepository {
         )
         .await?;
 
-        Self::get_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+        Self::get_on(conn, id).await?.ok_or(CommerceError::NotFound)
     }
     pub(super) async fn adjust_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

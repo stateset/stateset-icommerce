@@ -16,9 +16,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | OpenAPI version | `3.1.0` |
 | API title | StateSet Commerce API |
 | API version | `1.0.4` |
-| Paths | 421 |
-| Operations | 555 |
-| Schemas | 515 |
+| Paths | 437 |
+| Operations | 573 |
+| Schemas | 533 |
 | Tags | 67 |
 
 ## Method Counts
@@ -26,9 +26,9 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | Method | Operations |
 | --- | --- |
 | DELETE | 26 |
-| GET | 220 |
+| GET | 225 |
 | PATCH | 14 |
-| POST | 280 |
+| POST | 293 |
 | PUT | 15 |
 
 ## Tag Counts
@@ -36,8 +36,8 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | Tag | Operations | Description |
 | --- | --- | --- |
 | `a2a` | 11 | Agent-to-agent messaging and credit terms |
-| `accounts_payable` | 15 | Supplier bills, AP payments and allocations, payment runs, and AP aging |
-| `accounts_receivable` | 15 | AR aging, payment application, credit memos, write-offs, dunning, and customer statements |
+| `accounts_payable` | 21 | Supplier bills, AP payments and allocations, payment runs, and AP aging |
+| `accounts_receivable` | 16 | AR aging, payment application, credit memos, write-offs, dunning, and customer statements |
 | `activity_logs` | 4 | Record-level activity history |
 | `backorders` | 5 | Backorder creation, fulfillment, and cancellation |
 | `bom` | 8 | Bills of materials: BOM revisions, components, and status control |
@@ -51,15 +51,15 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `edi_documents` | 5 | EDI document exchange |
 | `erp_operations` | 16 | Receipts from purchase orders, put-away tasks, backorder allocations, lot moves, work-order materials and period reclose |
 | `events` | 1 | Real-time event streaming |
-| `fixed_assets` | 10 | Fixed-asset register: acquisition, depreciation schedules, disposal, and write-off |
-| `fulfillment` | 13 | Outbound fulfillment: waves, pick tasks, pack tasks and cartons, ship tasks |
-| `general_ledger` | 22 | Chart of accounts, journal entries, accounting periods, and financial reports (trial balance, balance sheet, income statement) |
+| `fixed_assets` | 11 | Fixed-asset register: acquisition, depreciation schedules, disposal, and write-off |
+| `fulfillment` | 15 | Outbound fulfillment: waves, pick tasks, pack tasks and cartons, ship tasks |
+| `general_ledger` | 23 | Chart of accounts, journal entries, accounting periods, and financial reports (trial balance, balance sheet, income statement) |
 | `gift_cards` | 6 | Gift card management |
 | `health` | 7 | Health check endpoints |
 | `inbound_shipments` | 7 | Inbound shipment receiving |
 | `integration_field_mappings` | 8 | Integration field-level mappings |
 | `integration_mappings` | 7 | External integration record mappings |
-| `inventory` | 10 | Stock and inventory management |
+| `inventory` | 11 | Stock and inventory management |
 | `invoices` | 5 | Invoice management |
 | `kernel` | 20 | Kernel receipt audit chain verification, portable bundle export, and durable economic budgets |
 | `lots` | 10 | Lot/batch tracking: creation, consumption, reservations, quarantine, and expiry queries |
@@ -67,7 +67,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `negotiations` | 5 | Agent-to-agent price negotiation |
 | `orders` | 5 | Order lifecycle management |
 | `payment_obligations` | 7 | Payment obligation tracking |
-| `payments` | 5 | Payment transaction management |
+| `payments` | 7 | Payment transaction management |
 | `prepayments` | 5 | Customer and vendor prepayments |
 | `price_levels` | 7 | Customer price level management |
 | `price_schedules` | 7 | Scheduled pricing management |
@@ -81,7 +81,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `receiving` | 12 | Inbound receiving: goods receipts, item receipt, and put-away tasks |
 | `reports` | 5 | Computed business reports |
 | `returns` | 8 | Return request processing |
-| `revenue_recognition` | 8 | Revenue contracts, performance obligations, and recognition schedules (ASC 606) |
+| `revenue_recognition` | 10 | Revenue contracts, performance obligations, and recognition schedules (ASC 606) |
 | `reviews` | 4 | Product review management |
 | `segments` | 6 | Customer segment management |
 | `serials` | 8 | Serial number tracking: creation, lookup, reservations, and lifecycle transitions |
@@ -89,7 +89,7 @@ Machine-readable output lives at `artifacts/compatibility/rust-openapi-inventory
 | `shipping` | 4 | Shipping zone management |
 | `stock_snapshots` | 5 | Point-in-time inventory snapshots |
 | `store_credits` | 5 | Store credit management |
-| `subscriptions` | 6 | Recurring subscription management |
+| `subscriptions` | 8 | Recurring subscription management |
 | `supplier_skus` | 5 | Supplier SKU catalog |
 | `tax` | 4 | Tax exemption certificates: create, list, and verify (only verified certificates reduce tax) |
 | `topology_snapshots` | 5 | Network topology snapshots |
@@ -127,6 +127,7 @@ discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `GET` | `/api/v1/activity-logs/{id}` | `activity_logs` | `activity_logs_get_one` | — |
 | `GET` | `/api/v1/activity-logs/{subject_type}/{subject_id}` | `activity_logs` | `activity_logs_history` | — |
 | `GET` | `/api/v1/ap/aging` | `accounts_payable` | `ap_aging` | — |
+| `GET` | `/api/v1/ap/aging/by-currency` | `accounts_payable` | `ap_aging_by_currency` | — |
 | `GET` | `/api/v1/ap/bills` | `accounts_payable` | `ap_list_bills` | — |
 | `POST` | `/api/v1/ap/bills` | `accounts_payable` | `ap_create_bill` | — |
 | `GET` | `/api/v1/ap/bills/{id}` | `accounts_payable` | `ap_get_bill` | — |
@@ -139,9 +140,15 @@ discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `POST` | `/api/v1/ap/payment-runs/{id}/approve` | `accounts_payable` | `ap_approve_payment_run` | — |
 | `POST` | `/api/v1/ap/payment-runs/{id}/cancel` | `accounts_payable` | `ap_cancel_payment_run` | — |
 | `POST` | `/api/v1/ap/payment-runs/{id}/process` | `accounts_payable` | `ap_process_payment_run` | — |
+| `GET` | `/api/v1/ap/payments` | `accounts_payable` | `ap_list_payments` | — |
 | `POST` | `/api/v1/ap/payments` | `accounts_payable` | `ap_create_payment` | — |
+| `GET` | `/api/v1/ap/payments/{id}` | `accounts_payable` | `ap_get_payment` | — |
+| `POST` | `/api/v1/ap/payments/{id}/clear` | `accounts_payable` | `ap_clear_payment` | — |
+| `POST` | `/api/v1/ap/payments/{id}/fail` | `accounts_payable` | `ap_fail_payment` | — |
+| `POST` | `/api/v1/ap/payments/{id}/process` | `accounts_payable` | `ap_process_payment` | — |
 | `POST` | `/api/v1/ap/payments/{id}/void` | `accounts_payable` | `ap_void_payment` | — |
 | `GET` | `/api/v1/ar/aging` | `accounts_receivable` | `ar_aging_summary` | — |
+| `GET` | `/api/v1/ar/aging/by-currency` | `accounts_receivable` | `ar_aging_by_currency` | — |
 | `GET` | `/api/v1/ar/aging/customers` | `accounts_receivable` | `ar_aging_report` | — |
 | `GET` | `/api/v1/ar/aging/customers/{customer_id}` | `accounts_receivable` | `ar_customer_aging` | — |
 | `GET` | `/api/v1/ar/collection-activities` | `accounts_receivable` | `ar_list_collection_activities` | — |
@@ -259,17 +266,20 @@ discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `POST` | `/api/v1/fixed-assets` | `fixed_assets` | `fixed_assets_create` | — |
 | `GET` | `/api/v1/fixed-assets/{id}` | `fixed_assets` | `fixed_assets_get_one` | — |
 | `PUT` | `/api/v1/fixed-assets/{id}` | `fixed_assets` | `fixed_assets_update` | — |
+| `POST` | `/api/v1/fixed-assets/{id}/depreciate-usage` | `fixed_assets` | `fixed_assets_depreciate_usage` | — |
 | `POST` | `/api/v1/fixed-assets/{id}/dispose` | `fixed_assets` | `fixed_assets_dispose` | — |
 | `POST` | `/api/v1/fixed-assets/{id}/place-in-service` | `fixed_assets` | `fixed_assets_place_in_service` | — |
 | `POST` | `/api/v1/fixed-assets/{id}/post-depreciation` | `fixed_assets` | `fixed_assets_post_depreciation` | — |
 | `GET` | `/api/v1/fixed-assets/{id}/schedule` | `fixed_assets` | `fixed_assets_get_schedule` | — |
 | `POST` | `/api/v1/fixed-assets/{id}/schedule` | `fixed_assets` | `fixed_assets_generate_schedule` | — |
 | `POST` | `/api/v1/fixed-assets/{id}/write-off` | `fixed_assets` | `fixed_assets_write_off` | — |
+| `POST` | `/api/v1/fulfillment/orders/{id}/picks` | `fulfillment` | `fulfillment_order_picks_create` | — |
 | `GET` | `/api/v1/fulfillment/packs` | `fulfillment` | `fulfillment_pack_list` | — |
 | `GET` | `/api/v1/fulfillment/packs/{id}/cartons` | `fulfillment` | `fulfillment_carton_list` | — |
 | `POST` | `/api/v1/fulfillment/packs/{id}/cartons` | `fulfillment` | `fulfillment_carton_add` | — |
 | `POST` | `/api/v1/fulfillment/packs/{id}/complete` | `fulfillment` | `fulfillment_pack_complete` | — |
 | `GET` | `/api/v1/fulfillment/picks` | `fulfillment` | `fulfillment_pick_list` | — |
+| `POST` | `/api/v1/fulfillment/picks` | `fulfillment` | `fulfillment_pick_create` | — |
 | `POST` | `/api/v1/fulfillment/picks/{id}/assign` | `fulfillment` | `fulfillment_pick_assign` | — |
 | `POST` | `/api/v1/fulfillment/picks/{id}/complete` | `fulfillment` | `fulfillment_pick_complete` | — |
 | `GET` | `/api/v1/fulfillment/ships` | `fulfillment` | `fulfillment_ship_list` | — |
@@ -291,6 +301,7 @@ discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `GET` | `/api/v1/gl/balance-sheet` | `general_ledger` | `general_ledger_balance_sheet` | — |
 | `POST` | `/api/v1/gl/close-month` | `general_ledger` | `general_ledger_close_month` | — |
 | `GET` | `/api/v1/gl/income-statement` | `general_ledger` | `general_ledger_income_statement` | — |
+| `POST` | `/api/v1/gl/initialize-chart` | `general_ledger` | `general_ledger_initialize_chart` | — |
 | `GET` | `/api/v1/gl/journal-entries` | `general_ledger` | `general_ledger_list_journal_entries` | — |
 | `POST` | `/api/v1/gl/journal-entries` | `general_ledger` | `general_ledger_create_journal_entry` | — |
 | `GET` | `/api/v1/gl/journal-entries/{id}` | `general_ledger` | `general_ledger_get_journal_entry` | — |
@@ -334,6 +345,7 @@ discovery manifest for Meta Muse, Instinct, and other personal AI agents. |
 | `GET` | `/api/v1/inventory/{sku}` | `inventory` | `get_stock` | `GET /api/v1/inventory/:sku` |
 | `POST` | `/api/v1/inventory/{sku}/adjust` | `inventory` | `adjust_stock` | `POST /api/v1/inventory/:sku/adjust` |
 | `POST` | `/api/v1/inventory/{sku}/reservations` | `inventory` | `create_reservation` | `POST /api/v1/inventory/:sku/reservations` |
+| `POST` | `/api/v1/inventory/orders/{id}/fulfill-stock` | `inventory` | `inventory_order_fulfill_stock` | `POST /api/v1/inventory/orders/:id/fulfill-stock` |
 | `GET` | `/api/v1/inventory/reservations` | `inventory` | `list_reservations` | `GET /api/v1/inventory/reservations?reference_type=order&reference_id=...` |
 | `GET` | `/api/v1/inventory/reservations/{reservation_id}` | `inventory` | `get_reservation` | `GET /api/v1/inventory/reservations/:reservation_id` |
 | `POST` | `/api/v1/inventory/reservations/{reservation_id}/confirm` | `inventory` | `confirm_reservation` | `POST /api/v1/inventory/reservations/:reservation_id/confirm` |
@@ -412,8 +424,10 @@ completely offline with optional CNSA 2.0 strict policy enforcement. |
 | `GET` | `/api/v1/payments` | `payments` | `list_payments` | `GET /api/v1/payments` |
 | `POST` | `/api/v1/payments` | `payments` | `create_payment` | `POST /api/v1/payments` |
 | `GET` | `/api/v1/payments/{id}` | `payments` | `get_payment` | `GET /api/v1/payments/:id` |
+| `POST` | `/api/v1/payments/{id}/cancel` | `payments` | `cancel_payment` | `POST /api/v1/payments/:id/cancel` |
 | `POST` | `/api/v1/payments/{id}/complete` | `payments` | `complete_payment` | `POST /api/v1/payments/:id/complete` |
 | `POST` | `/api/v1/payments/{id}/refund` | `payments` | `create_refund` | `POST /api/v1/payments/:id/refund` |
+| `POST` | `/api/v1/payments/{id}/refunds/{refund_id}/complete` | `payments` | `complete_refund` | `POST /api/v1/payments/:id/refunds/:refund_id/complete` |
 | `GET` | `/api/v1/prepayments` | `prepayments` | `prepayments_list` | — |
 | `POST` | `/api/v1/prepayments` | `prepayments` | `prepayments_create` | — |
 | `GET` | `/api/v1/prepayments/{id}` | `prepayments` | `prepayments_get_one` | — |
@@ -522,8 +536,10 @@ completely offline with optional CNSA 2.0 strict policy enforcement. |
 | `POST` | `/api/v1/revenue-contracts` | `revenue_recognition` | `revenue_recognition_create_contract` | — |
 | `GET` | `/api/v1/revenue-contracts/{id}` | `revenue_recognition` | `revenue_recognition_get_contract` | — |
 | `PUT` | `/api/v1/revenue-contracts/{id}` | `revenue_recognition` | `revenue_recognition_update_contract` | — |
+| `POST` | `/api/v1/revenue-contracts/{id}/cancel` | `revenue_recognition` | `revenue_recognition_cancel_contract` | — |
 | `GET` | `/api/v1/revenue-contracts/{id}/obligations` | `revenue_recognition` | `revenue_recognition_list_obligations` | — |
 | `POST` | `/api/v1/revenue-obligations/{id}/recognize` | `revenue_recognition` | `revenue_recognition_recognize` | — |
+| `POST` | `/api/v1/revenue-obligations/{id}/recognize-milestone` | `revenue_recognition` | `revenue_recognition_recognize_milestone` | — |
 | `GET` | `/api/v1/revenue-obligations/{id}/schedule` | `revenue_recognition` | `revenue_recognition_get_schedule` | — |
 | `POST` | `/api/v1/revenue-obligations/{id}/schedule` | `revenue_recognition` | `revenue_recognition_generate_schedule` | — |
 | `GET` | `/api/v1/reviews` | `reviews` | `list_reviews` | `GET /api/v1/reviews` |
@@ -571,7 +587,9 @@ expired credits, and insufficient balance. |
 | `GET` | `/api/v1/subscriptions` | `subscriptions` | `list_subscriptions` | — |
 | `POST` | `/api/v1/subscriptions` | `subscriptions` | `create_subscription` | — |
 | `GET` | `/api/v1/subscriptions/{id}` | `subscriptions` | `get_subscription` | — |
+| `GET` | `/api/v1/subscriptions/{id}/billing-cycles` | `subscriptions` | `list_subscription_billing_cycles` | — |
 | `PATCH` | `/api/v1/subscriptions/{id}/cancel` | `subscriptions` | `cancel_subscription` | — |
+| `POST` | `/api/v1/subscriptions/{id}/change-plan` | `subscriptions` | `change_subscription_plan` | — |
 | `PATCH` | `/api/v1/subscriptions/{id}/pause` | `subscriptions` | `pause_subscription` | — |
 | `PATCH` | `/api/v1/subscriptions/{id}/resume` | `subscriptions` | `resume_subscription` | — |
 | `GET` | `/api/v1/supplier-skus` | `supplier_skus` | `supplier_skus_list` | — |

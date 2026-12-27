@@ -330,7 +330,7 @@ pub use shipping_zones::ShippingZones;
 pub use square_provider::SquareProvider;
 pub use stock_snapshots::StockSnapshots;
 pub use store_credits::StoreCredits;
-pub use subscriptions::Subscriptions;
+pub use subscriptions::{BillingTickSummary, Subscriptions};
 pub use supplier_skus::SupplierSkus;
 pub use tax::Tax;
 #[cfg(feature = "events")]
@@ -506,6 +506,7 @@ pub use stateset_core::{
     CertificateType,
     // Serial Number types
     ChangeSerialStatus,
+    ChangeSubscriptionPlan,
     CheckoutResult,
     // Warranty types
     ClaimResolution,

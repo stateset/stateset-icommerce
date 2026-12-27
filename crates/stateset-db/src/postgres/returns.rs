@@ -18,10 +18,11 @@ use rust_decimal::Decimal;
 use sqlx::postgres::PgPool;
 use sqlx::{FromRow, PgConnection, QueryBuilder};
 use stateset_core::{
-    BatchResult, BinType, CommerceError, CreateReturn, CustomerId, ItemCondition,
-    LotTransactionType, OrderId, OrderItemId, OrderStatus, Result, Return, ReturnDisposition,
-    ReturnFilter, ReturnId, ReturnItem, ReturnReason, ReturnRepository, ReturnStatus,
-    SerialEventType, SerialStatus, SetReturnDisposition, UpdateReturn, validate_batch_size,
+    BatchResult, BinType, CommerceError, CreateReturn, CreateStoreCredit, CurrencyCode, CustomerId,
+    ItemCondition, LotTransactionType, OrderId, OrderItemId, OrderStatus, Result, Return,
+    ReturnDisposition, ReturnFilter, ReturnId, ReturnItem, ReturnReason, ReturnRepository,
+    ReturnStatus, SerialEventType, SerialStatus, SetReturnDisposition, StoreCreditReason,
+    UpdateReturn, validate_batch_size,
 };
 use uuid::Uuid;
 
@@ -171,6 +172,10 @@ pub(crate) struct ReturnRow {
     idempotency_key: Option<String>,
     refund_amount: Option<Decimal>,
     refund_method: Option<String>,
+    #[sqlx(default)]
+    store_credit_id: Option<Uuid>,
+    #[sqlx(default)]
+    exchange_order_id: Option<Uuid>,
     tracking_number: Option<String>,
     notes: Option<String>,
     version: i32,
@@ -426,20 +431,59 @@ pub(crate) async fn insert_return_pg(
     Ok(ret)
 }
 
-/// Settle a completed return's refund through the payments ledger (see the
-/// SQLite twin for the rules): `pending` refunds against the order's captured
-/// payments, oldest first, until `refund_amount` is covered. Returns the
-/// refund ids and any uncovered remainder.
+/// Settle a completed return's refund atomically in the same transaction:
+/// - When `refund_method = "store_credit"` (case-insensitive), issues a live
+///   `StoreCredit` for `refund_amount` in the order's currency and persists
+///   `returns.store_credit_id` (idempotent if already set).
+/// - When `refund_method` is unset or `original_payment`, creates `pending`
+///   refunds against the order's captured payments, oldest first, until
+///   `refund_amount` is covered.
+/// - Returns `(payment_refund_ids, uncovered_amount, store_credit_id)`.
 async fn settle_refund_pg(
     conn: &mut PgConnection,
     ret: &Return,
     now: DateTime<Utc>,
-) -> Result<(Vec<Uuid>, Decimal)> {
+) -> Result<(Vec<Uuid>, Decimal, Option<Uuid>)> {
     let amount = ret.refund_amount.unwrap_or(Decimal::ZERO);
-    if amount <= Decimal::ZERO
-        || !UpdateReturn::refund_method_uses_payments(ret.refund_method.as_deref())
-    {
-        return Ok((Vec::new(), Decimal::ZERO));
+    if amount <= Decimal::ZERO {
+        return Ok((Vec::new(), Decimal::ZERO, ret.store_credit_id));
+    }
+    if ret.refund_method.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("store_credit")) {
+        if let Some(existing_id) = ret.store_credit_id {
+            return Ok((Vec::new(), Decimal::ZERO, Some(existing_id)));
+        }
+        let currency: CurrencyCode =
+            sqlx::query_scalar::<_, String>("SELECT currency FROM orders WHERE id = $1")
+                .bind(ret.order_id.into_uuid())
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_db_error)?
+                .and_then(|raw| raw.parse().ok())
+                .unwrap_or(CurrencyCode::USD);
+        let credit = super::store_credits::PgStoreCreditRepository::create_on(
+            conn,
+            CreateStoreCredit {
+                customer_id: ret.customer_id,
+                amount,
+                currency,
+                reason: StoreCreditReason::Return,
+                reference_id: Some(ret.id.to_string()),
+                note: Some(format!("Store credit for return {}", ret.id)),
+                expires_at: None,
+            },
+        )
+        .await?;
+        let credit_uuid = credit.id.into_uuid();
+        sqlx::query("UPDATE returns SET store_credit_id = $1 WHERE id = $2")
+            .bind(credit_uuid)
+            .bind(ret.id.into_uuid())
+            .execute(&mut *conn)
+            .await
+            .map_err(map_db_error)?;
+        return Ok((Vec::new(), Decimal::ZERO, Some(credit_uuid)));
+    }
+    if !UpdateReturn::refund_method_uses_payments(ret.refund_method.as_deref()) {
+        return Ok((Vec::new(), Decimal::ZERO, ret.store_credit_id));
     }
     // Lock the order's payments so the refund reservation cannot race another
     // refund of the same payment.
@@ -474,18 +518,17 @@ async fn settle_refund_pg(
         refund_ids.push(refund_id);
         remaining -= portion;
     }
-    Ok((refund_ids, remaining))
+    Ok((refund_ids, remaining, None))
 }
 
-/// Apply an update (field changes and/or a status transition) on the caller's
-/// transaction with every guard in force, returning the stored return. Every
-/// status write in this module goes through here.
-pub(crate) async fn apply_update_pg(
+/// Core transactional update + settlement body shared by [`apply_update_pg`]
+/// and the governed `returns.transition` kernel executor.
+pub(crate) async fn apply_update_inner_pg(
     conn: &mut PgConnection,
     id: Uuid,
     input: &UpdateReturn,
     now: DateTime<Utc>,
-) -> Result<Return> {
+) -> Result<(Return, serde_json::Value)> {
     let before = load_return_pg(conn, id, true).await?.ok_or(CommerceError::ReturnNotFound(id))?;
     let status_before = before.status;
     if status_before.is_terminal() {
@@ -544,7 +587,7 @@ pub(crate) async fn apply_update_pg(
         id: id.to_string(),
         expected_version: before.version,
     })?;
-    let ret = PgReturnRepository::row_to_return(updated, before.items.clone())?;
+    let mut ret = PgReturnRepository::row_to_return(updated, before.items.clone())?;
 
     let mut payload = serde_json::json!({
         "return_id": id.to_string(),
@@ -556,7 +599,11 @@ pub(crate) async fn apply_update_pg(
         "refund_method": ret.refund_method,
     });
     if transition == Some(ReturnStatus::Completed) {
-        let (refund_ids, uncovered) = settle_refund_pg(conn, &ret, now).await?;
+        let (refund_ids, uncovered, store_credit_id) = settle_refund_pg(conn, &ret, now).await?;
+        if let Some(sc_id) = store_credit_id {
+            ret.store_credit_id = Some(sc_id);
+            payload["store_credit_id"] = serde_json::json!(sc_id.to_string());
+        }
         let written_off: i64 =
             ret.undispositioned_items().map(|item| i64::from(item.quantity)).sum();
         payload["payment_refund_ids"] =
@@ -565,6 +612,19 @@ pub(crate) async fn apply_update_pg(
         payload["undispositioned_units"] = serde_json::json!(written_off);
     }
 
+    Ok((ret, payload))
+}
+
+/// Apply an update (field changes and/or a status transition) on the caller's
+/// transaction with every guard in force, returning the stored return. Every
+/// status write in this module goes through here.
+pub(crate) async fn apply_update_pg(
+    conn: &mut PgConnection,
+    id: Uuid,
+    input: &UpdateReturn,
+    now: DateTime<Utc>,
+) -> Result<Return> {
+    let (ret, payload) = apply_update_inner_pg(conn, id, input, now).await?;
     append_kernel_event_tx(
         conn,
         &KernelOutboxEvent::domain("returns.updated.v1", "return", id.to_string(), payload, None),
@@ -856,6 +916,8 @@ impl PgReturnRepository {
             idempotency_key,
             refund_amount,
             refund_method,
+            store_credit_id,
+            exchange_order_id,
             tracking_number,
             notes,
             version,
@@ -880,6 +942,8 @@ impl PgReturnRepository {
             idempotency_key,
             refund_amount,
             refund_method,
+            store_credit_id,
+            exchange_order_id,
             tracking_number,
             items,
             notes,

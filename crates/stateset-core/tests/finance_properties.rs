@@ -212,6 +212,7 @@ fn receipt_item(po_line_id: Uuid, received: Decimal) -> ReceiptItem {
         received_quantity: received,
         rejected_quantity: Decimal::ZERO,
         unit_cost: None,
+        allocated_landed_cost: Decimal::ZERO,
         lot_number: None,
         serial_numbers: None,
         expiration_date: None,

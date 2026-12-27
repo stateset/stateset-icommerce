@@ -2245,6 +2245,23 @@ impl PgKernelExecutor {
             tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
             return Ok(receipt);
         }
+        if returned.status.is_terminal() {
+            let message = format!(
+                "return {} is {}; terminal returns are immutable",
+                returned.id, returned.status
+            );
+            let mut receipt = rejected_receipt(
+                command,
+                Some(policy),
+                "commerce.invalid_return_status_transition",
+                &message,
+                RetryDisposition::Never,
+                "return",
+            );
+            append_receipt(tx.as_mut(), &request_hash, &mut receipt).await?;
+            tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+            return Ok(receipt);
+        }
         if !returned.status.can_transition_to(command.payload.status) {
             let message = format!(
                 "return cannot transition from {} to {}",
@@ -2262,6 +2279,24 @@ impl PgKernelExecutor {
             tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
             return Ok(receipt);
         }
+        if let Err(err) = returned.check_transition(command.payload.status, false) {
+            let error_code = if command.payload.status == stateset_core::ReturnStatus::Completed {
+                "commerce.return_disposition_required"
+            } else {
+                "commerce.return_already_dispositioned"
+            };
+            let mut receipt = rejected_receipt(
+                command,
+                Some(policy),
+                error_code,
+                &err.to_string(),
+                RetryDisposition::Never,
+                "return",
+            );
+            append_receipt(tx.as_mut(), &request_hash, &mut receipt).await?;
+            tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
+            return Ok(receipt);
+        }
         if command.mode == ExecutionMode::Preview {
             let mut receipt = preview_receipt(command, policy, "return");
             receipt.result = Some(returned);
@@ -2271,44 +2306,25 @@ impl PgKernelExecutor {
             tx.commit().await.map_err(|e| CommerceError::DatabaseError(e.to_string()))?;
             return Ok(receipt);
         }
-        let row = sqlx::query_as::<_, ReturnRow>(
-            "UPDATE returns SET status = $1, updated_at = $2, version = version + 1
-             WHERE id = $3 AND version = $4 RETURNING *",
+        let (result, payload) = super::returns::apply_update_inner_pg(
+            tx.as_mut(),
+            command.payload.return_id.into_uuid(),
+            &stateset_core::UpdateReturn {
+                status: Some(command.payload.status),
+                ..Default::default()
+            },
+            started_at,
         )
-        .bind(command.payload.status.to_string())
-        .bind(started_at)
-        .bind(command.payload.return_id.into_uuid())
-        .bind(version_before)
-        .fetch_optional(tx.as_mut())
-        .await
-        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?
-        .ok_or_else(|| CommerceError::VersionConflict {
-            entity: "return".into(),
-            id: command.payload.return_id.to_string(),
-            expected_version: version_before,
-        })?;
+        .await?;
         let mut event = KernelOutboxEvent::domain(
             "returns.updated.v1",
             "return",
             command.payload.return_id.to_string(),
-            serde_json::json!({"return_id": command.payload.return_id.to_string(), "status_before": returned.status.to_string(),
-                "status_after": command.payload.status.to_string(), "version_before": version_before, "version_after": version_before + 1,
-                "refund_amount": returned.refund_amount.map(|amount| amount.to_string())}),
+            payload,
             Some(command.idempotency_key.clone()),
         );
         attach_command_context(&mut event, command);
         append_kernel_event_tx(tx.as_mut(), &event).await?;
-        let items = sqlx::query_as::<_, ReturnItemRow>(
-            "SELECT * FROM return_items WHERE return_id = $1 ORDER BY id",
-        )
-        .bind(command.payload.return_id.into_uuid())
-        .fetch_all(tx.as_mut())
-        .await
-        .map_err(|e| CommerceError::DatabaseError(e.to_string()))?
-        .into_iter()
-        .map(PgReturnRepository::row_to_item)
-        .collect::<Result<Vec<_>>>()?;
-        let result = PgReturnRepository::row_to_return(row, items)?;
         let mut receipt = ExecutionReceipt {
             contract_version: stateset_core::KERNEL_CONTRACT_VERSION.into(),
             receipt_id: Uuid::new_v4(),

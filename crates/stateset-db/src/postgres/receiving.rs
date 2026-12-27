@@ -37,6 +37,9 @@ struct ReceiptRow {
     received_quantity: Decimal,
     pending_inspection_quantity: Decimal,
     put_away_quantity: Decimal,
+    freight_cost: Decimal,
+    duty_cost: Decimal,
+    other_landed_cost: Decimal,
     notes: Option<String>,
     created_by: Option<String>,
     created_at: DateTime<Utc>,
@@ -55,6 +58,7 @@ struct ReceiptItemRow {
     received_quantity: Decimal,
     rejected_quantity: Decimal,
     unit_cost: Option<Decimal>,
+    allocated_landed_cost: Decimal,
     lot_number: Option<String>,
     serial_numbers: Option<String>,
     expiration_date: Option<DateTime<Utc>>,
@@ -334,6 +338,9 @@ impl PgReceivingRepository {
             received_quantity,
             pending_inspection_quantity,
             put_away_quantity,
+            freight_cost,
+            duty_cost,
+            other_landed_cost,
             notes,
             created_by,
             created_at,
@@ -368,6 +375,9 @@ impl PgReceivingRepository {
             received_quantity,
             pending_inspection_quantity,
             put_away_quantity,
+            freight_cost,
+            duty_cost,
+            other_landed_cost,
             notes,
             created_by,
             created_at,
@@ -387,6 +397,7 @@ impl PgReceivingRepository {
             received_quantity,
             rejected_quantity,
             unit_cost,
+            allocated_landed_cost,
             lot_number,
             serial_numbers,
             expiration_date,
@@ -411,6 +422,7 @@ impl PgReceivingRepository {
             received_quantity,
             rejected_quantity,
             unit_cost,
+            allocated_landed_cost,
             lot_number,
             serial_numbers,
             expiration_date,
@@ -485,6 +497,93 @@ impl PgReceivingRepository {
         Ok(())
     }
 
+    async fn allocate_landed_costs_on(
+        conn: &mut sqlx::PgConnection,
+        receipt_id: Uuid,
+    ) -> Result<()> {
+        let (freight, duty, other): (Decimal, Decimal, Decimal) = sqlx::query_as(
+            "SELECT freight_cost, duty_cost, other_landed_cost FROM receipts WHERE id = $1",
+        )
+        .bind(receipt_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+        let total_landed = freight + duty + other;
+
+        let items: Vec<(Uuid, Decimal, Decimal, Decimal, Option<Decimal>)> = sqlx::query_as(
+            "SELECT id, expected_quantity, received_quantity, rejected_quantity, unit_cost
+             FROM receipt_items WHERE receipt_id = $1 ORDER BY line_number, id",
+        )
+        .bind(receipt_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+
+        if items.is_empty() {
+            return Ok(());
+        }
+        if total_landed <= Decimal::ZERO {
+            sqlx::query("UPDATE receipt_items SET allocated_landed_cost = 0 WHERE receipt_id = $1")
+                .bind(receipt_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(map_db_error)?;
+            return Ok(());
+        }
+
+        let any_received = items.iter().any(|(_, _, rcv, _, _)| *rcv > Decimal::ZERO);
+        let eff_qtys: Vec<Decimal> = items
+            .iter()
+            .map(|(_, exp, rcv, rej, _)| {
+                if any_received {
+                    (*rcv - *rej).max(Decimal::ZERO)
+                } else {
+                    (*exp).max(Decimal::ZERO)
+                }
+            })
+            .collect();
+        let value_weights: Vec<Decimal> = items
+            .iter()
+            .zip(&eff_qtys)
+            .map(|((_, _, _, _, cost), qty)| {
+                *qty * cost.unwrap_or(Decimal::ZERO).max(Decimal::ZERO)
+            })
+            .collect();
+        let value_sum: Decimal = value_weights.iter().copied().sum();
+        let weights = if value_sum > Decimal::ZERO { value_weights } else { eff_qtys };
+        let weight_sum: Decimal = weights.iter().copied().sum();
+
+        if weight_sum <= Decimal::ZERO {
+            sqlx::query("UPDATE receipt_items SET allocated_landed_cost = 0 WHERE receipt_id = $1")
+                .bind(receipt_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(map_db_error)?;
+            return Ok(());
+        }
+
+        let last_positive_idx = weights.iter().rposition(|w| *w > Decimal::ZERO);
+        let mut allocated_so_far = Decimal::ZERO;
+        for (idx, ((item_id, _, _, _, _), weight)) in items.iter().zip(&weights).enumerate() {
+            let share = if *weight <= Decimal::ZERO {
+                Decimal::ZERO
+            } else if Some(idx) == last_positive_idx {
+                (total_landed - allocated_so_far).max(Decimal::ZERO)
+            } else {
+                let s = (total_landed * *weight / weight_sum).round_dp(4);
+                allocated_so_far += s;
+                s
+            };
+            sqlx::query("UPDATE receipt_items SET allocated_landed_cost = $1 WHERE id = $2")
+                .bind(share)
+                .bind(item_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(map_db_error)?;
+        }
+        Ok(())
+    }
+
     /// Error for a guarded receipt write that matched no row: `NotFound` when
     /// the receipt is gone, otherwise the `ValidationError` callers already
     /// expect, built from the status that actually blocked the write.
@@ -541,12 +640,62 @@ impl PgReceivingRepository {
         tx: &mut sqlx::Transaction<'_, Postgres>,
         input: CreateReceipt,
     ) -> Result<Receipt> {
+        let mut initial_freight = Decimal::ZERO;
         if input.reference_type.as_deref() == Some("purchase_order") {
             let po = input.reference_id.ok_or_else(|| {
                 CommerceError::ValidationError("PO receipt requires a purchase order ID".into())
             })?;
             let outstanding = Self::po_receipt_tx(tx, po, input.warehouse_id).await?;
             crate::po_receipt::validate(&input, &outstanding)?;
+
+            let po_shipping: Decimal =
+                sqlx::query_scalar("SELECT shipping_cost FROM purchase_orders WHERE id = $1")
+                    .bind(po)
+                    .fetch_one(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            if po_shipping > Decimal::ZERO {
+                let already_allocated: Decimal = sqlx::query_scalar(
+                    "SELECT COALESCE(SUM(freight_cost), 0) FROM receipts WHERE reference_type = 'purchase_order' AND reference_id = $1 AND status != 'cancelled'",
+                )
+                .bind(po)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+                let remaining_freight = (po_shipping - already_allocated).max(Decimal::ZERO);
+                if remaining_freight > Decimal::ZERO {
+                    let outstanding_qty: Decimal =
+                        outstanding.items.iter().map(|i| i.expected_quantity).sum();
+                    let this_qty: Decimal = input.items.iter().map(|i| i.expected_quantity).sum();
+                    if this_qty >= outstanding_qty {
+                        initial_freight = remaining_freight;
+                    } else {
+                        let po_rows: Vec<(Decimal, Decimal)> = sqlx::query_as(
+                            "SELECT quantity_ordered, unit_cost FROM purchase_order_items WHERE purchase_order_id = $1",
+                        )
+                        .bind(po)
+                        .fetch_all(tx.as_mut())
+                        .await
+                        .map_err(map_db_error)?;
+                        let po_total_value: Decimal = po_rows.iter().map(|(q, c)| *q * *c).sum();
+                        let po_total_qty: Decimal = po_rows.iter().map(|(q, _)| *q).sum();
+                        let this_value: Decimal = input
+                            .items
+                            .iter()
+                            .map(|i| i.expected_quantity * i.unit_cost.unwrap_or(Decimal::ZERO))
+                            .sum();
+                        let share = if po_total_value > Decimal::ZERO && this_value > Decimal::ZERO
+                        {
+                            (po_shipping * this_value / po_total_value).round_dp(4)
+                        } else if po_total_qty > Decimal::ZERO {
+                            (po_shipping * this_qty / po_total_qty).round_dp(4)
+                        } else {
+                            Decimal::ZERO
+                        };
+                        initial_freight = share.min(remaining_freight);
+                    }
+                }
+            }
         } else if input.items.iter().any(|line| line.po_line_id.is_some()) {
             return Err(CommerceError::ValidationError(
                 "PO lines require a purchase_order receipt reference".into(),
@@ -564,8 +713,8 @@ impl PgReceivingRepository {
             INSERT INTO receipts (
                 id, receipt_number, receipt_type, status, reference_type, reference_id,
                 supplier_id, warehouse_id, carrier, tracking_number, expected_date, expected_quantity,
-                notes, created_by, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15)
+                freight_cost, duty_cost, other_landed_cost, notes, created_by, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,0,0,$14,$15,$16,$16)
             "#,
         )
         .bind(id)
@@ -580,6 +729,7 @@ impl PgReceivingRepository {
         .bind(&input.tracking_number)
         .bind(input.expected_date)
         .bind(expected_total)
+        .bind(initial_freight)
         .bind(&input.notes)
         .bind(&input.created_by)
         .bind(now)
@@ -612,6 +762,10 @@ impl PgReceivingRepository {
             .execute(tx.as_mut())
             .await
             .map_err(map_db_error)?;
+        }
+
+        if initial_freight > Decimal::ZERO {
+            Self::allocate_landed_costs_on(tx.as_mut(), id).await?;
         }
 
         super::kernel_outbox::record_outbox_fact(
@@ -667,14 +821,48 @@ impl PgReceivingRepository {
 
     pub async fn update_receipt_async(&self, id: Uuid, input: UpdateReceipt) -> Result<Receipt> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        for (label, value) in [
+            ("freight_cost", input.freight_cost),
+            ("duty_cost", input.duty_cost),
+            ("other_landed_cost", input.other_landed_cost),
+        ] {
+            if value.is_some_and(|v| v < Decimal::ZERO) {
+                return Err(CommerceError::ValidationError(format!(
+                    "Receipt {label} cannot be negative"
+                )));
+            }
+        }
+        let existing_row =
+            sqlx::query_as::<_, ReceiptRow>("SELECT * FROM receipts WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(tx.as_mut())
+                .await
+                .map_err(map_db_error)?
+                .ok_or(CommerceError::NotFound)?;
+        let existing = Self::row_to_receipt(existing_row)?;
+        let new_freight = input.freight_cost.unwrap_or(existing.freight_cost);
+        let new_duty = input.duty_cost.unwrap_or(existing.duty_cost);
+        let new_other = input.other_landed_cost.unwrap_or(existing.other_landed_cost);
+        let landed_changed = new_freight != existing.freight_cost
+            || new_duty != existing.duty_cost
+            || new_other != existing.other_landed_cost;
+        if landed_changed && existing.put_away_quantity > Decimal::ZERO {
+            return Err(CommerceError::Conflict(
+                "Cannot modify landed costs after put-away has posted stock".into(),
+            ));
+        }
+
         let row = sqlx::query_as::<_, ReceiptRow>(
             r#"
             UPDATE receipts SET
                 carrier = COALESCE($1, carrier),
                 tracking_number = COALESCE($2, tracking_number),
                 expected_date = COALESCE($3, expected_date),
-                notes = COALESCE($4, notes)
-            WHERE id = $5
+                notes = COALESCE($4, notes),
+                freight_cost = $5,
+                duty_cost = $6,
+                other_landed_cost = $7
+            WHERE id = $8
             RETURNING *
             "#,
         )
@@ -682,11 +870,17 @@ impl PgReceivingRepository {
         .bind(input.tracking_number)
         .bind(input.expected_date)
         .bind(input.notes)
+        .bind(new_freight)
+        .bind(new_duty)
+        .bind(new_other)
         .bind(id)
         .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?
         .ok_or(CommerceError::NotFound)?;
+        if landed_changed {
+            Self::allocate_landed_costs_on(tx.as_mut(), id).await?;
+        }
         let updated = Self::row_to_receipt(row)?;
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -912,6 +1106,11 @@ impl PgReceivingRepository {
                     "Rejected quantity cannot be negative".into(),
                 ));
             }
+            if reject_qty > line.quantity_received {
+                return Err(CommerceError::ValidationError(
+                    "Rejected quantity cannot exceed received quantity".into(),
+                ));
+            }
 
             // Locked read of the line, scoped by `receipt_id` so a line
             // belonging to another receipt cannot be received through this one.
@@ -948,8 +1147,9 @@ impl PgReceivingRepository {
                 super::receipt_serials::register(tx, line, input.received_by.as_deref(), now)
                     .await?;
 
+            let new_accepted = (new_received - new_rejected).max(Decimal::ZERO);
             let new_status = if new_received >= expected {
-                "received"
+                if new_accepted.is_zero() { "rejected" } else { "received" }
             } else if new_received > Decimal::ZERO {
                 "partially_received"
             } else {
@@ -982,15 +1182,28 @@ impl PgReceivingRepository {
             .map_err(map_db_error)?;
         }
 
-        let (reference_type, reference_id): (Option<String>, Option<Uuid>) =
-            sqlx::query_as("SELECT reference_type, reference_id FROM receipts WHERE id = $1")
-                .bind(receipt_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
+        let (reference_type, reference_id, put_away_qty, freight, duty, other): (
+            Option<String>,
+            Option<Uuid>,
+            Decimal,
+            Decimal,
+            Decimal,
+            Decimal,
+        ) = sqlx::query_as(
+            "SELECT reference_type, reference_id, put_away_quantity, freight_cost, duty_cost, other_landed_cost FROM receipts WHERE id = $1",
+        )
+        .bind(receipt_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
         if reference_type.as_deref() == Some("purchase_order") {
             let mut items = Vec::new();
             for line in &input.items {
+                let accepted_qty =
+                    line.quantity_received - line.quantity_rejected.unwrap_or(Decimal::ZERO);
+                if accepted_qty <= Decimal::ZERO {
+                    continue;
+                }
                 let po_line: Option<Uuid> = sqlx::query_scalar(
                     "SELECT po_line_id FROM receipt_items WHERE id = $1 AND receipt_id = $2",
                 )
@@ -1006,20 +1219,25 @@ impl PgReceivingRepository {
                 })?;
                 items.push(stateset_core::ReceivePurchaseOrderItem {
                     item_id,
-                    quantity_received: line.quantity_received,
+                    quantity_received: accepted_qty,
                     notes: line.notes.clone(),
                 });
             }
-            let po = reference_id.ok_or_else(|| {
-                CommerceError::ValidationError("PO receipt is missing its PO reference".into())
-            })?;
-            super::purchase_orders::PgPurchaseOrderRepository::receive_quantities_tx(
-                tx, po, &items,
-            )
-            .await?;
+            if !items.is_empty() {
+                let po = reference_id.ok_or_else(|| {
+                    CommerceError::ValidationError("PO receipt is missing its PO reference".into())
+                })?;
+                super::purchase_orders::PgPurchaseOrderRepository::receive_quantities_tx(
+                    tx, po, &items,
+                )
+                .await?;
+            }
         }
 
         Self::update_receipt_totals(tx.as_mut(), receipt_id).await?;
+        if put_away_qty.is_zero() && (freight + duty + other) > Decimal::ZERO {
+            Self::allocate_landed_costs_on(tx.as_mut(), receipt_id).await?;
+        }
 
         let row = sqlx::query_as::<_, ReceiptRow>("SELECT * FROM receipts WHERE id = $1")
             .bind(receipt_id)
@@ -1096,6 +1314,9 @@ impl PgReceivingRepository {
             .await
             .map_err(map_db_error)?;
         let completed = Self::row_to_receipt(row)?;
+        if completed.put_away_quantity.is_zero() && completed.total_landed_cost() > Decimal::ZERO {
+            Self::allocate_landed_costs_on(tx.as_mut(), id).await?;
+        }
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
             crate::kernel_outbox::RecordedFact {
@@ -1253,8 +1474,8 @@ impl PgReceivingRepository {
 
         // Ownership first, as on SQLite: the lot lookup below is scoped to the
         // receipt and would report a foreign line as missing.
-        let (owner, received): (Uuid, Decimal) = sqlx::query_as(
-            "SELECT receipt_id, received_quantity FROM receipt_items WHERE id = $1 FOR UPDATE",
+        let (owner, received, rejected): (Uuid, Decimal, Decimal) = sqlx::query_as(
+            "SELECT receipt_id, received_quantity, rejected_quantity FROM receipt_items WHERE id = $1 FOR UPDATE",
         )
         .bind(item_id)
         .fetch_optional(tx.as_mut())
@@ -1267,6 +1488,7 @@ impl PgReceivingRepository {
                 input.receipt_id
             )));
         }
+        let accepted = (received - rejected).max(Decimal::ZERO);
         let lot_id =
             Self::receipt_lot_pg(tx.as_mut(), input.receipt_id, item_id, &input.sku, input.lot_id)
                 .await?;
@@ -1280,11 +1502,11 @@ impl PgReceivingRepository {
         .await
         .map_err(map_db_error)?;
 
-        if planned + input.quantity > received {
+        if planned + input.quantity > accepted {
             return Err(CommerceError::ValidationError(format!(
-                "Cannot put away {} of receipt item {item_id}: {received} received, {planned} already planned, {} available",
+                "Cannot put away {} of receipt item {item_id}: {received} received, {rejected} rejected ({accepted} accepted), {planned} already planned, {} available",
                 input.quantity,
-                received - planned
+                accepted - planned
             )));
         }
 

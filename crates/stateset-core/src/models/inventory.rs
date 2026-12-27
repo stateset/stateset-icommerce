@@ -37,6 +37,16 @@ pub struct InventoryBalance {
     pub updated_at: DateTime<Utc>,
 }
 
+impl InventoryBalance {
+    /// Quantity available for automated order allocation while preserving
+    /// the configured `safety_stock` buffer.
+    #[must_use]
+    pub fn allocatable_above_safety_stock(&self) -> Decimal {
+        let buffer = self.safety_stock.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
+        (self.quantity_available - buffer).max(Decimal::ZERO)
+    }
+}
+
 /// Inventory transaction (audit trail)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InventoryTransaction {

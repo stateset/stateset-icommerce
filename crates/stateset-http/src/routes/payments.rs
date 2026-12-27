@@ -8,8 +8,8 @@ use axum::{
 };
 
 use crate::dto::{
-    CreatePaymentRequest, CreateRefundRequest, PaymentFilterParams, PaymentListResponse,
-    PaymentResponse, finalize_page, overfetch_limit,
+    CompletePaymentRequest, CreatePaymentRequest, CreateRefundRequest, PaymentFilterParams,
+    PaymentListResponse, PaymentResponse, finalize_page, overfetch_limit,
 };
 use crate::error::{ErrorBody, HttpError};
 use crate::state::{AppState, tenant_id_from_headers};
@@ -19,6 +19,7 @@ use stateset_core::{
     PaymentMethodType, PaymentTransactionStatus,
 };
 use std::str::FromStr;
+use uuid::Uuid;
 
 /// Build the payments sub-router.
 pub fn router() -> Router<AppState> {
@@ -26,7 +27,9 @@ pub fn router() -> Router<AppState> {
         .route("/payments", post(create_payment).get(list_payments))
         .route("/payments/{id}", get(get_payment))
         .route("/payments/{id}/complete", post(complete_payment))
+        .route("/payments/{id}/cancel", post(cancel_payment))
         .route("/payments/{id}/refund", post(create_refund))
+        .route("/payments/{id}/refunds/{refund_id}/complete", post(complete_refund))
 }
 
 /// `GET /api/v1/payments/:id`
@@ -241,22 +244,51 @@ pub(crate) async fn create_payment(
     path = "/api/v1/payments/{id}/complete",
     tag = "payments",
     params(("id" = String, Path, description = "Payment ID (UUID)")),
+    request_body = Option<CompletePaymentRequest>,
     responses(
-        (status = 200, description = "Payment marked as completed", body = PaymentResponse),
+        (status = 200, description = "Payment captured (full or partial)", body = PaymentResponse),
+        (status = 400, description = "Invalid capture amount", body = ErrorBody),
         (status = 404, description = "Payment not found", body = ErrorBody),
     )
 )]
-#[tracing::instrument(skip(state, headers))]
+#[tracing::instrument(skip(state, headers, body))]
 pub(crate) async fn complete_payment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<PaymentId>,
+    body: Option<Json<CompletePaymentRequest>>,
+) -> Result<Json<PaymentResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let amount = body.and_then(|Json(req)| req.amount);
+    let payment = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            Ok(commerce.payments().capture(id, amount)?)
+        })
+        .await?;
+    Ok(Json(PaymentResponse::from(payment)))
+}
+
+/// `POST /api/v1/payments/:id/cancel`
+#[utoipa::path(
+    post,
+    path = "/api/v1/payments/{id}/cancel",
+    tag = "payments",
+    params(("id" = String, Path, description = "Payment ID (UUID)")),
+    responses(
+        (status = 200, description = "Unsettled payment authorization cancelled/voided", body = PaymentResponse),
+        (status = 404, description = "Payment not found", body = ErrorBody),
+        (status = 409, description = "Payment cannot be cancelled in its current status", body = ErrorBody),
+    )
+)]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn cancel_payment(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<PaymentId>,
 ) -> Result<Json<PaymentResponse>, HttpError> {
     let tenant_id = tenant_id_from_headers(&headers);
     let payment = state
-        .run_blocking(tenant_id.as_deref(), move |commerce| {
-            Ok(commerce.payments().mark_completed(id)?)
-        })
+        .run_blocking(tenant_id.as_deref(), move |commerce| Ok(commerce.payments().cancel(id)?))
         .await?;
     Ok(Json(PaymentResponse::from(payment)))
 }
@@ -306,6 +338,48 @@ pub(crate) async fn create_refund(
         })
         .await?;
     Ok((StatusCode::CREATED, Json(PaymentResponse::from(payment))))
+}
+
+/// `POST /api/v1/payments/:id/refunds/:refund_id/complete`
+#[utoipa::path(
+    post,
+    path = "/api/v1/payments/{id}/refunds/{refund_id}/complete",
+    tag = "payments",
+    params(
+        ("id" = String, Path, description = "Payment ID (UUID)"),
+        ("refund_id" = String, Path, description = "Refund ID (UUID)"),
+    ),
+    responses(
+        (status = 200, description = "Refund completed and payment balance updated", body = PaymentResponse),
+        (status = 404, description = "Payment or refund not found", body = ErrorBody),
+    )
+)]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn complete_refund(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, refund_id)): Path<(PaymentId, Uuid)>,
+) -> Result<Json<PaymentResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    let payment = state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            let refund = commerce
+                .payments()
+                .get_refund(refund_id)?
+                .ok_or_else(|| HttpError::NotFound(format!("Refund {refund_id} not found")))?;
+            if refund.payment_id != id {
+                return Err(HttpError::NotFound(format!(
+                    "Refund {refund_id} does not belong to payment {id}"
+                )));
+            }
+            commerce.payments().complete_refund(refund_id)?;
+            commerce
+                .payments()
+                .get(id)?
+                .ok_or_else(|| HttpError::NotFound(format!("Payment {id} not found")))
+        })
+        .await?;
+    Ok(Json(PaymentResponse::from(payment)))
 }
 
 #[cfg(test)]

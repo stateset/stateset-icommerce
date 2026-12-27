@@ -125,6 +125,34 @@ pub fn resumed_schedule(
     }
 }
 
+/// Exact-decimal proration delta for changing a subscription plan mid-period.
+///
+/// Computes `(new_price - old_price) * (remaining_secs / total_secs)` rounded to
+/// the currency's minor unit (`currency.decimal_places()`). Positive for an
+/// upgrade (additional charge), negative for a downgrade (credit), and `0` if
+/// the billing period is invalid or has already elapsed.
+#[must_use]
+pub fn prorated_plan_delta(
+    old_price: Decimal,
+    new_price: Decimal,
+    period_start: DateTime<Utc>,
+    period_end: DateTime<Utc>,
+    now: DateTime<Utc>,
+    currency: CurrencyCode,
+) -> Decimal {
+    let total_secs = (period_end - period_start).num_seconds();
+    if total_secs <= 0 || now >= period_end {
+        return Decimal::ZERO;
+    }
+    let remaining_secs = (period_end - now).num_seconds().clamp(0, total_secs);
+    let diff = new_price - old_price;
+    if diff.is_zero() || remaining_secs == 0 {
+        return Decimal::ZERO;
+    }
+    (diff * Decimal::from(remaining_secs) / Decimal::from(total_secs))
+        .round_dp(u32::from(currency.decimal_places()))
+}
+
 /// Status of a subscription
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Display, EnumString,
@@ -448,6 +476,9 @@ pub struct Subscription {
     pub subscription_number: String,
     pub customer_id: CustomerId,
     pub plan_id: Uuid,
+    /// Deferred plan change scheduled to take effect at the next renewal, if any.
+    #[serde(default)]
+    pub pending_plan_id: Option<Uuid>,
     /// Snapshot of plan name at time of subscription
     pub plan_name: String,
     pub status: SubscriptionStatus,

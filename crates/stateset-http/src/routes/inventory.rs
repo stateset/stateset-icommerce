@@ -44,6 +44,7 @@ pub fn router() -> Router<AppState> {
         .route("/inventory/reservations/{reservation_id}", get(get_reservation))
         .route("/inventory/reservations/{reservation_id}/release", post(release_reservation))
         .route("/inventory/reservations/{reservation_id}/confirm", post(confirm_reservation))
+        .route("/inventory/orders/{id}/fulfill-stock", post(fulfill_order_stock))
         .route("/inventory/sweeps/run", post(run_sweeps))
         .route("/inventory/{sku}", get(get_stock))
         .route("/inventory/{sku}/adjust", post(adjust_stock))
@@ -471,6 +472,46 @@ pub(crate) async fn expire_reservations(
         .await
 }
 
+/// Response for `POST /api/v1/inventory/orders/{id}/fulfill-stock`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct FulfillOrderStockResponse {
+    /// Order ID whose confirmed stock reservations were posted.
+    pub order_id: Uuid,
+    /// Always `"fulfilled"` on success (idempotent).
+    pub status: String,
+}
+
+/// `POST /api/v1/inventory/orders/:id/fulfill-stock`
+///
+/// Idempotently post physical stock deduction and COGS for any remaining
+/// confirmed reservations on a partially shipped, shipped, or delivered order.
+#[utoipa::path(
+    post,
+    operation_id = "inventory_order_fulfill_stock",
+    path = "/api/v1/inventory/orders/{id}/fulfill-stock",
+    tag = "inventory",
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 200, description = "Order stock posted (idempotent)", body = FulfillOrderStockResponse),
+        (status = 404, description = "Order not found", body = ErrorBody),
+        (status = 409, description = "Order is not shipped or partially shipped", body = ErrorBody),
+    )
+)]
+#[tracing::instrument(skip(state, headers))]
+pub(crate) async fn fulfill_order_stock(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<FulfillOrderStockResponse>, HttpError> {
+    let tenant_id = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tenant_id.as_deref(), move |commerce| {
+            commerce.inventory().fulfill_order_stock(id)?;
+            Ok(Json(FulfillOrderStockResponse { order_id: id, status: "fulfilled".into() }))
+        })
+        .await
+}
+
 /// `POST /api/v1/inventory/sweeps/run`
 ///
 /// Run both engine sweeps — stock holds (inventory reservations + backorder
@@ -831,7 +872,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = json_of(resp).await;
         let sweeps = body["sweeps"].as_array().expect("sweeps");
-        assert_eq!(sweeps.len(), 2, "both engine sweeps must run: {body}");
+        assert_eq!(sweeps.len(), 3, "all three engine sweeps must run: {body}");
         let reservation = sweeps
             .iter()
             .find(|s| s["job"] == "reservation_sweep")
@@ -844,6 +885,12 @@ mod tests {
             .expect("the traceability sweep must be reported");
         assert_eq!(traceability["ok"], true, "{body}");
         assert!(traceability["reclaimed"]["lots_expired"].is_number());
+        let billing = sweeps
+            .iter()
+            .find(|s| s["job"] == "billing_tick")
+            .expect("the billing tick sweep must be reported");
+        assert_eq!(billing["ok"], true, "{body}");
+        assert!(billing["reclaimed"]["claimed"].is_number());
 
         assert_eq!(
             state.commerce().inventory().get_stock("RES-SWEEP").unwrap().unwrap().total_available,

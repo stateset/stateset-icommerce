@@ -75,6 +75,11 @@ fn status(decision: ProviderDecision) -> RouteCardOutput {
             action_url,
             ..Default::default()
         },
+        ProviderDecision::Voided { reference } => RouteCardOutput {
+            state: "voided".to_string(),
+            reference: Some(reference),
+            ..Default::default()
+        },
         ProviderDecision::Declined { code, message } => RouteCardOutput {
             state: "declined".to_string(),
             code: Some(code),

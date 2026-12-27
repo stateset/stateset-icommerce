@@ -238,6 +238,16 @@ impl AsyncFixedAssets {
     pub async fn post_depreciation(&self, id: Uuid, periods: u32) -> Result<FixedAsset> {
         self.db.fixed_assets().post_depreciation_async(id, periods).await
     }
+
+    /// Post usage-based depreciation for a `UnitsOfProduction` asset.
+    pub async fn post_usage_depreciation(
+        &self,
+        id: Uuid,
+        units: Decimal,
+        period_end: NaiveDate,
+    ) -> Result<FixedAsset> {
+        self.db.fixed_assets().post_usage_depreciation_async(id, units, period_end).await
+    }
 }
 
 // ============================================================================
@@ -303,5 +313,29 @@ impl AsyncRevenueRecognition {
         through: NaiveDate,
     ) -> Result<RevenueSchedule> {
         self.db.revenue_recognition().recognize_period_async(obligation_id, through).await
+    }
+
+    /// Recognize a milestone achievement on a `Milestone` obligation.
+    pub async fn recognize_milestone(
+        &self,
+        obligation_id: Uuid,
+        amount: Decimal,
+        achieved_date: NaiveDate,
+        description: Option<&str>,
+    ) -> Result<RevenueSchedule> {
+        self.db
+            .revenue_recognition()
+            .recognize_milestone_async(obligation_id, amount, achieved_date, description)
+            .await
+    }
+
+    /// Cancel a revenue contract with schedule and GL cleanup.
+    pub async fn cancel_contract(
+        &self,
+        id: Uuid,
+        cancellation_date: NaiveDate,
+        reason: Option<&str>,
+    ) -> Result<RevenueContract> {
+        self.db.revenue_recognition().cancel_contract_async(id, cancellation_date, reason).await
     }
 }

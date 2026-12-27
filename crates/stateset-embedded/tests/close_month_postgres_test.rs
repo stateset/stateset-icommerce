@@ -350,7 +350,7 @@ fn pg_close_month_fail_on_warnings_refuses_before_writing_anything() {
     // Lenient mode on the same period collects the warning and still closes.
     let report = commerce
         .general_ledger()
-        .close_month(period_id, CloseMonthOptions::default())
+        .close_month(period_id, CloseMonthOptions { fail_on_warnings: false, ..Default::default() })
         .expect("lenient close proceeds on postgres");
     assert_eq!(report.depreciation.failed_item_count, 1);
     assert_eq!(report.total_warnings(), 1);

@@ -47,6 +47,71 @@ fn to_rusqlite(e: CommerceError) -> rusqlite::Error {
 }
 
 impl SqlitePurchaseOrderRepository {
+    fn validate_po_header_amounts(
+        tax_amount: Decimal,
+        shipping_cost: Decimal,
+        discount_amount: Decimal,
+    ) -> Result<()> {
+        if tax_amount < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Purchase order tax amount cannot be negative".into(),
+            ));
+        }
+        if shipping_cost < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Purchase order shipping cost cannot be negative".into(),
+            ));
+        }
+        if discount_amount < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Purchase order discount amount cannot be negative".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_po_item(item: &CreatePurchaseOrderItem) -> Result<Decimal> {
+        if item.sku.trim().is_empty() {
+            return Err(CommerceError::ValidationError(
+                "Purchase order item SKU cannot be empty".into(),
+            ));
+        }
+        if item.name.trim().is_empty() {
+            return Err(CommerceError::ValidationError(
+                "Purchase order item name cannot be empty".into(),
+            ));
+        }
+        if item.quantity <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Purchase order item quantity must be greater than zero".into(),
+            ));
+        }
+        if item.unit_cost < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Purchase order item unit cost cannot be negative".into(),
+            ));
+        }
+        let tax = item.tax_amount.unwrap_or_default();
+        let discount = item.discount_amount.unwrap_or_default();
+        if tax < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Purchase order item tax amount cannot be negative".into(),
+            ));
+        }
+        if discount < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Purchase order item discount amount cannot be negative".into(),
+            ));
+        }
+        let line_total = item.quantity * item.unit_cost - discount + tax;
+        if line_total < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Purchase order item line total cannot be negative".into(),
+            ));
+        }
+        Ok(line_total)
+    }
+
     pub(super) fn create_supplier_tx(
         tx: &rusqlite::Transaction<'_>,
         input: CreateSupplier,
@@ -108,6 +173,14 @@ impl SqlitePurchaseOrderRepository {
         tx: &rusqlite::Transaction<'_>,
         input: CreatePurchaseOrder,
     ) -> Result<PurchaseOrder> {
+        let header_tax = input.tax_amount.unwrap_or_default();
+        let header_shipping = input.shipping_cost.unwrap_or_default();
+        let header_discount = input.discount_amount.unwrap_or_default();
+        Self::validate_po_header_amounts(header_tax, header_shipping, header_discount)?;
+        for item in &input.items {
+            Self::validate_po_item(item)?;
+        }
+
         // Get supplier for defaults
         let supplier =
             Self::get_supplier_with_conn(tx, input.supplier_id)?.ok_or(CommerceError::NotFound)?;
@@ -393,6 +466,49 @@ impl SqlitePurchaseOrderRepository {
             )
             .map_err(map_db_error)?;
 
+        if matches!(po.status, PurchaseOrderStatus::Completed | PurchaseOrderStatus::Cancelled) {
+            return Err(CommerceError::Conflict(format!(
+                "Cannot update purchase order in '{}' status",
+                po.status
+            )));
+        }
+
+        let new_tax = input.tax_amount.unwrap_or(po.tax_amount);
+        let new_shipping = input.shipping_cost.unwrap_or(po.shipping_cost);
+        let new_discount = input.discount_amount.unwrap_or(po.discount_amount);
+        Self::validate_po_header_amounts(new_tax, new_shipping, new_discount)?;
+
+        let modifies_commercial_terms = input.tax_amount.is_some_and(|v| v != po.tax_amount)
+            || input.shipping_cost.is_some_and(|v| v != po.shipping_cost)
+            || input.discount_amount.is_some_and(|v| v != po.discount_amount)
+            || input.payment_terms.is_some_and(|v| v != po.payment_terms)
+            || input
+                .ship_to_address
+                .as_ref()
+                .is_some_and(|v| Some(v) != po.ship_to_address.as_ref())
+            || input.ship_to_city.as_ref().is_some_and(|v| Some(v) != po.ship_to_city.as_ref())
+            || input.ship_to_state.as_ref().is_some_and(|v| Some(v) != po.ship_to_state.as_ref())
+            || input
+                .ship_to_postal_code
+                .as_ref()
+                .is_some_and(|v| Some(v) != po.ship_to_postal_code.as_ref())
+            || input
+                .ship_to_country
+                .as_ref()
+                .is_some_and(|v| Some(v) != po.ship_to_country.as_ref());
+
+        if modifies_commercial_terms
+            && !matches!(
+                po.status,
+                PurchaseOrderStatus::Draft | PurchaseOrderStatus::PendingApproval
+            )
+        {
+            return Err(CommerceError::Conflict(format!(
+                "Cannot modify commercial terms or shipping destination of purchase order in '{}' status; only draft or pending approval orders may change financial terms",
+                po.status
+            )));
+        }
+
         tx.execute(
             "UPDATE purchase_orders SET expected_date = ?, ship_to_address = ?, ship_to_city = ?,
              ship_to_state = ?, ship_to_postal_code = ?, ship_to_country = ?, payment_terms = ?,
@@ -409,9 +525,9 @@ impl SqlitePurchaseOrderRepository {
                 input.ship_to_postal_code.or(po.ship_to_postal_code),
                 input.ship_to_country.or(po.ship_to_country),
                 input.payment_terms.unwrap_or(po.payment_terms).to_string(),
-                input.tax_amount.unwrap_or(po.tax_amount).to_string(),
-                input.shipping_cost.unwrap_or(po.shipping_cost).to_string(),
-                input.discount_amount.unwrap_or(po.discount_amount).to_string(),
+                new_tax.to_string(),
+                new_shipping.to_string(),
+                new_discount.to_string(),
                 input.notes.or(po.notes),
                 input.supplier_notes.or(po.supplier_notes),
                 input.supplier_reference.or(po.supplier_reference),
@@ -446,10 +562,9 @@ impl SqlitePurchaseOrderRepository {
         item: CreatePurchaseOrderItem,
     ) -> Result<PurchaseOrderItem> {
         Self::require_editable(tx, po_id)?;
+        let line_total = Self::validate_po_item(&item)?;
         let id = Uuid::new_v4();
         let now = chrono::Utc::now();
-        let line_total = item.quantity * item.unit_cost - item.discount_amount.unwrap_or_default()
-            + item.tax_amount.unwrap_or_default();
 
         tx.execute(
             "INSERT INTO purchase_order_items (id, purchase_order_id, product_id, sku, name,
@@ -512,8 +627,7 @@ impl SqlitePurchaseOrderRepository {
         item: CreatePurchaseOrderItem,
     ) -> Result<PurchaseOrderItem> {
         let now = chrono::Utc::now();
-        let line_total = item.quantity * item.unit_cost - item.discount_amount.unwrap_or_default()
-            + item.tax_amount.unwrap_or_default();
+        let line_total = Self::validate_po_item(&item)?;
 
         let po_id: String = tx
             .query_row(

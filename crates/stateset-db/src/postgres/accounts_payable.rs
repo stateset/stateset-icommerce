@@ -301,11 +301,13 @@ impl PgAccountsPayableRepository {
         tx: &mut sqlx::Transaction<'_, Postgres>,
         bill_id: Uuid,
     ) -> Result<()> {
-        sqlx::query("SELECT id FROM ap_bills WHERE id=$1 FOR UPDATE")
-            .bind(bill_id)
-            .fetch_one(tx.as_mut())
-            .await
-            .map_err(map_db_error)?;
+        let (shipping_amount, discount_amount): (Decimal, Decimal) = sqlx::query_as(
+            "SELECT shipping_amount, discount_amount FROM ap_bills WHERE id=$1 FOR UPDATE",
+        )
+        .bind(bill_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
         let (subtotal, tax_amount): (Decimal, Decimal) = sqlx::query_as(
             "SELECT COALESCE(SUM(amount), 0), COALESCE(SUM(tax_amount), 0)
              FROM ap_bill_items
@@ -316,7 +318,7 @@ impl PgAccountsPayableRepository {
         .await
         .map_err(map_db_error)?;
 
-        let total = subtotal + tax_amount;
+        let total = subtotal + tax_amount + shipping_amount - discount_amount;
 
         let (amount_paid,): (Decimal,) = sqlx::query_as(
             "SELECT COALESCE(SUM(a.amount), 0)
@@ -361,10 +363,84 @@ impl PgAccountsPayableRepository {
         Ok(result)
     }
 
+    fn validate_bill_item(item: &CreateBillItem) -> Result<()> {
+        if item.description.trim().is_empty() {
+            return Err(CommerceError::ValidationError("Bill item description is required".into()));
+        }
+        if item.quantity <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Bill item quantity must be greater than zero".into(),
+            ));
+        }
+        if item.unit_price < Decimal::ZERO {
+            return Err(CommerceError::ValidationError(
+                "Bill item unit_price must be non-negative".into(),
+            ));
+        }
+        if let Some(rate) = item.tax_rate
+            && (rate < Decimal::ZERO || rate > Decimal::from(100))
+        {
+            return Err(CommerceError::ValidationError(
+                "Bill item tax_rate must be between 0 and 100".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn create_bill_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         input: CreateBill,
     ) -> Result<Bill> {
+        if input.supplier_id.is_nil() {
+            return Err(CommerceError::ValidationError("supplier_id must not be nil".into()));
+        }
+        if let Some(bd) = input.bill_date
+            && input.due_date.date_naive() < bd.date_naive()
+        {
+            return Err(CommerceError::ValidationError(
+                "Bill due_date cannot be earlier than bill_date".into(),
+            ));
+        }
+        for item in &input.items {
+            Self::validate_bill_item(item)?;
+        }
+        if let Some(po_id) = input.purchase_order_id {
+            let po_supplier: Option<Uuid> =
+                sqlx::query_scalar("SELECT supplier_id FROM purchase_orders WHERE id = $1")
+                    .bind(po_id)
+                    .fetch_optional(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?;
+            let Some(po_supplier_id) = po_supplier else {
+                return Err(CommerceError::ValidationError(format!(
+                    "Purchase order {po_id} not found"
+                )));
+            };
+            if po_supplier_id != input.supplier_id {
+                return Err(CommerceError::ValidationError(
+                    "Bill supplier_id does not match purchase order supplier".into(),
+                ));
+            }
+        }
+        if let Some(ref ref_num) = input.reference_number
+            && !ref_num.trim().is_empty()
+        {
+            let duplicate: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM ap_bills WHERE supplier_id = $1 AND reference_number IS NOT NULL AND LOWER(TRIM(reference_number)) = LOWER(TRIM($2)) AND status <> 'cancelled' LIMIT 1",
+            )
+            .bind(input.supplier_id)
+            .bind(ref_num)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            if duplicate.is_some() {
+                return Err(CommerceError::Conflict(format!(
+                    "Duplicate bill reference_number '{}' for supplier {}",
+                    ref_num.trim(),
+                    input.supplier_id
+                )));
+            }
+        }
         let now = Utc::now();
         let id = Uuid::new_v4();
         let bill_number = input.bill_number.unwrap_or_else(generate_bill_number);
@@ -484,6 +560,26 @@ impl PgAccountsPayableRepository {
                 existing.status
             )));
         }
+        if let Some(ref ref_num) = input.reference_number
+            && !ref_num.trim().is_empty()
+        {
+            let duplicate: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM ap_bills WHERE supplier_id = $1 AND id <> $2 AND reference_number IS NOT NULL AND LOWER(TRIM(reference_number)) = LOWER(TRIM($3)) AND status <> 'cancelled' LIMIT 1",
+            )
+            .bind(existing.supplier_id)
+            .bind(id)
+            .bind(ref_num)
+            .fetch_optional(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            if duplicate.is_some() {
+                return Err(CommerceError::Conflict(format!(
+                    "Duplicate bill reference_number '{}' for supplier {}",
+                    ref_num.trim(),
+                    existing.supplier_id
+                )));
+            }
+        }
 
         let updated = sqlx::query(
             r#"
@@ -545,7 +641,9 @@ impl PgAccountsPayableRepository {
             builder.push(" AND purchase_order_id = ").push_bind(purchase_order_id);
         }
         if filter.overdue_only == Some(true) {
-            builder.push(" AND due_date < CURRENT_DATE AND status NOT IN ('paid', 'cancelled')");
+            builder.push(
+                " AND due_date < CURRENT_DATE AND status IN ('approved', 'partially_paid', 'overdue')",
+            );
         }
         if let Some(from_date) = filter.from_date {
             builder.push(" AND bill_date >= ").push_bind(to_date(from_date));
@@ -638,7 +736,7 @@ impl PgAccountsPayableRepository {
         actor: Option<&str>,
     ) -> Result<Bill> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let bill = Self::approve_bill_tx(&mut tx, id, reason, actor).await?;
+        let bill = Self::approve_bill_tx(&mut tx, &self.pool, id, reason, actor).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(bill)
     }
@@ -657,11 +755,20 @@ impl PgAccountsPayableRepository {
 
     pub(super) async fn approve_bill_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &PgPool,
         id: Uuid,
         reason: Option<&str>,
         actor: Option<&str>,
     ) -> Result<Bill> {
         super::ap_match::approve(tx, id, reason, actor).await?;
+        if super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
+            .await?
+            .is_some()
+        {
+            super::general_ledger::PgGeneralLedgerRepository::new(pool.clone())
+                .auto_post_bill_tx(tx, id)
+                .await?;
+        }
         Self::read_bill_tx(tx, id).await
     }
 
@@ -841,6 +948,7 @@ impl PgAccountsPayableRepository {
             )));
         }
 
+        Self::validate_bill_item(&item)?;
         Self::insert_bill_item_tx(tx, id, bill_id, &item, now).await?;
         Self::recalculate_bill_tx(tx, bill_id).await?;
 
@@ -999,7 +1107,9 @@ impl PgAccountsPayableRepository {
             builder.push(" AND purchase_order_id = ").push_bind(purchase_order_id);
         }
         if filter.overdue_only == Some(true) {
-            builder.push(" AND due_date < CURRENT_DATE AND status NOT IN ('paid', 'cancelled')");
+            builder.push(
+                " AND due_date < CURRENT_DATE AND status IN ('approved', 'partially_paid', 'overdue')",
+            );
         }
         if let Some(from_date) = filter.from_date {
             builder.push(" AND bill_date >= ").push_bind(to_date(from_date));
@@ -1026,7 +1136,7 @@ impl PgAccountsPayableRepository {
 
     pub async fn get_bills_due_soon_async(&self, days: i32) -> Result<Vec<Bill>> {
         let rows = sqlx::query_as::<_, BillRow>(
-            "SELECT * FROM ap_bills WHERE due_date <= CURRENT_DATE + $1 AND status NOT IN ('paid', 'cancelled') ORDER BY due_date",
+            "SELECT * FROM ap_bills WHERE due_date <= CURRENT_DATE + $1 AND status IN ('approved', 'partially_paid', 'overdue') ORDER BY due_date",
         )
         .bind(days)
         .fetch_all(&self.pool)
@@ -1293,33 +1403,10 @@ impl PgAccountsPayableRepository {
         rows.into_iter().map(Self::row_to_payment).collect::<Result<Vec<_>>>()
     }
 
-    pub async fn void_payment_async(&self, id: Uuid) -> Result<BillPayment> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let result = self.void_payment_tx(&mut tx, id).await?;
-        tx.commit().await.map_err(map_db_error)?;
-        Ok(result)
-    }
-
-    pub(super) async fn void_payment_tx(
-        &self,
+    async fn release_payment_allocations_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
-    ) -> Result<BillPayment> {
-        // Guard first: only a not-yet-voided payment can be voided. The guarded
-        // UPDATE takes the row lock, so a concurrent void blocks then re-evaluates
-        // against the committed 'voided' status and matches 0 rows — preventing a
-        // double reversal.
-        let voided =
-            sqlx::query("UPDATE ap_payments SET status = $1 WHERE id = $2 AND status <> $1")
-                .bind(PaymentStatusAP::Voided.to_string())
-                .bind(id)
-                .execute(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
-        if voided.rows_affected() == 0 {
-            return Err(CommerceError::Conflict("Payment not found or already voided".into()));
-        }
-
+    ) -> Result<usize> {
         let allocations = sqlx::query_as::<_, PaymentAllocationRow>(
             "SELECT * FROM ap_payment_allocations WHERE payment_id = $1",
         )
@@ -1345,7 +1432,7 @@ impl PgAccountsPayableRepository {
                 .map_err(map_db_error)?;
             let existing_status: BillStatus = bill.status.parse().map_err(|e| {
                 CommerceError::DatabaseError(format!(
-                    "Invalid bill status '{}' while voiding payment: {}",
+                    "Invalid bill status '{}' while releasing payment: {}",
                     bill.status, e
                 ))
             })?;
@@ -1370,14 +1457,41 @@ impl PgAccountsPayableRepository {
                 .map_err(map_db_error)?;
         }
 
-        super::ledger_reversal::reverse_source(
-            tx,
-            &super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone()),
-            "bill_payment",
-            id,
-            chrono::Utc::now().date_naive(),
+        Ok(allocation_count)
+    }
+
+    pub async fn void_payment_async(&self, id: Uuid) -> Result<BillPayment> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self.void_payment_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    pub(super) async fn void_payment_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+    ) -> Result<BillPayment> {
+        let voided = sqlx::query(
+            "UPDATE ap_payments SET status = $1 WHERE id = $2 AND status NOT IN ('voided', 'failed')",
         )
-        .await?;
+        .bind(PaymentStatusAP::Voided.to_string())
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        if voided.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(
+                "Payment not found or already voided/failed".into(),
+            ));
+        }
+
+        let allocation_count = Self::release_payment_allocations_tx(tx, id).await?;
+
+        let gl_repo = super::general_ledger::PgGeneralLedgerRepository::new(self.pool.clone());
+        let today = chrono::Utc::now().date_naive();
+        super::ledger_reversal::reverse_source(tx, &gl_repo, "bill_payment", id, today).await?;
+        super::ledger_reversal::reverse_source(tx, &gl_repo, "ap_fx_settlement", id, today).await?;
         let id_str = id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -1396,15 +1510,128 @@ impl PgAccountsPayableRepository {
         Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
     }
 
+    pub async fn process_payment_async(&self, id: Uuid) -> Result<BillPayment> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let payment = Self::process_payment_tx(&mut tx, &self.pool, id).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(payment)
+    }
+
+    pub(super) async fn process_payment_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &PgPool,
+        id: Uuid,
+    ) -> Result<BillPayment> {
+        let id_str = id.to_string();
+        let updated =
+            sqlx::query("UPDATE ap_payments SET status = $1 WHERE id = $2 AND status = 'pending'")
+                .bind(PaymentStatusAP::Processed.to_string())
+                .bind(id)
+                .execute(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if updated.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(
+                "Payment not found or not in pending status".into(),
+            ));
+        }
+        if super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
+            .await?
+            .is_some()
+        {
+            super::general_ledger::PgGeneralLedgerRepository::new(pool.clone())
+                .auto_post_bill_payment_tx(tx, id)
+                .await?;
+        }
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.processed",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "status": PaymentStatusAP::Processed.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
+    pub async fn fail_payment_async(&self, id: Uuid, reason: Option<&str>) -> Result<BillPayment> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let payment = Self::fail_payment_tx(&mut tx, &self.pool, id, reason).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(payment)
+    }
+
+    pub(super) async fn fail_payment_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &PgPool,
+        id: Uuid,
+        reason: Option<&str>,
+    ) -> Result<BillPayment> {
+        let id_str = id.to_string();
+        let reason_trimmed = reason.map(str::trim).filter(|s| !s.is_empty());
+        let updated = if let Some(note) = reason_trimmed {
+            sqlx::query(
+                "UPDATE ap_payments SET status = $1, memo = CASE WHEN memo IS NULL OR memo = '' THEN $2 ELSE memo || '; failed: ' || $2 END WHERE id = $3 AND status IN ('pending', 'processed')",
+            )
+            .bind(PaymentStatusAP::Failed.to_string())
+            .bind(note)
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+        } else {
+            sqlx::query(
+                "UPDATE ap_payments SET status = $1 WHERE id = $2 AND status IN ('pending', 'processed')",
+            )
+            .bind(PaymentStatusAP::Failed.to_string())
+            .bind(id)
+            .execute(tx.as_mut())
+            .await
+            .map_err(map_db_error)?
+        };
+        if updated.rows_affected() == 0 {
+            return Err(CommerceError::Conflict(
+                "Payment not found or not in a failable status".into(),
+            ));
+        }
+        let allocation_count = Self::release_payment_allocations_tx(tx, id).await?;
+        let gl_repo = super::general_ledger::PgGeneralLedgerRepository::new(pool.clone());
+        let today = chrono::Utc::now().date_naive();
+        super::ledger_reversal::reverse_source(tx, &gl_repo, "bill_payment", id, today).await?;
+        super::ledger_reversal::reverse_source(tx, &gl_repo, "ap_fx_settlement", id, today).await?;
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "ap_payment.failed",
+                aggregate_type: "ap_payment",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "id": id_str,
+                    "allocation_count": allocation_count,
+                    "reason": reason_trimmed,
+                    "status": PaymentStatusAP::Failed.to_string(),
+                }),
+            },
+        )
+        .await?;
+        Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub async fn clear_payment_async(&self, id: Uuid) -> Result<BillPayment> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let payment = Self::clear_payment_tx(&mut tx, id).await?;
+        let payment = Self::clear_payment_tx(&mut tx, &self.pool, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(payment)
     }
 
     pub(super) async fn clear_payment_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &PgPool,
         id: Uuid,
     ) -> Result<BillPayment> {
         let id_str = id.to_string();
@@ -1420,6 +1647,14 @@ impl PgAccountsPayableRepository {
             return Err(CommerceError::Conflict(
                 "Payment not found or not in a clearable status".into(),
             ));
+        }
+        if super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
+            .await?
+            .is_some()
+        {
+            super::general_ledger::PgGeneralLedgerRepository::new(pool.clone())
+                .auto_post_bill_payment_tx(tx, id)
+                .await?;
         }
 
         super::kernel_outbox::record_outbox_fact(
@@ -1751,13 +1986,14 @@ impl PgAccountsPayableRepository {
 
     pub async fn process_payment_run_async(&self, id: Uuid) -> Result<PaymentRun> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        let result = Self::process_payment_run_tx(&mut tx, id).await?;
+        let result = Self::process_payment_run_tx(&mut tx, &self.pool, id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
     }
 
     pub(super) async fn process_payment_run_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pool: &PgPool,
         id: Uuid,
     ) -> Result<PaymentRun> {
         let now = Utc::now();
@@ -1854,7 +2090,7 @@ impl PgAccountsPayableRepository {
             .bind(&run.payment_method)
             .bind(amount)
             .bind(bill.currency)
-            .bind(PaymentStatusAP::Pending.to_string())
+            .bind(PaymentStatusAP::Processed.to_string())
             .bind(now)
             .execute(tx.as_mut())
             .await
@@ -1893,6 +2129,15 @@ impl PgAccountsPayableRepository {
                 .execute(tx.as_mut())
                 .await
                 .map_err(map_db_error)?;
+
+            if super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx)
+                .await?
+                .is_some()
+            {
+                super::general_ledger::PgGeneralLedgerRepository::new(pool.clone())
+                    .auto_post_bill_payment_tx(tx, payment_id)
+                    .await?;
+            }
 
             disbursed_total += amount;
             disbursed_count += 1;
@@ -2001,51 +2246,89 @@ impl PgAccountsPayableRepository {
     }
 
     pub async fn get_aging_summary_async(&self) -> Result<ApAgingSummary> {
-        let current: (Decimal,) = sqlx::query_as(
-            "SELECT COALESCE(SUM(amount_due), 0) FROM ap_bills WHERE due_date >= CURRENT_DATE AND status NOT IN ('paid', 'cancelled')",
+        let (current, days_1_30, days_31_60, days_61_90, days_over_90): (
+            Decimal,
+            Decimal,
+            Decimal,
+            Decimal,
+            Decimal,
+        ) = sqlx::query_as(
+            "SELECT
+                COALESCE(SUM(CASE WHEN due_date >= CURRENT_DATE THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE AND due_date >= CURRENT_DATE - INTERVAL '30 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '30 days' AND due_date >= CURRENT_DATE - INTERVAL '60 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '60 days' AND due_date >= CURRENT_DATE - INTERVAL '90 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '90 days' THEN amount_due ELSE 0 END), 0)
+             FROM ap_bills
+             WHERE status IN ('approved', 'partially_paid', 'overdue')",
         )
         .fetch_one(&self.pool)
         .await
         .map_err(map_db_error)?;
 
-        let days_1_30: (Decimal,) = sqlx::query_as(
-            "SELECT COALESCE(SUM(amount_due), 0) FROM ap_bills WHERE due_date < CURRENT_DATE AND due_date >= CURRENT_DATE - INTERVAL '30 days' AND status NOT IN ('paid', 'cancelled')",
+        let total = current + days_1_30 + days_31_60 + days_61_90 + days_over_90;
+
+        Ok(ApAgingSummary { current, days_1_30, days_31_60, days_61_90, days_over_90, total })
+    }
+
+    pub async fn get_aging_summary_for_currency_async(
+        &self,
+        currency: CurrencyCode,
+    ) -> Result<ApAgingSummary> {
+        let (current, days_1_30, days_31_60, days_61_90, days_over_90): (
+            Decimal,
+            Decimal,
+            Decimal,
+            Decimal,
+            Decimal,
+        ) = sqlx::query_as(
+            "SELECT
+                COALESCE(SUM(CASE WHEN due_date >= CURRENT_DATE THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE AND due_date >= CURRENT_DATE - INTERVAL '30 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '30 days' AND due_date >= CURRENT_DATE - INTERVAL '60 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '60 days' AND due_date >= CURRENT_DATE - INTERVAL '90 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '90 days' THEN amount_due ELSE 0 END), 0)
+             FROM ap_bills
+             WHERE currency = $1 AND status IN ('approved', 'partially_paid', 'overdue')",
         )
+        .bind(currency)
         .fetch_one(&self.pool)
         .await
         .map_err(map_db_error)?;
 
-        let days_31_60: (Decimal,) = sqlx::query_as(
-            "SELECT COALESCE(SUM(amount_due), 0) FROM ap_bills WHERE due_date < CURRENT_DATE - INTERVAL '30 days' AND due_date >= CURRENT_DATE - INTERVAL '60 days' AND status NOT IN ('paid', 'cancelled')",
+        let total = current + days_1_30 + days_31_60 + days_61_90 + days_over_90;
+        Ok(ApAgingSummary { current, days_1_30, days_31_60, days_61_90, days_over_90, total })
+    }
+
+    pub async fn get_aging_summary_by_currency_async(
+        &self,
+    ) -> Result<BTreeMap<CurrencyCode, ApAgingSummary>> {
+        let rows: Vec<(CurrencyCode, Decimal, Decimal, Decimal, Decimal, Decimal)> = sqlx::query_as(
+            "SELECT
+                currency,
+                COALESCE(SUM(CASE WHEN due_date >= CURRENT_DATE THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE AND due_date >= CURRENT_DATE - INTERVAL '30 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '30 days' AND due_date >= CURRENT_DATE - INTERVAL '60 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '60 days' AND due_date >= CURRENT_DATE - INTERVAL '90 days' THEN amount_due ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE - INTERVAL '90 days' THEN amount_due ELSE 0 END), 0)
+             FROM ap_bills
+             WHERE status IN ('approved', 'partially_paid', 'overdue')
+             GROUP BY currency
+             ORDER BY currency",
         )
-        .fetch_one(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(map_db_error)?;
 
-        let days_61_90: (Decimal,) = sqlx::query_as(
-            "SELECT COALESCE(SUM(amount_due), 0) FROM ap_bills WHERE due_date < CURRENT_DATE - INTERVAL '60 days' AND due_date >= CURRENT_DATE - INTERVAL '90 days' AND status NOT IN ('paid', 'cancelled')",
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        let days_over_90: (Decimal,) = sqlx::query_as(
-            "SELECT COALESCE(SUM(amount_due), 0) FROM ap_bills WHERE due_date < CURRENT_DATE - INTERVAL '90 days' AND status NOT IN ('paid', 'cancelled')",
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(map_db_error)?;
-
-        let total = current.0 + days_1_30.0 + days_31_60.0 + days_61_90.0 + days_over_90.0;
-
-        Ok(ApAgingSummary {
-            current: current.0,
-            days_1_30: days_1_30.0,
-            days_31_60: days_31_60.0,
-            days_61_90: days_61_90.0,
-            days_over_90: days_over_90.0,
-            total,
-        })
+        let mut out = BTreeMap::new();
+        for (currency, current, days_1_30, days_31_60, days_61_90, days_over_90) in rows {
+            let total = current + days_1_30 + days_31_60 + days_61_90 + days_over_90;
+            out.insert(
+                currency,
+                ApAgingSummary { current, days_1_30, days_31_60, days_61_90, days_over_90, total },
+            );
+        }
+        Ok(out)
     }
 
     pub async fn get_supplier_summary_async(
@@ -2064,7 +2347,7 @@ impl PgAccountsPayableRepository {
         }
 
         let row: (Decimal, Decimal, i32) = sqlx::query_as(
-            "SELECT COALESCE(SUM(amount_due), 0), COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE THEN amount_due ELSE 0 END), 0), COUNT(*) FROM ap_bills WHERE supplier_id = $1 AND status NOT IN ('paid', 'cancelled')",
+            "SELECT COALESCE(SUM(amount_due), 0), COALESCE(SUM(CASE WHEN due_date < CURRENT_DATE THEN amount_due ELSE 0 END), 0), COUNT(*) FROM ap_bills WHERE supplier_id = $1 AND status IN ('approved', 'partially_paid', 'overdue')",
         )
         .bind(supplier_id)
         .fetch_one(&self.pool)
@@ -2082,7 +2365,7 @@ impl PgAccountsPayableRepository {
 
     pub async fn get_total_outstanding_async(&self) -> Result<Decimal> {
         let row: (Decimal,) = sqlx::query_as(
-            "SELECT COALESCE(SUM(amount_due), 0) FROM ap_bills WHERE status NOT IN ('paid', 'cancelled')",
+            "SELECT COALESCE(SUM(amount_due), 0) FROM ap_bills WHERE status IN ('approved', 'partially_paid', 'overdue')",
         )
         .fetch_one(&self.pool)
         .await
@@ -2224,6 +2507,14 @@ impl AccountsPayableRepository for PgAccountsPayableRepository {
         block_on(self.void_payment_async(id))
     }
 
+    fn process_payment(&self, id: Uuid) -> Result<BillPayment> {
+        block_on(self.process_payment_async(id))
+    }
+
+    fn fail_payment(&self, id: Uuid, reason: Option<&str>) -> Result<BillPayment> {
+        block_on(self.fail_payment_async(id, reason))
+    }
+
     fn clear_payment(&self, id: Uuid) -> Result<BillPayment> {
         block_on(self.clear_payment_async(id))
     }
@@ -2270,6 +2561,14 @@ impl AccountsPayableRepository for PgAccountsPayableRepository {
 
     fn get_aging_summary(&self) -> Result<ApAgingSummary> {
         block_on(self.get_aging_summary_async())
+    }
+
+    fn get_aging_summary_for_currency(&self, currency: CurrencyCode) -> Result<ApAgingSummary> {
+        block_on(self.get_aging_summary_for_currency_async(currency))
+    }
+
+    fn get_aging_summary_by_currency(&self) -> Result<BTreeMap<CurrencyCode, ApAgingSummary>> {
+        block_on(self.get_aging_summary_by_currency_async())
     }
 
     fn get_supplier_summary(&self, supplier_id: Uuid) -> Result<Option<SupplierApSummary>> {

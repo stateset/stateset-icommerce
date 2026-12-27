@@ -301,6 +301,39 @@ impl PaymentProvider for SquareProvider {
         self.complete_payment(reference, None, Some(expected), currency)
     }
 
+    fn void(&self, reference: &str, _idempotency_key: &str) -> Result<ProviderDecision> {
+        if reference.is_empty()
+            || !reference.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        {
+            return Err(CommerceError::ValidationError("Invalid Square payment reference".into()));
+        }
+        let response =
+            self.request(Method::POST, &format!("/v2/payments/{reference}/cancel"), None)?;
+        if let Some(code) = response["errors"][0]["code"].as_str() {
+            return Ok(ProviderDecision::Declined {
+                code: code.into(),
+                message: "Square declined canceling the payment authorization".into(),
+            });
+        }
+        let payment = &response["payment"];
+        let id = payment["id"]
+            .as_str()
+            .filter(|id| *id == reference)
+            .ok_or_else(|| fault("Square cancel response differs from payment reference"))?
+            .to_owned();
+        if payment["location_id"] != self.location {
+            return Err(fault("Square payment does not match the merchant location"));
+        }
+        match payment["status"].as_str() {
+            Some("CANCELED") => Ok(ProviderDecision::Voided { reference: id }),
+            Some(other) => Ok(ProviderDecision::Declined {
+                code: other.into(),
+                message: format!("Square payment {id} is {other}"),
+            }),
+            None => Err(fault("Square cancel response missing payment status")),
+        }
+    }
+
     fn refund(
         &self,
         reference: &str,

@@ -287,6 +287,205 @@ impl SqliteRevenueRecognitionRepository {
         })
     }
 
+    pub(super) fn recognize_milestone_tx(
+        tx: &rusqlite::Transaction<'_>,
+        obligation_id: Uuid,
+        amount: Decimal,
+        achieved_date: NaiveDate,
+        description: Option<&str>,
+    ) -> rusqlite::Result<RevenueSchedule> {
+        if amount <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "milestone amount must be positive".into(),
+            )));
+        }
+        let ob_str = obligation_id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let obligation = Self::load_obligation(tx, &ob_str)?;
+        if !matches!(obligation.recognition_method, RecognitionMethod::Milestone) {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "recognize_milestone is only valid for milestone performance obligations".into(),
+            )));
+        }
+        let contract_str = obligation.contract_id.to_string();
+        let contract_status: String = tx.query_row(
+            "SELECT status FROM revenue_contracts WHERE id = ?",
+            [&contract_str],
+            |row| row.get(0),
+        )?;
+        if contract_status != "active" {
+            return Err(Self::conflict(&format!(
+                "cannot recognize milestone on a {contract_status} contract"
+            )));
+        }
+        if amount > obligation.deferred_amount() {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(format!(
+                "milestone amount {amount} exceeds remaining deferred balance {}",
+                obligation.deferred_amount()
+            ))));
+        }
+        let max_period: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(period), 0) FROM revenue_schedule_entries WHERE obligation_id = ?",
+            [&ob_str],
+            |r| r.get(0),
+        )?;
+        let next_period = max_period + 1;
+        tx.execute(
+            "INSERT INTO revenue_schedule_entries (obligation_id, period, period_start, amount, status)
+             VALUES (?, ?, ?, ?, 'recognized')",
+            rusqlite::params![
+                &ob_str,
+                next_period,
+                achieved_date.to_string(),
+                amount.to_string(),
+            ],
+        )?;
+        let recognized_amount = obligation.recognized_amount + amount;
+        tx.execute(
+            "UPDATE performance_obligations SET recognized_amount = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![recognized_amount.to_string(), &now, &ob_str],
+        )?;
+        let contract = Self::load_full(tx, &contract_str)?;
+        let contract_completed =
+            if contract.status == RevenueContractStatus::Active && contract.is_fully_recognized() {
+                tx.execute(
+                "UPDATE revenue_contracts SET status = 'completed', updated_at = ? WHERE id = ?",
+                rusqlite::params![&now, &contract_str],
+            )? > 0
+            } else {
+                false
+            };
+        Self::auto_post_recognition_entry_with_conn(tx, obligation_id, amount, achieved_date)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_milestone.recognized",
+                aggregate_type: "revenue_obligation",
+                aggregate_id: &ob_str,
+                payload: serde_json::json!({
+                    "obligation_id": &ob_str,
+                    "contract_id": &contract_str,
+                    "achieved_date": achieved_date.to_string(),
+                    "amount": amount.to_string(),
+                    "total_recognized": recognized_amount.to_string(),
+                    "description": description,
+                    "contract_completed": contract_completed,
+                }),
+            },
+        )?;
+        let entries = Self::load_entries(tx, &ob_str)?;
+        Ok(RevenueSchedule {
+            obligation_id,
+            method: obligation.recognition_method,
+            total_amount: obligation.allocated_amount,
+            entries,
+        })
+    }
+
+    pub(super) fn cancel_contract_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        cancellation_date: NaiveDate,
+        reason: Option<&str>,
+    ) -> rusqlite::Result<RevenueContract> {
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let contract = Self::load_full(tx, &id_str)?;
+        if !contract.status.can_transition_to(RevenueContractStatus::Cancelled) {
+            return Err(Self::conflict(&format!(
+                "revenue contract cannot transition from {} to cancelled",
+                contract.status
+            )));
+        }
+        let remaining_deferred = contract.deferred_balance();
+        let cancelled_entries = tx.execute(
+            "UPDATE revenue_schedule_entries
+             SET status = 'cancelled'
+             WHERE status = 'deferred'
+               AND obligation_id IN (SELECT id FROM performance_obligations WHERE contract_id = ?)",
+            [&id_str],
+        )?;
+        tx.execute(
+            "UPDATE revenue_contracts SET status = 'cancelled', updated_at = ? WHERE id = ?",
+            rusqlite::params![&now, &id_str],
+        )?;
+        let mut released_gl = Decimal::ZERO;
+        if remaining_deferred > Decimal::ZERO
+            && let Some(invoice_id) = contract.invoice_id
+        {
+            use super::general_ledger::SqliteGeneralLedgerRepository as Gl;
+            if let Some(config) = Gl::get_auto_posting_config_with_conn(tx)?
+                && config.auto_post_revenue_recognition
+            {
+                let deferred_account_id = Self::resolve_deferred_account_with_conn(tx, &config)?;
+                let funded: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM gl_journal_entries e
+                     JOIN gl_journal_entry_lines l ON l.journal_entry_id = e.id
+                     WHERE e.source_document_type = 'invoice'
+                       AND e.source_document_id = ?1
+                       AND e.status = 'posted'
+                       AND l.account_id = ?2
+                       AND CAST(l.credit_amount AS NUMERIC) > 0",
+                    rusqlite::params![invoice_id.to_string(), deferred_account_id.to_string()],
+                    |r| r.get(0),
+                )?;
+                if funded > 0 {
+                    Gl::create_posted_entry_with_conn(
+                        tx,
+                        &stateset_core::CreateJournalEntry {
+                            entry_date: cancellation_date,
+                            entry_type: Some(stateset_core::JournalEntryType::Standard),
+                            description: format!(
+                                "Revenue contract cancellation {}{}",
+                                contract.contract_number,
+                                reason.map(|r| format!(": {r}")).unwrap_or_default()
+                            ),
+                            lines: vec![
+                                stateset_core::CreateJournalEntryLine::debit(
+                                    deferred_account_id,
+                                    remaining_deferred,
+                                    Some(
+                                        "Release unearned revenue on contract cancellation".into(),
+                                    ),
+                                ),
+                                stateset_core::CreateJournalEntryLine::credit(
+                                    config.accounts_receivable_account_id,
+                                    remaining_deferred,
+                                    Some("AR credit on contract cancellation".into()),
+                                ),
+                            ],
+                            source_document_type: Some("revenue_contract_cancellation".into()),
+                            source_document_id: Some(contract.id),
+                            auto_post: Some(true),
+                            fx: None,
+                        },
+                        "system",
+                    )?;
+                    released_gl = remaining_deferred;
+                }
+            }
+        }
+        let updated = Self::load_full(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_contract.cancelled",
+                aggregate_type: "revenue_contract",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "contract_id": &id_str,
+                    "previous_status": contract.status.to_string(),
+                    "status": "cancelled",
+                    "cancellation_date": cancellation_date.to_string(),
+                    "cancelled_schedule_entries": cancelled_entries,
+                    "released_deferred_amount": released_gl.to_string(),
+                    "reason": reason,
+                }),
+            },
+        )?;
+        Ok(updated)
+    }
+
     #[must_use]
     pub const fn new(pool: Pool<SqliteConnectionManager>) -> Self {
         Self { pool }
@@ -596,6 +795,11 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
                 }
                 _ => contract.status,
             };
+            if status == RevenueContractStatus::Cancelled
+                && contract.status != RevenueContractStatus::Cancelled
+            {
+                return Self::cancel_contract_tx(tx, id, Utc::now().date_naive(), None);
+            }
             let order_id = input.order_id.or(contract.order_id);
             let invoice_id = input.invoice_id.or(contract.invoice_id);
             let effective_date = input.effective_date.unwrap_or(contract.effective_date);
@@ -665,31 +869,60 @@ impl stateset_core::RevenueRecognitionRepository for SqliteRevenueRecognitionRep
             Self::recognize_period_tx(tx, obligation_id, through)
         })
     }
+
+    fn get_contract_for_obligation(&self, obligation_id: Uuid) -> Result<Option<RevenueContract>> {
+        let conn = self.conn()?;
+        let contract_id: Option<String> = match conn.query_row(
+            "SELECT contract_id FROM performance_obligations WHERE id = ?",
+            [obligation_id.to_string()],
+            |r| r.get(0),
+        ) {
+            Ok(id) => Some(id),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(map_db_error(e)),
+        };
+        let Some(contract_id) = contract_id else {
+            return Ok(None);
+        };
+        match Self::load_full(&conn, &contract_id) {
+            Ok(c) => Ok(Some(c)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(map_db_error(e)),
+        }
+    }
+
+    fn recognize_milestone(
+        &self,
+        obligation_id: Uuid,
+        amount: Decimal,
+        achieved_date: NaiveDate,
+        description: Option<&str>,
+    ) -> Result<RevenueSchedule> {
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::recognize_milestone_tx(tx, obligation_id, amount, achieved_date, description)
+        })
+    }
+
+    fn cancel_contract(
+        &self,
+        id: Uuid,
+        cancellation_date: NaiveDate,
+        reason: Option<&str>,
+    ) -> Result<RevenueContract> {
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::cancel_contract_tx(tx, id, cancellation_date, reason)
+        })
+    }
 }
 
 impl SqliteRevenueRecognitionRepository {
-    /// Create and post a balanced revenue-recognition journal entry
-    /// (debit deferred/unearned revenue, credit sales revenue) when the active
-    /// GL auto-posting config has `auto_post_revenue_recognition` enabled —
-    /// entirely on the caller's transaction, so the subledger recognition and
-    /// its GL entry commit or roll back together. The deferred-revenue account
-    /// is the config's `unearned_revenue_account_id`, falling back to the
-    /// first active posting account with the `unearned_revenue` sub-type;
-    /// revenue is credited to the config's `sales_revenue_account_id`.
-    fn auto_post_recognition_entry_with_conn(
-        conn: &rusqlite::Transaction<'_>,
-        obligation_id: Uuid,
-        amount: Decimal,
-        through: NaiveDate,
-    ) -> rusqlite::Result<()> {
-        use super::general_ledger::SqliteGeneralLedgerRepository as Gl;
+    fn resolve_deferred_account_with_conn(
+        conn: &rusqlite::Connection,
+        config: &stateset_core::AutoPostingConfig,
+    ) -> rusqlite::Result<Uuid> {
         let to_rusqlite = |e: CommerceError| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-        let Some(config) = Gl::get_auto_posting_config_with_conn(conn)? else { return Ok(()) };
-        if !config.auto_post_revenue_recognition || amount <= Decimal::ZERO {
-            return Ok(());
-        }
-        let deferred_account_id = match config.unearned_revenue_account_id {
-            Some(id) => id,
+        match config.unearned_revenue_account_id {
+            Some(id) => Ok(id),
             None => {
                 let fallback: Option<String> = match conn.query_row(
                     "SELECT id FROM gl_accounts
@@ -704,16 +937,33 @@ impl SqliteRevenueRecognitionRepository {
                     Err(e) => return Err(e),
                 };
                 match fallback {
-                    Some(id) => parse_uuid_row(&id, "gl_account", "id")?,
-                    None => {
-                        return Err(to_rusqlite(CommerceError::ValidationError(
-                            "auto-post revenue recognition requires an unearned_revenue account in the auto-posting config or chart of accounts"
-                                .to_string(),
-                        )));
-                    }
+                    Some(id) => parse_uuid_row(&id, "gl_account", "id"),
+                    None => Err(to_rusqlite(CommerceError::ValidationError(
+                        "auto-post revenue recognition requires an unearned_revenue account in the auto-posting config or chart of accounts"
+                            .to_string(),
+                    ))),
                 }
             }
-        };
+        }
+    }
+
+    /// Create and post a balanced revenue-recognition journal entry
+    /// (debit deferred/unearned revenue, credit sales revenue) when the active
+    /// GL auto-posting config has `auto_post_revenue_recognition` enabled —
+    /// entirely on the caller's transaction, so the subledger recognition and
+    /// its GL entry commit or roll back together.
+    fn auto_post_recognition_entry_with_conn(
+        conn: &rusqlite::Transaction<'_>,
+        obligation_id: Uuid,
+        amount: Decimal,
+        through: NaiveDate,
+    ) -> rusqlite::Result<()> {
+        use super::general_ledger::SqliteGeneralLedgerRepository as Gl;
+        let Some(config) = Gl::get_auto_posting_config_with_conn(conn)? else { return Ok(()) };
+        if !config.auto_post_revenue_recognition || amount <= Decimal::ZERO {
+            return Ok(());
+        }
+        let deferred_account_id = Self::resolve_deferred_account_with_conn(conn, &config)?;
         super::revenue_invoice::require_funded(conn, obligation_id, deferred_account_id)?;
         Gl::create_posted_entry_with_conn(
             conn,
@@ -1298,5 +1548,204 @@ mod tests {
             .expect("page 2");
         assert_eq!(second_page.len(), 1);
         assert_eq!(second_page[0].id, all[2].id);
+    }
+
+    #[test]
+    fn wave4_milestone_recognition_and_cancellation_accounting() {
+        use crate::sqlite::{
+            accounts_receivable::SqliteAccountsReceivableRepository,
+            customers::SqliteCustomerRepository, general_ledger::SqliteGeneralLedgerRepository,
+            invoices::SqliteInvoiceRepository,
+        };
+        use stateset_core::{
+            AccountSubType, AccountType, AccountsReceivableRepository, CreateAutoPostingConfig,
+            CreateCreditMemo, CreateCustomer, CreateGlAccount, CreateGlPeriod, CreateInvoice,
+            CreateInvoiceItem, CustomerRepository, GeneralLedgerRepository, InvoiceRepository,
+            JournalEntryFilter,
+        };
+
+        let db = SqliteDatabase::new(&DatabaseConfig::in_memory()).expect("in-memory db");
+        let repo = SqliteRevenueRecognitionRepository::new(db.pool().clone());
+        let gl = SqliteGeneralLedgerRepository::new(db.pool().clone());
+        let invoices = SqliteInvoiceRepository::new(db.pool().clone());
+        let ar = SqliteAccountsReceivableRepository::new(db.pool().clone());
+        let customers = SqliteCustomerRepository::new(db.pool().clone());
+
+        gl.initialize_chart_of_accounts().unwrap();
+        let unearned_id = gl
+            .create_account(CreateGlAccount {
+                account_number: "2150".into(),
+                name: "Unearned Revenue".into(),
+                description: None,
+                account_type: AccountType::Liability,
+                account_sub_type: Some(AccountSubType::UnearnedRevenue),
+                parent_account_id: None,
+                is_header: Some(false),
+                is_posting: Some(true),
+                currency: None,
+            })
+            .unwrap()
+            .id;
+        let period = gl
+            .create_period(CreateGlPeriod {
+                period_name: "FY2026".into(),
+                fiscal_year: 2026,
+                period_number: 1,
+                start_date: date(2026, 1, 1),
+                end_date: date(2026, 12, 31),
+            })
+            .unwrap();
+        gl.open_period(period.id).unwrap();
+        let acct = |n: &str| gl.get_account_by_number(n).unwrap().unwrap().id;
+        gl.set_auto_posting_config(CreateAutoPostingConfig {
+            config_name: "RevRec".into(),
+            cash_account_id: acct("1010"),
+            accounts_receivable_account_id: acct("1100"),
+            inventory_account_id: acct("1200"),
+            accounts_payable_account_id: acct("2010"),
+            unearned_revenue_account_id: Some(unearned_id),
+            sales_revenue_account_id: acct("4010"),
+            shipping_revenue_account_id: None,
+            sales_tax_payable_account_id: None,
+            goods_received_not_invoiced_account_id: None,
+            inventory_adjustment_account_id: None,
+            work_in_progress_account_id: None,
+            cogs_account_id: acct("5010"),
+            bad_debt_expense_account_id: None,
+            fx_gain_loss_account_id: None,
+            auto_post_depreciation: false,
+            auto_post_revenue_recognition: true,
+        })
+        .unwrap();
+
+        let customer = customers
+            .create(CreateCustomer {
+                email: "revrec@example.com".into(),
+                first_name: "Rev".into(),
+                last_name: "Rec".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 1. Milestone recognition + auto-complete + GL posting.
+        let milestone_contract = repo
+            .create_contract(CreateRevenueContract {
+                contract_number: None,
+                customer_id: customer.id.into(),
+                order_id: None,
+                invoice_id: None,
+                transaction_price: dec!(1000),
+                currency: None,
+                effective_date: date(2026, 1, 1),
+                obligations: vec![CreatePerformanceObligation {
+                    description: "Implementation milestones".into(),
+                    standalone_selling_price: Some(dec!(1000)),
+                    allocated_amount: dec!(1000),
+                    recognition_method: RecognitionMethod::Milestone,
+                }],
+            })
+            .unwrap();
+        activate(&repo, milestone_contract.id);
+        let ob_id = milestone_contract.obligations[0].id;
+        assert!(repo.recognize_milestone(ob_id, dec!(1001), date(2026, 2, 1), None).is_err());
+        let s1 = repo
+            .recognize_milestone(ob_id, dec!(400), date(2026, 2, 1), Some("Design sign-off"))
+            .unwrap();
+        assert_eq!(s1.recognized_total(), dec!(400));
+        assert_eq!(
+            repo.get_contract(milestone_contract.id).unwrap().unwrap().status,
+            RevenueContractStatus::Active
+        );
+        let s2 =
+            repo.recognize_milestone(ob_id, dec!(600), date(2026, 3, 1), Some("Go-live")).unwrap();
+        assert_eq!(s2.recognized_total(), dec!(1000));
+        assert_eq!(
+            repo.get_contract(milestone_contract.id).unwrap().unwrap().status,
+            RevenueContractStatus::Completed
+        );
+        let m_jes = gl
+            .list_journal_entries(JournalEntryFilter {
+                source_document_type: Some("revenue_recognition".into()),
+                source_document_id: Some(ob_id),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(m_jes.len(), 2);
+        assert_eq!(m_jes.iter().map(|e| e.total_debits).sum::<Decimal>(), dec!(1000));
+
+        // 2. Funded deferred-revenue contract cancellation releases unearned revenue & unblocks credit memo.
+        let inv = invoices
+            .create(CreateInvoice {
+                customer_id: customer.id,
+                invoice_date: Some("2026-01-01T00:00:00Z".parse().unwrap()),
+                items: vec![CreateInvoiceItem {
+                    description: "Annual SaaS".into(),
+                    quantity: dec!(1),
+                    unit_price: dec!(1200),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        let c = repo
+            .create_contract(CreateRevenueContract {
+                contract_number: None,
+                customer_id: customer.id.into(),
+                order_id: None,
+                invoice_id: Some(inv.id.into()),
+                transaction_price: dec!(1200),
+                currency: None,
+                effective_date: date(2026, 1, 1),
+                obligations: vec![CreatePerformanceObligation {
+                    description: "SaaS term".into(),
+                    standalone_selling_price: Some(dec!(1200)),
+                    allocated_amount: dec!(1200),
+                    recognition_method: RecognitionMethod::RatableOverTime {
+                        start: date(2026, 1, 1),
+                        end: date(2026, 12, 31),
+                    },
+                }],
+            })
+            .unwrap();
+        activate(&repo, c.id);
+        let saas_ob = c.obligations[0].id;
+        repo.generate_schedule(saas_ob).unwrap();
+        invoices.send(inv.id).unwrap(); // auto-posts DR AR 1200 / CR Unearned 1200
+        repo.recognize_period(saas_ob, date(2026, 3, 31)).unwrap(); // recognizes 300
+
+        // Cancel remaining 900 on 2026-04-15 -> cancels 9 deferred entries & posts DR Unearned 900 / CR AR 900.
+        let cancelled = repo
+            .cancel_contract(c.id, date(2026, 4, 15), Some("Customer terminated early"))
+            .unwrap();
+        assert_eq!(cancelled.status, RevenueContractStatus::Cancelled);
+        let sched = repo.get_schedule(saas_ob).unwrap().unwrap();
+        assert_eq!(sched.recognized_total(), dec!(300));
+        assert_eq!(sched.deferred_total(), dec!(0));
+        assert_eq!(
+            sched.entries.iter().filter(|e| e.status == RevenueEntryStatus::Cancelled).count(),
+            9
+        );
+        let cancel_jes = gl
+            .list_journal_entries(JournalEntryFilter {
+                source_document_type: Some("revenue_contract_cancellation".into()),
+                source_document_id: Some(c.id),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(cancel_jes.len(), 1);
+        assert_eq!(cancel_jes[0].total_debits, dec!(900));
+
+        // After cancellation, a credit memo for the 300 recognized portion is NOT deadlocked!
+        let cm = ar
+            .create_credit_memo(CreateCreditMemo {
+                customer_id: customer.id.into(),
+                original_invoice_id: Some(inv.id.into()),
+                reason: stateset_core::CreditMemoReason::default(),
+                amount: dec!(300),
+                notes: Some("Goodwill credit".into()),
+            })
+            .unwrap();
+        let cm_je = gl.auto_post_credit_memo(cm.id).expect("credit memo unblocked after cancel");
+        assert_eq!(cm_je.total_debits, dec!(300));
     }
 }

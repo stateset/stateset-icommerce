@@ -13,7 +13,7 @@ use stateset_core::{
     AssetDisposal, CommerceError, CreateFixedAsset, CurrencyCode, DepreciationEntry,
     DepreciationEntryStatus, DepreciationMethod, DepreciationSchedule, FixedAsset,
     FixedAssetCategory, FixedAssetFilter, FixedAssetStatus, Result, UpdateFixedAsset, Validate,
-    generate_asset_number, generate_depreciation_schedule,
+    generate_asset_number, generate_depreciation_schedule_from,
 };
 use uuid::Uuid;
 
@@ -183,11 +183,13 @@ impl SqliteFixedAssetRepository {
                 "cannot regenerate a schedule with posted depreciation entries",
             ));
         }
-        let entries = generate_depreciation_schedule(
+        let entries = generate_depreciation_schedule_from(
             asset.depreciation_method,
             asset.acquisition_cost,
             asset.salvage_value,
             asset.useful_life_months,
+            asset.opening_accumulated_depreciation,
+            asset.opening_depreciated_periods,
         );
         if entries.is_empty() {
             return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
@@ -211,7 +213,7 @@ impl SqliteFixedAssetRepository {
                 ],
             )?;
         }
-        let total_depreciation = asset.depreciable_base();
+        let total_depreciation: Decimal = entries.iter().map(|e| e.amount).sum();
         super::kernel_outbox::record_outbox_fact(
             tx,
             crate::kernel_outbox::RecordedFact {
@@ -301,6 +303,116 @@ impl SqliteFixedAssetRepository {
                 payload: serde_json::json!({
                     "asset_id": id_str,
                     "periods_posted": pending.len(),
+                    "accumulated_depreciation": asset.accumulated_depreciation.to_string(),
+                    "status": asset.status.to_string(),
+                }),
+            },
+        )?;
+        Ok(asset)
+    }
+
+    pub(super) fn post_usage_depreciation_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: Uuid,
+        units: Decimal,
+        period_end: NaiveDate,
+    ) -> rusqlite::Result<FixedAsset> {
+        if units <= Decimal::ZERO {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "units must be positive".into(),
+            )));
+        }
+        let id_str = id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let asset = Self::load_asset(tx, &id_str)?;
+        if !matches!(asset.depreciation_method, DepreciationMethod::UnitsOfProduction) {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "post_usage_depreciation is only valid for units_of_production assets".into(),
+            )));
+        }
+        if asset.status != FixedAssetStatus::InService {
+            return Err(Self::conflict("depreciation can only be posted for in-service assets"));
+        }
+        if period_end < asset.acquisition_date
+            || asset.in_service_date.is_some_and(|start| period_end < start)
+        {
+            return Err(super::bins::smuggle(CommerceError::ValidationError(
+                "usage depreciation date cannot precede acquisition or in-service date".into(),
+            )));
+        }
+        let total_units =
+            asset.total_estimated_units.filter(|u| *u > Decimal::ZERO).ok_or_else(|| {
+                super::bins::smuggle(CommerceError::ValidationError(
+                    "set total_estimated_units on the asset before posting usage depreciation"
+                        .into(),
+                ))
+            })?;
+        let remaining_base =
+            (asset.depreciable_base() - asset.accumulated_depreciation).max(Decimal::ZERO);
+        if remaining_base.is_zero() {
+            return Err(Self::conflict("asset is already fully depreciated"));
+        }
+        let new_units = asset.units_produced + units;
+        let amount = if new_units >= total_units {
+            remaining_base
+        } else {
+            (asset.depreciable_base() * units / total_units).round_dp(2).min(remaining_base)
+        };
+        let new_accumulated = asset.accumulated_depreciation + amount;
+        let new_book_value = asset.acquisition_cost - new_accumulated;
+        let max_period: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(period), 0) FROM fixed_asset_depreciation_entries WHERE asset_id = ?",
+            [&id_str],
+            |r| r.get(0),
+        )?;
+        let next_period = (max_period as u32).max(asset.opening_depreciated_periods) + 1;
+        tx.execute(
+            "INSERT INTO fixed_asset_depreciation_entries (asset_id, period, amount, accumulated, book_value, status)
+             VALUES (?, ?, ?, ?, ?, 'posted')",
+            rusqlite::params![
+                &id_str,
+                i64::from(next_period),
+                amount.to_string(),
+                new_accumulated.to_string(),
+                new_book_value.to_string(),
+            ],
+        )?;
+        let status = if new_accumulated >= asset.depreciable_base() {
+            FixedAssetStatus::FullyDepreciated
+        } else {
+            FixedAssetStatus::InService
+        };
+        tx.execute(
+            "UPDATE fixed_assets SET accumulated_depreciation = ?, units_produced = ?, status = ?, updated_at = ? WHERE id = ?",
+            rusqlite::params![
+                new_accumulated.to_string(),
+                new_units.to_string(),
+                status.to_string(),
+                &now,
+                &id_str,
+            ],
+        )?;
+        Self::auto_post_depreciation_entry_on_date_with_conn(
+            tx,
+            &asset,
+            amount,
+            next_period,
+            period_end,
+        )?;
+        let asset = Self::load_asset(tx, &id_str)?;
+        super::kernel_outbox::record_outbox_fact(
+            tx,
+            crate::kernel_outbox::RecordedFact {
+                event_type: "fixed_asset.depreciation_posted",
+                aggregate_type: "fixed_asset",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "asset_id": id_str,
+                    "periods_posted": 1,
+                    "units": units.to_string(),
+                    "units_produced": asset.units_produced.to_string(),
+                    "period_end": period_end.to_string(),
+                    "amount": amount.to_string(),
                     "accumulated_depreciation": asset.accumulated_depreciation.to_string(),
                     "status": asset.status.to_string(),
                 }),
@@ -420,6 +532,24 @@ impl SqliteFixedAssetRepository {
                 &row.get::<_, String>("accumulated_depreciation")?,
                 "fixed_asset",
                 "accumulated_depreciation",
+            )?,
+            opening_accumulated_depreciation: parse_decimal_row(
+                &row.get::<_, Option<String>>("opening_accumulated_depreciation")?
+                    .unwrap_or_else(|| "0".into()),
+                "fixed_asset",
+                "opening_accumulated_depreciation",
+            )?,
+            opening_depreciated_periods: row
+                .get::<_, Option<i64>>("opening_depreciated_periods")?
+                .unwrap_or(0) as u32,
+            total_estimated_units: match row.get::<_, Option<String>>("total_estimated_units")? {
+                Some(s) => Some(parse_decimal_row(&s, "fixed_asset", "total_estimated_units")?),
+                None => None,
+            },
+            units_produced: parse_decimal_row(
+                &row.get::<_, Option<String>>("units_produced")?.unwrap_or_else(|| "0".into()),
+                "fixed_asset",
+                "units_produced",
             )?,
             currency: parse_enum_row::<CurrencyCode>(
                 &row.get::<_, String>("currency")?,
@@ -580,8 +710,57 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
                 .or(asset.accumulated_depreciation_account_id);
             let expense_account_id =
                 input.depreciation_expense_account_id.or(asset.depreciation_expense_account_id);
+            let opening_accum = input
+                .opening_accumulated_depreciation
+                .unwrap_or(asset.opening_accumulated_depreciation);
+            let opening_periods =
+                input.opening_depreciated_periods.unwrap_or(asset.opening_depreciated_periods);
+            let total_estimated_units = input.total_estimated_units.or(asset.total_estimated_units);
+            if let Some(cap) = total_estimated_units
+                && cap < asset.units_produced
+            {
+                return Err(super::bins::smuggle(CommerceError::ValidationError(
+                    "total_estimated_units cannot be less than units already produced".into(),
+                )));
+            }
+            let opening_changed = input.opening_accumulated_depreciation.is_some()
+                || input.opening_depreciated_periods.is_some();
+            let mut next_accumulated = asset.accumulated_depreciation;
+            let mut next_status = asset.status;
+            if opening_changed {
+                let posted: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM fixed_asset_depreciation_entries WHERE asset_id = ? AND status = 'posted'",
+                    [&id_str],
+                    |r| r.get(0),
+                )?;
+                if posted > 0 || !asset.units_produced.is_zero() {
+                    return Err(Self::conflict(
+                        "opening depreciation balance cannot be modified after depreciation has been posted",
+                    ));
+                }
+                let base = asset.acquisition_cost - salvage_value;
+                if opening_accum > base {
+                    return Err(super::bins::smuggle(CommerceError::ValidationError(
+                        "opening_accumulated_depreciation cannot exceed depreciable base".into(),
+                    )));
+                }
+                if opening_periods > useful_life_months
+                    || (!matches!(asset.depreciation_method, DepreciationMethod::UnitsOfProduction)
+                        && opening_accum < base
+                        && opening_periods >= useful_life_months)
+                {
+                    return Err(super::bins::smuggle(CommerceError::ValidationError(
+                        "opening_depreciated_periods leaves no periods for remaining depreciable value"
+                            .into(),
+                    )));
+                }
+                next_accumulated = opening_accum;
+                if next_status == FixedAssetStatus::InService && next_accumulated >= base {
+                    next_status = FixedAssetStatus::FullyDepreciated;
+                }
+            }
             tx.execute(
-                "UPDATE fixed_assets SET name = ?, description = ?, category = ?, salvage_value = ?, useful_life_months = ?, in_service_date = ?, location_id = ?, asset_account_id = ?, accumulated_depreciation_account_id = ?, depreciation_expense_account_id = ?, updated_at = ? WHERE id = ?",
+                "UPDATE fixed_assets SET name = ?, description = ?, category = ?, salvage_value = ?, useful_life_months = ?, in_service_date = ?, location_id = ?, asset_account_id = ?, accumulated_depreciation_account_id = ?, depreciation_expense_account_id = ?, accumulated_depreciation = ?, opening_accumulated_depreciation = ?, opening_depreciated_periods = ?, total_estimated_units = ?, status = ?, updated_at = ? WHERE id = ?",
                 rusqlite::params![
                     &name,
                     &description,
@@ -593,6 +772,11 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
                     asset_account_id.map(|u| u.to_string()),
                     accum_account_id.map(|u| u.to_string()),
                     expense_account_id.map(|u| u.to_string()),
+                    next_accumulated.to_string(),
+                    opening_accum.to_string(),
+                    i64::from(opening_periods),
+                    total_estimated_units.map(|u| u.to_string()),
+                    next_status.to_string(),
                     &now,
                     &id_str,
                 ],
@@ -669,25 +853,41 @@ impl stateset_core::FixedAssetRepository for SqliteFixedAssetRepository {
     fn post_depreciation(&self, id: Uuid, periods: u32) -> Result<FixedAsset> {
         with_immediate_transaction(&self.pool, |tx| Self::post_depreciation_tx(tx, id, periods))
     }
+
+    fn post_usage_depreciation(
+        &self,
+        id: Uuid,
+        units: Decimal,
+        period_end: NaiveDate,
+    ) -> Result<FixedAsset> {
+        with_immediate_transaction(&self.pool, |tx| {
+            Self::post_usage_depreciation_tx(tx, id, units, period_end)
+        })
+    }
 }
 
 impl SqliteFixedAssetRepository {
     /// Create and post a balanced depreciation journal entry
     /// (debit depreciation expense, credit accumulated depreciation) when the
     /// active GL auto-posting config has `auto_post_depreciation` enabled.
-    ///
-    /// Mirrors the invoice auto-posting pattern: config-gated, posted via the
-    /// existing general-ledger repository. Accounts come from the asset itself,
-    /// falling back to the first active posting account with the matching
-    /// account sub-type.
-    /// Create and post the depreciation journal entry on the CALLER'S
-    /// transaction, so the subledger posting and its GL entry commit or roll
-    /// back together.
     fn auto_post_depreciation_entry_with_conn(
         tx: &rusqlite::Transaction<'_>,
         asset: &FixedAsset,
         amount: Decimal,
         period: u32,
+    ) -> rusqlite::Result<()> {
+        let entry_date = asset
+            .depreciation_period_end(period)
+            .ok_or_else(|| Self::conflict("Invalid depreciation date"))?;
+        Self::auto_post_depreciation_entry_on_date_with_conn(tx, asset, amount, period, entry_date)
+    }
+
+    fn auto_post_depreciation_entry_on_date_with_conn(
+        tx: &rusqlite::Transaction<'_>,
+        asset: &FixedAsset,
+        amount: Decimal,
+        period: u32,
+        entry_date: NaiveDate,
     ) -> rusqlite::Result<()> {
         use super::general_ledger::SqliteGeneralLedgerRepository as Gl;
         let Some(config) = Gl::get_auto_posting_config_with_conn(tx)? else { return Ok(()) };
@@ -708,9 +908,6 @@ impl SqliteFixedAssetRepository {
             stateset_core::AccountSubType::AccumulatedDepreciation,
         )?;
         tx.execute("UPDATE fixed_assets SET accumulated_depreciation_account_id = ?1, depreciation_expense_account_id = ?2 WHERE id = ?3",rusqlite::params![accumulated_account_id.to_string(),expense_account_id.to_string(),asset.id.to_string()])?;
-        let entry_date = asset
-            .depreciation_period_end(period)
-            .ok_or_else(|| Self::conflict("Invalid depreciation date"))?;
         Gl::create_posted_entry_with_conn(
             tx,
             &stateset_core::CreateJournalEntry {
@@ -1274,5 +1471,201 @@ mod tests {
             .expect("page 2");
         assert_eq!(second_page.len(), 1);
         assert_eq!(second_page[0].id, all[2].id);
+    }
+
+    #[test]
+    fn wave4_gating_opening_balance_and_units_of_production() {
+        use crate::sqlite::general_ledger::SqliteGeneralLedgerRepository;
+        use stateset_core::{
+            AccountSubType, AccountType, CreateAutoPostingConfig, CreateGlAccount, CreateGlPeriod,
+            GeneralLedgerRepository, JournalEntryFilter,
+        };
+
+        let db = SqliteDatabase::new(&DatabaseConfig::in_memory()).expect("in-memory db");
+        let repo = SqliteFixedAssetRepository::new(db.pool().clone());
+        let gl = SqliteGeneralLedgerRepository::new(db.pool().clone());
+        gl.initialize_chart_of_accounts().expect("init chart");
+        let period = gl
+            .create_period(CreateGlPeriod {
+                period_name: "FY2026".into(),
+                fiscal_year: 2026,
+                period_number: 1,
+                start_date: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
+                end_date: NaiveDate::from_ymd_opt(2027, 12, 31).unwrap(),
+            })
+            .expect("period");
+        gl.open_period(period.id).expect("open");
+        let acct = |n: &str| gl.get_account_by_number(n).unwrap().unwrap().id;
+        let cap = gl
+            .create_account(CreateGlAccount {
+                account_number: "1505".into(),
+                name: "Equipment".into(),
+                description: None,
+                account_type: AccountType::Asset,
+                account_sub_type: Some(AccountSubType::FixedAsset),
+                parent_account_id: None,
+                is_header: Some(false),
+                is_posting: Some(true),
+                currency: None,
+            })
+            .unwrap()
+            .id;
+        let accum = gl
+            .create_account(CreateGlAccount {
+                account_number: "1515".into(),
+                name: "Accumulated Depreciation".into(),
+                description: None,
+                account_type: AccountType::Asset,
+                account_sub_type: Some(AccountSubType::AccumulatedDepreciation),
+                parent_account_id: None,
+                is_header: Some(false),
+                is_posting: Some(true),
+                currency: None,
+            })
+            .unwrap()
+            .id;
+        let depr = gl
+            .create_account(CreateGlAccount {
+                account_number: "5305".into(),
+                name: "Depreciation Expense".into(),
+                description: None,
+                account_type: AccountType::Expense,
+                account_sub_type: Some(AccountSubType::DepreciationExpense),
+                parent_account_id: None,
+                is_header: Some(false),
+                is_posting: Some(true),
+                currency: None,
+            })
+            .unwrap()
+            .id;
+
+        // 1. With auto_post_depreciation = false, acquisition and disposal post NO GL entries.
+        let mut cfg = CreateAutoPostingConfig {
+            config_name: "Disabled".into(),
+            cash_account_id: acct("1010"),
+            accounts_receivable_account_id: acct("1100"),
+            inventory_account_id: acct("1200"),
+            accounts_payable_account_id: acct("2010"),
+            unearned_revenue_account_id: None,
+            sales_revenue_account_id: acct("4010"),
+            shipping_revenue_account_id: None,
+            sales_tax_payable_account_id: None,
+            goods_received_not_invoiced_account_id: None,
+            inventory_adjustment_account_id: None,
+            work_in_progress_account_id: None,
+            cogs_account_id: acct("5010"),
+            bad_debt_expense_account_id: None,
+            fx_gain_loss_account_id: None,
+            auto_post_depreciation: false,
+            auto_post_revenue_recognition: false,
+        };
+        gl.set_auto_posting_config(cfg.clone()).unwrap();
+        let unposted = repo.create(create_input()).expect("create without asset_account_id");
+        repo.place_in_service(unposted.id, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()).unwrap();
+        repo.dispose(unposted.id, NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(), dec!(5000), None)
+            .expect("dispose without disposal account when disabled");
+        assert!(
+            gl.list_journal_entries(JournalEntryFilter {
+                source_document_id: Some(unposted.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
+
+        // 2. Migrated opening-balance asset backfills remaining schedule and posts without acquisition JE.
+        let mut migrated_input = create_input();
+        migrated_input.acquisition_date = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        migrated_input.acquisition_cost = dec!(12000);
+        migrated_input.salvage_value = dec!(0);
+        migrated_input.useful_life_months = 12;
+        migrated_input.in_service_date = Some(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap());
+        migrated_input.asset_account_id = Some(cap);
+        migrated_input.accumulated_depreciation_account_id = Some(accum);
+        migrated_input.depreciation_expense_account_id = Some(depr);
+        let migrated = repo.create(migrated_input).unwrap();
+        let migrated = repo
+            .update(
+                migrated.id,
+                UpdateFixedAsset {
+                    opening_accumulated_depreciation: Some(dec!(4000)),
+                    opening_depreciated_periods: Some(4),
+                    ..Default::default()
+                },
+            )
+            .expect("set opening balance");
+        assert_eq!(migrated.accumulated_depreciation, dec!(4000));
+        let sched = repo.generate_schedule(migrated.id).expect("generate remaining schedule");
+        assert_eq!(sched.entries.len(), 8);
+        assert_eq!(sched.entries[0].period, 5);
+        assert_eq!(sched.entries[0].amount, dec!(1000));
+        assert_eq!(sched.entries[0].accumulated, dec!(5000));
+
+        // Now turn auto_post_depreciation ON and post period 5 on migrated asset (no acquisition JE needed!).
+        cfg.auto_post_depreciation = true;
+        gl.set_auto_posting_config(cfg).unwrap();
+        let migrated = repo.post_depreciation(migrated.id, 1).expect("post migrated period 5");
+        assert_eq!(migrated.accumulated_depreciation, dec!(5000));
+        assert_eq!(
+            gl.list_journal_entries(JournalEntryFilter {
+                source_document_type: Some("fixed_asset_depreciation".into()),
+                source_document_id: Some(migrated.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            1
+        );
+
+        // 3. UnitsOfProduction usage depreciation + exact final plug + GL posting.
+        let mut uop_input = create_input();
+        uop_input.acquisition_date = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        uop_input.in_service_date = Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        uop_input.acquisition_cost = dec!(10000);
+        uop_input.salvage_value = dec!(1000);
+        uop_input.useful_life_months = 1;
+        uop_input.depreciation_method = DepreciationMethod::UnitsOfProduction;
+        uop_input.asset_account_id = Some(cap);
+        uop_input.accumulated_depreciation_account_id = Some(accum);
+        uop_input.depreciation_expense_account_id = Some(depr);
+        let uop = repo.create(uop_input).expect("create UOP");
+        assert!(
+            repo.generate_schedule(uop.id).is_err(),
+            "UOP must reject time-based schedule even for 1-month life"
+        );
+        repo.update(
+            uop.id,
+            UpdateFixedAsset { total_estimated_units: Some(dec!(300)), ..Default::default() },
+        )
+        .unwrap();
+        let uop = repo
+            .post_usage_depreciation(
+                uop.id,
+                dec!(100),
+                NaiveDate::from_ymd_opt(2026, 2, 28).unwrap(),
+            )
+            .expect("post 100 units");
+        assert_eq!(uop.units_produced, dec!(100));
+        assert_eq!(uop.accumulated_depreciation, dec!(3000));
+        assert_eq!(uop.status, FixedAssetStatus::InService);
+        let uop = repo
+            .post_usage_depreciation(
+                uop.id,
+                dec!(200),
+                NaiveDate::from_ymd_opt(2026, 3, 31).unwrap(),
+            )
+            .expect("post final 200 units");
+        assert_eq!(uop.units_produced, dec!(300));
+        assert_eq!(uop.accumulated_depreciation, dec!(9000));
+        assert_eq!(uop.status, FixedAssetStatus::FullyDepreciated);
+        let uop_jes = gl
+            .list_journal_entries(JournalEntryFilter {
+                source_document_type: Some("fixed_asset_depreciation".into()),
+                source_document_id: Some(uop.id),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(uop_jes.len(), 2);
+        assert_eq!(uop_jes.iter().map(|e| e.total_debits).sum::<Decimal>(), dec!(9000));
     }
 }

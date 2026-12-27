@@ -19,7 +19,23 @@ pub(super) fn payment(tx: &rusqlite::Connection, id: Uuid) -> DbResult<()> {
         }
         return Ok(());
     }
-    let (amount, date) = tx.query_row("SELECT amount, substr(CAST(COALESCE(paid_at,created_at) AS TEXT),1,10) FROM payments WHERE id = ?1", rusqlite::params![(id).to_string()], |r| Ok((super::parse_decimal_row(&r.get::<_, String>(0)?, "stock", "quantity")?, r.get::<_, String>(1)?)))?;
+    if Ledger::existing_entry_for_source_with_conn(tx, "invoice_payment", id)?
+        .is_some_and(|entry| entry.status == JournalEntryStatus::Posted)
+    {
+        return Ok(());
+    }
+    let (authorized, captured, date) = tx.query_row(
+        "SELECT amount, COALESCE(amount_captured, '0'), substr(CAST(COALESCE(paid_at,created_at) AS TEXT),1,10) FROM payments WHERE id = ?1",
+        rusqlite::params![(id).to_string()],
+        |r| {
+            Ok((
+                super::parse_decimal_row(&r.get::<_, String>(0)?, "payment", "amount")?,
+                super::parse_decimal_row(&r.get::<_, String>(1)?, "payment", "amount_captured")?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    let amount = if captured > rust_decimal::Decimal::ZERO { captured } else { authorized };
     if amount.is_zero() {
         return Ok(());
     }

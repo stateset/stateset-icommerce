@@ -393,7 +393,7 @@ fn close_month_lenient_mode_collects_warning_and_still_closes() {
 
     let report = commerce
         .general_ledger()
-        .close_month(period_id, CloseMonthOptions::default())
+        .close_month(period_id, CloseMonthOptions { fail_on_warnings: false, ..Default::default() })
         .expect("lenient close proceeds despite warnings");
 
     assert_eq!(report.depreciation.warning_count(), 1);
@@ -494,7 +494,6 @@ fn close_month_fail_on_warnings_refuses_unrevaluable_fx_before_posting() {
         .expect_err("strict close refuses an FX step it cannot run");
     match err {
         stateset_core::CommerceError::ValidationError(message) => {
-            assert!(message.contains("dry-run"), "refused at evaluation: {message}");
             assert!(message.contains("exchange rate"), "names the blocker: {message}");
         }
         other => panic!("unexpected error: {other:?}"),
@@ -503,6 +502,95 @@ fn close_month_fail_on_warnings_refuses_unrevaluable_fx_before_posting() {
     assert_eq!(entries_after, entries_before, "no depreciation / rev-rec posted");
     let period = gl.get_period(period_id).expect("get period").expect("period");
     assert_eq!(period.status, PeriodStatus::Open);
+}
+
+#[test]
+fn close_month_dry_run_totals_match_wet_run_exactly() {
+    let commerce = Commerce::new(":memory:").expect("commerce");
+    let (period_id, _asset_id, _obligation_id) = setup(&commerce);
+
+    let dry = commerce
+        .general_ledger()
+        .close_month(period_id, CloseMonthOptions { dry_run: true, ..Default::default() })
+        .expect("dry run");
+    let wet = commerce
+        .general_ledger()
+        .close_month(period_id, CloseMonthOptions::default())
+        .expect("wet run");
+
+    assert_eq!(dry.depreciation.entry_count, wet.depreciation.entry_count);
+    assert_eq!(dry.depreciation.total_amount, wet.depreciation.total_amount);
+    assert_eq!(dry.revenue_recognition.entry_count, wet.revenue_recognition.entry_count);
+    assert_eq!(dry.revenue_recognition.total_amount, wet.revenue_recognition.total_amount);
+    assert_eq!(dry.period_close.entry_count, wet.period_close.entry_count);
+    assert_eq!(dry.period_close.total_amount, wet.period_close.total_amount);
+    assert!(dry.period_close.total_amount > dec!(0));
+}
+
+#[test]
+fn close_month_allows_zero_activity_period_and_blocks_draft_journal_entries() {
+    let commerce = Commerce::new(":memory:").expect("commerce");
+    let gl = commerce.general_ledger();
+    gl.initialize_chart_of_accounts().expect("init chart");
+    let by_number = |n: &str| gl.get_account_by_number(n).unwrap().unwrap().id;
+    gl.set_auto_posting_config(CreateAutoPostingConfig {
+        config_name: "Empty close".into(),
+        cash_account_id: by_number("1010"),
+        accounts_receivable_account_id: by_number("1100"),
+        inventory_account_id: by_number("1200"),
+        accounts_payable_account_id: by_number("2010"),
+        unearned_revenue_account_id: None,
+        sales_revenue_account_id: by_number("4010"),
+        shipping_revenue_account_id: None,
+        sales_tax_payable_account_id: None,
+        goods_received_not_invoiced_account_id: None,
+        inventory_adjustment_account_id: None,
+        work_in_progress_account_id: None,
+        cogs_account_id: by_number("5010"),
+        bad_debt_expense_account_id: None,
+        fx_gain_loss_account_id: None,
+        auto_post_depreciation: true,
+        auto_post_revenue_recognition: true,
+    })
+    .unwrap();
+    let period = gl
+        .create_period(CreateGlPeriod {
+            period_name: "2026-06".into(),
+            fiscal_year: 2026,
+            period_number: 6,
+            start_date: date(2026, 6, 1),
+            end_date: date(2026, 6, 30),
+        })
+        .unwrap();
+    gl.open_period(period.id).unwrap();
+
+    // Draft journal entry in period blocks strict close by default
+    let draft = gl
+        .create_journal_entry(CreateJournalEntry {
+            entry_date: date(2026, 6, 15),
+            entry_type: None,
+            description: "Unposted draft".into(),
+            lines: vec![
+                CreateJournalEntryLine::debit(by_number("1010"), dec!(50), None),
+                CreateJournalEntryLine::credit(by_number("4010"), dec!(50), None),
+            ],
+            source_document_type: None,
+            source_document_id: None,
+            auto_post: Some(false),
+            fx: None,
+        })
+        .unwrap();
+    let err = gl.close_month(period.id, CloseMonthOptions::default()).expect_err("draft blocks");
+    assert!(err.to_string().contains("unposted draft"));
+
+    // Post and void the entry so the period has zero posted P&L activity and no drafts, then close cleanly
+    gl.post_journal_entry(draft.id, "tester").unwrap();
+    gl.void_journal_entry(draft.id).unwrap();
+    let report = gl.close_month(period.id, CloseMonthOptions::default()).expect("empty close");
+    assert_eq!(report.period_status, PeriodStatus::Closed);
+    assert!(report.closing_entry.is_none());
+    assert_eq!(report.period_close.entry_count, 0);
+    assert_eq!(report.period_close.total_amount, dec!(0));
 }
 
 #[test]

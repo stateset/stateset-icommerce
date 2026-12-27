@@ -311,8 +311,11 @@ pub struct Payment {
     pub status: PaymentTransactionStatus,
     /// Payment method used
     pub payment_method: PaymentMethodType,
-    /// Payment amount
+    /// Payment amount (authorized / requested amount)
     pub amount: Decimal,
+    /// Amount actually captured (`0` while unsettled; may be less than `amount` for partial capture)
+    #[serde(default)]
+    pub amount_captured: Decimal,
     /// Currency code (ISO 4217)
     pub currency: CurrencyCode,
     /// Amount refunded
@@ -378,10 +381,37 @@ pub struct Payment {
 }
 
 impl Payment {
+    /// The effective captured amount on this payment.
+    ///
+    /// For partially-captured payments this is `amount_captured`; for legacy
+    /// settled rows where `amount_captured` is `0`, falls back to `amount`; for
+    /// unsettled payments returns `0`.
+    #[must_use]
+    pub fn captured_amount(&self) -> Decimal {
+        if self.amount_captured > Decimal::ZERO {
+            self.amount_captured.min(self.amount)
+        } else if matches!(
+            self.status,
+            PaymentTransactionStatus::Completed
+                | PaymentTransactionStatus::PartiallyRefunded
+                | PaymentTransactionStatus::Refunded
+                | PaymentTransactionStatus::Disputed
+        ) {
+            self.amount
+        } else {
+            Decimal::ZERO
+        }
+    }
+
     /// The amount of this payment that has not yet been refunded.
     #[must_use]
     pub fn refundable_remaining(&self) -> Decimal {
-        self.amount - self.amount_refunded
+        let base = if self.amount_captured > Decimal::ZERO {
+            self.amount_captured.min(self.amount)
+        } else {
+            self.amount
+        };
+        (base - self.amount_refunded).max(Decimal::ZERO)
     }
 
     /// Check that a `create` request replayed under this payment's idempotency
@@ -515,9 +545,14 @@ impl Payment {
         }
 
         if amount > remaining {
+            let captured = if self.amount_captured > Decimal::ZERO {
+                self.amount_captured.min(self.amount)
+            } else {
+                self.amount
+            };
             return Err(CommerceError::RefundExceedsCaptured {
                 payment_id: self.id.into_uuid(),
-                captured: self.amount.to_string(),
+                captured: captured.to_string(),
                 already_refunded: self.amount_refunded.to_string(),
                 requested: amount.to_string(),
             });
@@ -1086,6 +1121,7 @@ mod tests {
             status,
             payment_method: PaymentMethodType::CreditCard,
             amount,
+            amount_captured: Decimal::ZERO,
             currency: CurrencyCode::default(),
             amount_refunded,
             external_id: None,

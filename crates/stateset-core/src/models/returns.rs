@@ -21,6 +21,12 @@ pub struct Return {
     pub idempotency_key: Option<String>,
     pub refund_amount: Option<Decimal>,
     pub refund_method: Option<String>,
+    /// Store credit issued atomically on completion when `refund_method = "store_credit"`.
+    #[serde(default)]
+    pub store_credit_id: Option<Uuid>,
+    /// Exchange order linked to this return when settled via exchange.
+    #[serde(default)]
+    pub exchange_order_id: Option<Uuid>,
     pub tracking_number: Option<String>,
     pub items: Vec<ReturnItem>,
     pub notes: Option<String>,
@@ -702,6 +708,8 @@ mod tests {
             idempotency_key: None,
             refund_amount: None,
             refund_method: None,
+            store_credit_id: None,
+            exchange_order_id: None,
             tracking_number: None,
             items: vec![ReturnItem {
                 id: Uuid::new_v4(),

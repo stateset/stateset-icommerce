@@ -880,7 +880,17 @@ impl PgGeneralLedgerRepository {
     }
 
     pub async fn get_account_hierarchy_async(&self) -> Result<Vec<GlAccount>> {
-        self.list_accounts_async(GlAccountFilter::default()).await
+        let rows = sqlx::query_as::<_, AccountRow>(
+            "SELECT id, account_number, name, description, account_type, account_sub_type,
+                    parent_account_id, is_header, is_posting, normal_balance, currency,
+                    status, current_balance, created_at, updated_at
+             FROM gl_accounts
+             ORDER BY account_number",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+        rows.into_iter().map(Self::row_to_account).collect::<Result<Vec<_>>>()
     }
 
     pub async fn delete_account_async(&self, id: Uuid) -> Result<()> {
@@ -1875,7 +1885,26 @@ impl PgGeneralLedgerRepository {
         tx: &mut sqlx::Transaction<'_, Postgres>,
         id: Uuid,
     ) -> Result<JournalEntry> {
+        self.void_entry_with_options_tx(tx, id, false).await
+    }
+
+    pub(super) async fn void_internal_entry_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<JournalEntry> {
+        self.void_entry_with_options_tx(tx, id, true).await
+    }
+
+    async fn void_entry_with_options_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        id: Uuid,
+        allow_sourced: bool,
+    ) -> Result<JournalEntry> {
         let entry = Self::load_journal_entry_tx(tx, id).await?;
+
+        crate::rules::general_ledger::guard_manual_mutation(&entry, "void", allow_sourced)?;
 
         if !entry.can_void() {
             return Err(CommerceError::ValidationError(
@@ -2085,53 +2114,167 @@ impl PgGeneralLedgerRepository {
         Ok(config)
     }
 
-    pub async fn auto_post_invoice_async(&self, invoice_id: Uuid) -> Result<JournalEntry> {
-        // Idempotent under retry: the same source document never posts twice.
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::ledger_source::validate(&mut tx, Some("invoice"), Some(invoice_id)).await?;
-        Self::take_auto_post_lock_tx(&mut tx, "invoice", invoice_id).await?;
+    pub(super) async fn auto_post_invoice_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        invoice_id: Uuid,
+    ) -> Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("invoice"), Some(invoice_id)).await?;
+        Self::take_auto_post_lock_tx(tx, "invoice", invoice_id).await?;
         if let Some(existing) =
-            Self::existing_entry_for_source_tx(&mut tx, "invoice", invoice_id).await?
+            Self::existing_entry_for_source_tx(tx, "invoice", invoice_id).await?
         {
-            return Ok(existing);
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing);
         }
-        let config = Self::get_auto_posting_config_tx(&mut tx).await?.ok_or_else(|| {
+        let config = Self::get_auto_posting_config_tx(tx).await?.ok_or_else(|| {
             CommerceError::ValidationError("Auto-posting not configured".to_string())
         })?;
 
-        let (amount, tax, shipping, invoice_date, invoice_type): (Decimal, Decimal, Decimal, DateTime<Utc>, String) =
-            sqlx::query_as("SELECT total, tax_amount, shipping_amount, invoice_date, invoice_type FROM invoices WHERE id = $1 FOR UPDATE")
-                .bind(invoice_id)
-                .fetch_one(tx.as_mut())
-                .await
-                .map_err(map_db_error)?;
+        let (amount, tax, shipping, invoice_date, invoice_type): (
+            Decimal,
+            Decimal,
+            Decimal,
+            DateTime<Utc>,
+            String,
+        ) = sqlx::query_as(
+            "SELECT total, tax_amount, shipping_amount, invoice_date, invoice_type FROM invoices WHERE id = $1 FOR UPDATE",
+        )
+        .bind(invoice_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
 
         let entry_date = invoice_date.date_naive();
+        let deferred = super::revenue_invoice::is_deferred(tx, invoice_id).await?;
+        self.create_posted_entry_tx(
+            tx,
+            &CreateJournalEntry {
+                entry_date,
+                entry_type: Some(JournalEntryType::Standard),
+                description: format!("Invoice {}", invoice_id),
+                lines: crate::ledger_posting::invoice_lines(
+                    &config,
+                    amount,
+                    tax,
+                    shipping,
+                    deferred,
+                    invoice_type == "credit_memo",
+                )?,
+                source_document_type: Some("invoice".to_string()),
+                source_document_id: Some(invoice_id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )
+        .await
+    }
 
-        let deferred = super::revenue_invoice::is_deferred(&mut tx, invoice_id).await?;
+    pub(super) async fn auto_post_invoice_direct_payment_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        invoice_id: Uuid,
+        payment_id: Uuid,
+        amount: Decimal,
+        entry_date: NaiveDate,
+    ) -> Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("invoice_direct_payment"), Some(payment_id))
+            .await?;
+        Self::take_auto_post_lock_tx(tx, "invoice_direct_payment", payment_id).await?;
+        if let Some(existing) =
+            Self::existing_entry_for_source_tx(tx, "invoice_direct_payment", payment_id).await?
+        {
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing);
+        }
+        let config = Self::get_auto_posting_config_tx(tx).await?.ok_or_else(|| {
+            CommerceError::ValidationError("Auto-posting not configured".to_string())
+        })?;
         let entry = self
             .create_posted_entry_tx(
-                &mut tx,
+                tx,
                 &CreateJournalEntry {
                     entry_date,
                     entry_type: Some(JournalEntryType::Standard),
-                    description: format!("Invoice {}", invoice_id),
-                    lines: crate::ledger_posting::invoice_lines(
-                        &config,
-                        amount,
-                        tax,
-                        shipping,
-                        deferred,
-                        invoice_type == "credit_memo",
-                    )?,
-                    source_document_type: Some("invoice".to_string()),
-                    source_document_id: Some(invoice_id),
+                    description: format!(
+                        "Direct invoice payment {payment_id} for invoice {invoice_id}"
+                    ),
+                    lines: vec![
+                        CreateJournalEntryLine::debit(
+                            config.cash_account_id,
+                            amount,
+                            Some("Cash".to_string()),
+                        ),
+                        CreateJournalEntryLine::credit(
+                            config.accounts_receivable_account_id,
+                            amount,
+                            Some("Accounts Receivable".to_string()),
+                        ),
+                    ],
+                    source_document_type: Some("invoice_direct_payment".to_string()),
+                    source_document_id: Some(payment_id),
                     auto_post: Some(true),
                     fx: None,
                 },
                 "system",
             )
             .await?;
+        let (currency_str, invoice_date_str): (String, String) = sqlx::query_as(
+            "SELECT currency, substr(CAST(invoice_date AS TEXT),1,10) FROM invoices WHERE id = $1",
+        )
+        .bind(invoice_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let base = super::ledger_fx::base_currency(tx).await?;
+        let inv_currency: stateset_core::CurrencyCode = currency_str
+            .parse()
+            .map_err(|_| CommerceError::ValidationError("Invalid invoice currency".into()))?;
+        if inv_currency != base {
+            let base_precision: stateset_core::Currency = base.as_str().parse().map_err(|_| {
+                CommerceError::ValidationError("Unsupported base currency precision".into())
+            })?;
+            let places = u32::from(base_precision.decimal_places());
+            let inv_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "invoice",
+                invoice_id,
+                inv_currency,
+                base,
+                &invoice_date_str,
+            )
+            .await?;
+            let pay_date_str = entry_date.to_string();
+            let pay_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "invoice_direct_payment",
+                payment_id,
+                inv_currency,
+                base,
+                &pay_date_str,
+            )
+            .await?;
+            let inv_base = (amount * inv_rate).round_dp(places);
+            let pay_base = (amount * pay_rate).round_dp(places);
+            let ar_delta_debit = pay_base - inv_base;
+            super::ledger_fx::post_realized_fx(
+                tx,
+                self,
+                "ar_fx_settlement",
+                payment_id,
+                entry_date,
+                config.accounts_receivable_account_id,
+                inv_currency,
+                ar_delta_debit,
+                format!("Realized FX on direct invoice payment {payment_id}"),
+            )
+            .await?;
+        }
+        Ok(entry)
+    }
+
+    pub async fn auto_post_invoice_async(&self, invoice_id: Uuid) -> Result<JournalEntry> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let entry = self.auto_post_invoice_tx(&mut tx, invoice_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(entry)
     }
@@ -2143,7 +2286,7 @@ impl PgGeneralLedgerRepository {
         if let Some(existing) =
             Self::existing_entry_for_source_tx(&mut tx, "payment", payment_id).await?
         {
-            return Ok(existing);
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing);
         }
         let config = Self::get_auto_posting_config_tx(&mut tx).await?.ok_or_else(|| {
             CommerceError::ValidationError("Auto-posting not configured".to_string())
@@ -2190,15 +2333,17 @@ impl PgGeneralLedgerRepository {
         Ok(entry)
     }
 
-    pub async fn auto_post_bill_async(&self, bill_id: Uuid) -> Result<JournalEntry> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::ledger_source::validate(&mut tx, Some("bill"), Some(bill_id)).await?;
-        Self::take_auto_post_lock_tx(&mut tx, "bill", bill_id).await?;
-        if let Some(existing) = Self::existing_entry_for_source_tx(&mut tx, "bill", bill_id).await?
-        {
-            return Ok(existing);
+    pub(super) async fn auto_post_bill_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        bill_id: Uuid,
+    ) -> Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("bill"), Some(bill_id)).await?;
+        Self::take_auto_post_lock_tx(tx, "bill", bill_id).await?;
+        if let Some(existing) = Self::existing_entry_for_source_tx(tx, "bill", bill_id).await? {
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing);
         }
-        let config = Self::get_auto_posting_config_tx(&mut tx).await?.ok_or_else(|| {
+        let config = Self::get_auto_posting_config_tx(tx).await?.ok_or_else(|| {
             CommerceError::ValidationError("Auto-posting not configured".to_string())
         })?;
 
@@ -2211,41 +2356,48 @@ impl PgGeneralLedgerRepository {
 
         let items = sqlx::query_as::<_, (Option<String>, Option<Uuid>, Decimal, Decimal)>("SELECT i.account_code, a.id, i.amount, i.tax_amount FROM ap_bill_items i LEFT JOIN gl_accounts a ON a.account_number = i.account_code WHERE i.bill_id = $1 ORDER BY i.line_number").bind(bill_id).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
         let lines = crate::ledger_posting::bill_lines(&config, amount, items)?;
-        let entry = self
-            .create_posted_entry_tx(
-                &mut tx,
-                &CreateJournalEntry {
-                    entry_date: bill_date,
-                    entry_type: Some(JournalEntryType::Standard),
-                    description: format!("Bill {}", bill_id),
-                    lines,
-                    source_document_type: Some("bill".to_string()),
-                    source_document_id: Some(bill_id),
-                    auto_post: Some(true),
-                    fx: None,
-                },
-                "system",
-            )
-            .await?;
+        self.create_posted_entry_tx(
+            tx,
+            &CreateJournalEntry {
+                entry_date: bill_date,
+                entry_type: Some(JournalEntryType::Standard),
+                description: format!("Bill {}", bill_id),
+                lines,
+                source_document_type: Some("bill".to_string()),
+                source_document_id: Some(bill_id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )
+        .await
+    }
+
+    pub async fn auto_post_bill_async(&self, bill_id: Uuid) -> Result<JournalEntry> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let entry = self.auto_post_bill_tx(&mut tx, bill_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(entry)
     }
 
-    pub async fn auto_post_bill_payment_async(&self, payment_id: Uuid) -> Result<JournalEntry> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::ledger_source::validate(&mut tx, Some("bill_payment"), Some(payment_id)).await?;
-        Self::take_auto_post_lock_tx(&mut tx, "bill_payment", payment_id).await?;
+    pub(super) async fn auto_post_bill_payment_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        payment_id: Uuid,
+    ) -> Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("bill_payment"), Some(payment_id)).await?;
+        Self::take_auto_post_lock_tx(tx, "bill_payment", payment_id).await?;
         if let Some(existing) =
-            Self::existing_entry_for_source_tx(&mut tx, "bill_payment", payment_id).await?
+            Self::existing_entry_for_source_tx(tx, "bill_payment", payment_id).await?
         {
-            return Ok(existing);
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing);
         }
-        let config = Self::get_auto_posting_config_tx(&mut tx).await?.ok_or_else(|| {
+        let config = Self::get_auto_posting_config_tx(tx).await?.ok_or_else(|| {
             CommerceError::ValidationError("Auto-posting not configured".to_string())
         })?;
 
-        let (amount, payment_date): (Decimal, NaiveDate) =
-            sqlx::query_as("SELECT amount, payment_date FROM ap_payments WHERE id = $1")
+        let (amount, payment_date, currency_str): (Decimal, NaiveDate, String) =
+            sqlx::query_as("SELECT amount, payment_date, currency FROM ap_payments WHERE id = $1")
                 .bind(payment_id)
                 .fetch_one(tx.as_mut())
                 .await
@@ -2253,7 +2405,7 @@ impl PgGeneralLedgerRepository {
 
         let entry = self
             .create_posted_entry_tx(
-                &mut tx,
+                tx,
                 &CreateJournalEntry {
                     entry_date: payment_date,
                     entry_type: Some(JournalEntryType::Standard),
@@ -2278,6 +2430,68 @@ impl PgGeneralLedgerRepository {
                 "system",
             )
             .await?;
+        let base = super::ledger_fx::base_currency(tx).await?;
+        let pay_currency: stateset_core::CurrencyCode = currency_str
+            .parse()
+            .map_err(|_| CommerceError::ValidationError("Invalid bill payment currency".into()))?;
+        if pay_currency != base {
+            let base_precision: stateset_core::Currency = base.as_str().parse().map_err(|_| {
+                CommerceError::ValidationError("Unsupported base currency precision".into())
+            })?;
+            let places = u32::from(base_precision.decimal_places());
+            let pay_date_str = payment_date.to_string();
+            let pay_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "bill_payment",
+                payment_id,
+                pay_currency,
+                base,
+                &pay_date_str,
+            )
+            .await?;
+            let allocs = sqlx::query_as::<_, (Uuid, Decimal, NaiveDate)>(
+                "SELECT a.bill_id, a.amount, b.bill_date FROM ap_payment_allocations a JOIN ap_bills b ON b.id = a.bill_id WHERE a.payment_id = $1 ORDER BY a.id",
+            )
+            .bind(payment_id)
+            .fetch_all(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            let mut ap_booked_base = Decimal::ZERO;
+            let mut ap_settled_base = Decimal::ZERO;
+            for (bill_id, alloc_amt, bill_date) in allocs {
+                let bill_date_str = bill_date.to_string();
+                let bill_rate = super::ledger_fx::frozen_or_as_of_rate(
+                    tx,
+                    "bill",
+                    bill_id,
+                    pay_currency,
+                    base,
+                    &bill_date_str,
+                )
+                .await?;
+                ap_booked_base += (alloc_amt * bill_rate).round_dp(places);
+                ap_settled_base += (alloc_amt * pay_rate).round_dp(places);
+            }
+            let ap_delta_debit = ap_booked_base - ap_settled_base;
+            super::ledger_fx::post_realized_fx(
+                tx,
+                self,
+                "ap_fx_settlement",
+                payment_id,
+                payment_date,
+                config.accounts_payable_account_id,
+                pay_currency,
+                ap_delta_debit,
+                format!("Realized FX on bill payment {payment_id}"),
+            )
+            .await?;
+        }
+        Ok(entry)
+    }
+
+    pub async fn auto_post_bill_payment_async(&self, payment_id: Uuid) -> Result<JournalEntry> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let entry = self.auto_post_bill_payment_tx(&mut tx, payment_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(entry)
     }
@@ -2292,7 +2506,7 @@ impl PgGeneralLedgerRepository {
             Self::existing_entry_for_source_tx(&mut tx, "cost_transaction", cost_transaction_id)
                 .await?
         {
-            return Ok(Some(existing));
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing).map(Some);
         }
         let config = Self::get_auto_posting_config_tx(&mut tx).await?.ok_or_else(|| {
             CommerceError::ValidationError("Auto-posting not configured".to_string())
@@ -2351,16 +2565,19 @@ impl PgGeneralLedgerRepository {
         Ok(entry)
     }
 
-    pub async fn auto_post_write_off_async(&self, write_off_id: Uuid) -> Result<JournalEntry> {
-        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        super::ledger_source::validate(&mut tx, Some("write_off"), Some(write_off_id)).await?;
-        Self::take_auto_post_lock_tx(&mut tx, "write_off", write_off_id).await?;
+    pub(super) async fn auto_post_write_off_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        write_off_id: Uuid,
+    ) -> Result<JournalEntry> {
+        super::ledger_source::validate(tx, Some("write_off"), Some(write_off_id)).await?;
+        Self::take_auto_post_lock_tx(tx, "write_off", write_off_id).await?;
         if let Some(existing) =
-            Self::existing_entry_for_source_tx(&mut tx, "write_off", write_off_id).await?
+            Self::existing_entry_for_source_tx(tx, "write_off", write_off_id).await?
         {
-            return Ok(existing);
+            return crate::rules::general_ledger::ensure_auto_post_reusable(existing);
         }
-        let config = Self::get_auto_posting_config_tx(&mut tx).await?.ok_or_else(|| {
+        let config = Self::get_auto_posting_config_tx(tx).await?.ok_or_else(|| {
             CommerceError::ValidationError("Auto-posting not configured".to_string())
         })?;
 
@@ -2375,33 +2592,37 @@ impl PgGeneralLedgerRepository {
                 .await
                 .map_err(map_db_error)?;
 
-        let entry = self
-            .create_posted_entry_tx(
-                &mut tx,
-                &CreateJournalEntry {
-                    entry_date: write_off_date,
-                    entry_type: Some(JournalEntryType::Standard),
-                    description: format!("Write-off {}", write_off_id),
-                    lines: vec![
-                        CreateJournalEntryLine::debit(
-                            bad_debt_account,
-                            amount,
-                            Some("Bad Debt Expense".to_string()),
-                        ),
-                        CreateJournalEntryLine::credit(
-                            config.accounts_receivable_account_id,
-                            amount,
-                            Some("Accounts Receivable".to_string()),
-                        ),
-                    ],
-                    source_document_type: Some("write_off".to_string()),
-                    source_document_id: Some(write_off_id),
-                    auto_post: Some(true),
-                    fx: None,
-                },
-                "system",
-            )
-            .await?;
+        self.create_posted_entry_tx(
+            tx,
+            &CreateJournalEntry {
+                entry_date: write_off_date,
+                entry_type: Some(JournalEntryType::Standard),
+                description: format!("Write-off {}", write_off_id),
+                lines: vec![
+                    CreateJournalEntryLine::debit(
+                        bad_debt_account,
+                        amount,
+                        Some("Bad Debt Expense".to_string()),
+                    ),
+                    CreateJournalEntryLine::credit(
+                        config.accounts_receivable_account_id,
+                        amount,
+                        Some("Accounts Receivable".to_string()),
+                    ),
+                ],
+                source_document_type: Some("write_off".to_string()),
+                source_document_id: Some(write_off_id),
+                auto_post: Some(true),
+                fx: None,
+            },
+            "system",
+        )
+        .await
+    }
+
+    pub async fn auto_post_write_off_async(&self, write_off_id: Uuid) -> Result<JournalEntry> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let entry = self.auto_post_write_off_tx(&mut tx, write_off_id).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(entry)
     }
@@ -2628,6 +2849,31 @@ impl PgGeneralLedgerRepository {
         let result = super::ledger_close::reclose(&mut tx, self, period_id, closed_by).await?;
         tx.commit().await.map_err(map_db_error)?;
         Ok(result)
+    }
+
+    pub async fn close_month_async(
+        &self,
+        period_id: Uuid,
+        options: stateset_core::CloseMonthOptions,
+    ) -> Result<stateset_core::CloseMonthReport> {
+        let actor = options.closed_by.as_deref().unwrap_or("system");
+        let cmd = stateset_core::CloseAccountingMonth {
+            period_id,
+            dry_run: options.dry_run,
+            skip_depreciation: options.skip_depreciation,
+            skip_revenue_recognition: options.skip_revenue_recognition,
+            skip_fx_revaluation: options.skip_fx_revaluation,
+            skip_period_close: options.skip_period_close,
+            fail_on_warnings: options.fail_on_warnings,
+        };
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let report = super::month_close::run_tx(&mut tx, &self.pool, &cmd, actor).await?;
+        if options.dry_run {
+            tx.rollback().await.map_err(map_db_error)?;
+        } else {
+            tx.commit().await.map_err(map_db_error)?;
+        }
+        Ok(report)
     }
 
     /// Revalue monetary positions at historical rates in one transaction.
@@ -2865,6 +3111,14 @@ impl GeneralLedgerRepository for PgGeneralLedgerRepository {
 
     fn reclose_period(&self, period_id: Uuid, closed_by: &str) -> Result<JournalEntry> {
         block_on(self.reclose_period_async(period_id, closed_by))
+    }
+
+    fn close_month(
+        &self,
+        period_id: Uuid,
+        options: stateset_core::CloseMonthOptions,
+    ) -> Result<stateset_core::CloseMonthReport> {
+        block_on(self.close_month_async(period_id, options))
     }
 
     fn preview_revaluation(

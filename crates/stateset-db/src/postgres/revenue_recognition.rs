@@ -391,6 +391,240 @@ impl PgRevenueRecognitionRepository {
         })
     }
 
+    pub(super) async fn recognize_milestone_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        obligation_id: Uuid,
+        amount: Decimal,
+        achieved_date: NaiveDate,
+        description: Option<&str>,
+    ) -> Result<RevenueSchedule> {
+        if amount <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError("milestone amount must be positive".into()));
+        }
+        let obligation = Self::require_obligation_locked(tx, obligation_id).await?;
+        if !matches!(obligation.recognition_method, RecognitionMethod::Milestone) {
+            return Err(CommerceError::ValidationError(
+                "recognize_milestone is only valid for milestone performance obligations".into(),
+            ));
+        }
+        let contract_status: String =
+            sqlx::query_scalar("SELECT status FROM revenue_contracts WHERE id = $1 FOR UPDATE")
+                .bind(obligation.contract_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+        if contract_status != "active" {
+            return Err(CommerceError::Conflict(format!(
+                "cannot recognize milestone on a {contract_status} contract"
+            )));
+        }
+        if amount > obligation.deferred_amount() {
+            return Err(CommerceError::ValidationError(format!(
+                "milestone amount {amount} exceeds remaining deferred balance {}",
+                obligation.deferred_amount()
+            )));
+        }
+        let max_period: i32 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(period), 0) FROM revenue_schedule_entries WHERE obligation_id = $1",
+        )
+        .bind(obligation_id)
+        .fetch_one(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let next_period = max_period + 1;
+        sqlx::query(
+            "INSERT INTO revenue_schedule_entries (obligation_id, period, period_start, amount, status)
+             VALUES ($1, $2, $3, $4, 'recognized')",
+        )
+        .bind(obligation_id)
+        .bind(next_period)
+        .bind(achieved_date)
+        .bind(amount)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let now = Utc::now();
+        let total_recognized = obligation.recognized_amount + amount;
+        sqlx::query(
+            "UPDATE performance_obligations SET recognized_amount = recognized_amount + $1, updated_at = $2 WHERE id = $3",
+        )
+        .bind(amount)
+        .bind(now)
+        .bind(obligation_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let contract_completed = sqlx::query(
+            "UPDATE revenue_contracts SET status = 'completed', updated_at = $1
+             WHERE id = $2 AND status = 'active' AND NOT EXISTS (
+                 SELECT 1 FROM performance_obligations
+                 WHERE contract_id = $2 AND recognized_amount < allocated_amount
+             )",
+        )
+        .bind(now)
+        .bind(obligation.contract_id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected()
+            > 0;
+        self.auto_post_recognition_entry_tx(tx, obligation_id, amount, achieved_date).await?;
+        let ob_str = obligation_id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_milestone.recognized",
+                aggregate_type: "revenue_obligation",
+                aggregate_id: &ob_str,
+                payload: serde_json::json!({
+                    "obligation_id": &ob_str,
+                    "contract_id": obligation.contract_id.to_string(),
+                    "achieved_date": achieved_date.to_string(),
+                    "amount": amount.to_string(),
+                    "total_recognized": total_recognized.to_string(),
+                    "description": description,
+                    "contract_completed": contract_completed,
+                }),
+            },
+        )
+        .await?;
+        let entries = Self::load_entries_on(tx.as_mut(), obligation_id).await?;
+        Ok(RevenueSchedule {
+            obligation_id,
+            method: obligation.recognition_method,
+            total_amount: obligation.allocated_amount,
+            entries,
+        })
+    }
+
+    pub(super) async fn cancel_contract_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        cancellation_date: NaiveDate,
+        reason: Option<&str>,
+    ) -> Result<RevenueContract> {
+        let row = sqlx::query_as::<_, RevenueContractRow>(
+            "SELECT * FROM revenue_contracts WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let mut contract =
+            row.map(Self::row_to_contract).transpose()?.ok_or(CommerceError::NotFound)?;
+        contract.obligations = Self::load_obligations_on(tx.as_mut(), id).await?;
+        if !contract.status.can_transition_to(RevenueContractStatus::Cancelled) {
+            return Err(CommerceError::Conflict(format!(
+                "revenue contract cannot transition from {} to cancelled",
+                contract.status
+            )));
+        }
+        let remaining_deferred = contract.deferred_balance();
+        let cancelled_entries = sqlx::query(
+            "UPDATE revenue_schedule_entries
+             SET status = 'cancelled'
+             WHERE status = 'deferred'
+               AND obligation_id IN (SELECT id FROM performance_obligations WHERE contract_id = $1)",
+        )
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .rows_affected();
+        let now = Utc::now();
+        sqlx::query(
+            "UPDATE revenue_contracts SET status = 'cancelled', updated_at = $1 WHERE id = $2",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+        let mut released_gl = Decimal::ZERO;
+        if remaining_deferred > Decimal::ZERO
+            && let Some(invoice_id) = contract.invoice_id
+        {
+            use super::general_ledger::PgGeneralLedgerRepository as Gl;
+            if let Some(config) = Gl::get_auto_posting_config_tx(tx).await?
+                && config.auto_post_revenue_recognition
+            {
+                let deferred_account_id = Self::resolve_deferred_account_tx(tx, &config).await?;
+                let funded: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM gl_journal_entries e
+                     JOIN gl_journal_entry_lines l ON l.journal_entry_id = e.id
+                     WHERE e.source_document_type = 'invoice'
+                       AND e.source_document_id = $1
+                       AND e.status = 'posted'
+                       AND l.account_id = $2
+                       AND l.credit_amount > 0",
+                )
+                .bind(invoice_id)
+                .bind(deferred_account_id)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+                if funded > 0 {
+                    let gl = Gl::new(self.pool.clone());
+                    gl.create_posted_entry_tx(
+                        tx,
+                        &stateset_core::CreateJournalEntry {
+                            entry_date: cancellation_date,
+                            entry_type: Some(stateset_core::JournalEntryType::Standard),
+                            description: format!(
+                                "Revenue contract cancellation {}{}",
+                                contract.contract_number,
+                                reason.map(|r| format!(": {r}")).unwrap_or_default()
+                            ),
+                            lines: vec![
+                                stateset_core::CreateJournalEntryLine::debit(
+                                    deferred_account_id,
+                                    remaining_deferred,
+                                    Some(
+                                        "Release unearned revenue on contract cancellation".into(),
+                                    ),
+                                ),
+                                stateset_core::CreateJournalEntryLine::credit(
+                                    config.accounts_receivable_account_id,
+                                    remaining_deferred,
+                                    Some("AR credit on contract cancellation".into()),
+                                ),
+                            ],
+                            source_document_type: Some("revenue_contract_cancellation".into()),
+                            source_document_id: Some(contract.id),
+                            auto_post: Some(true),
+                            fx: None,
+                        },
+                        "system",
+                    )
+                    .await?;
+                    released_gl = remaining_deferred;
+                }
+            }
+        }
+        let id_str = id.to_string();
+        super::kernel_outbox::record_outbox_fact(
+            tx.as_mut(),
+            crate::kernel_outbox::RecordedFact {
+                event_type: "revenue_contract.cancelled",
+                aggregate_type: "revenue_contract",
+                aggregate_id: &id_str,
+                payload: serde_json::json!({
+                    "contract_id": &id_str,
+                    "previous_status": contract.status.to_string(),
+                    "status": "cancelled",
+                    "cancellation_date": cancellation_date.to_string(),
+                    "cancelled_schedule_entries": cancelled_entries,
+                    "released_deferred_amount": released_gl.to_string(),
+                    "reason": reason,
+                }),
+            },
+        )
+        .await?;
+        Self::load_full_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)
+    }
+
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -576,11 +810,29 @@ impl PgRevenueRecognitionRepository {
             q = q.bind(cursor_created).bind(cursor_id);
         }
         let rows = q.bind(limit).bind(offset).fetch_all(&self.pool).await.map_err(map_db_error)?;
+        let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+        let mut obligations_by_contract: std::collections::HashMap<
+            Uuid,
+            Vec<PerformanceObligation>,
+        > = std::collections::HashMap::with_capacity(ids.len());
+        if !ids.is_empty() {
+            let ob_rows = sqlx::query_as::<_, PerformanceObligationRow>(
+                "SELECT * FROM performance_obligations WHERE contract_id = ANY($1) ORDER BY created_at, id",
+            )
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_db_error)?;
+            for ob_row in ob_rows {
+                let ob = Self::row_to_obligation(ob_row)?;
+                obligations_by_contract.entry(ob.contract_id).or_default().push(ob);
+            }
+        }
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let id = row.id;
             let mut head = Self::row_to_contract(row)?;
-            head.obligations = self.load_obligations_async(id).await?;
+            head.obligations = obligations_by_contract.remove(&id).unwrap_or_default();
             out.push(head);
         }
         Ok(out)
@@ -632,6 +884,14 @@ impl PgRevenueRecognitionRepository {
             }
             _ => contract.status,
         };
+        if status == RevenueContractStatus::Cancelled
+            && contract.status != RevenueContractStatus::Cancelled
+        {
+            let cancelled =
+                self.cancel_contract_tx(&mut tx, id, Utc::now().date_naive(), None).await?;
+            tx.commit().await.map_err(map_db_error)?;
+            return Ok(cancelled);
+        }
         let order_id = input.order_id.or(contract.order_id);
         let invoice_id = input.invoice_id.or(contract.invoice_id);
         let effective_date = input.effective_date.unwrap_or(contract.effective_date);
@@ -713,28 +973,58 @@ impl PgRevenueRecognitionRepository {
         Ok(result)
     }
 
-    /// Create and post a balanced revenue-recognition journal entry
-    /// (debit deferred/unearned revenue, credit sales revenue) when the active
-    /// GL auto-posting config has `auto_post_revenue_recognition` enabled —
-    /// entirely on the caller's transaction, so the subledger recognition and
-    /// its GL entry commit or roll back together. The deferred-revenue account
-    /// is the config's `unearned_revenue_account_id`, falling back to the
-    /// first active posting account with the `unearned_revenue` sub-type;
-    /// revenue is credited to the config's `sales_revenue_account_id`.
-    async fn auto_post_recognition_entry_tx(
+    /// Look up the revenue contract that owns `obligation_id` (async)
+    pub async fn get_contract_for_obligation_async(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        obligation_id: Uuid,
+    ) -> Result<Option<RevenueContract>> {
+        let contract_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT contract_id FROM performance_obligations WHERE id = $1")
+                .bind(obligation_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(map_db_error)?;
+        match contract_id {
+            Some(cid) => self.load_full_async(cid).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Recognize a milestone achievement on a `Milestone` obligation (async)
+    pub async fn recognize_milestone_async(
+        &self,
         obligation_id: Uuid,
         amount: Decimal,
-        through: NaiveDate,
-    ) -> Result<()> {
-        use super::general_ledger::PgGeneralLedgerRepository as Gl;
-        let Some(config) = Gl::get_auto_posting_config_tx(tx).await? else { return Ok(()) };
-        if !config.auto_post_revenue_recognition || amount <= Decimal::ZERO {
-            return Ok(());
-        }
-        let deferred_account_id = match config.unearned_revenue_account_id {
-            Some(id) => id,
+        achieved_date: NaiveDate,
+        description: Option<&str>,
+    ) -> Result<RevenueSchedule> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self
+            .recognize_milestone_tx(&mut tx, obligation_id, amount, achieved_date, description)
+            .await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    /// Cancel a revenue contract with schedule and GL cleanup (async)
+    pub async fn cancel_contract_async(
+        &self,
+        id: Uuid,
+        cancellation_date: NaiveDate,
+        reason: Option<&str>,
+    ) -> Result<RevenueContract> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let result = self.cancel_contract_tx(&mut tx, id, cancellation_date, reason).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(result)
+    }
+
+    async fn resolve_deferred_account_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        config: &stateset_core::AutoPostingConfig,
+    ) -> Result<Uuid> {
+        match config.unearned_revenue_account_id {
+            Some(id) => Ok(id),
             None => sqlx::query_scalar::<_, Uuid>(
                 "SELECT id FROM gl_accounts
                  WHERE account_sub_type = 'unearned_revenue'
@@ -749,8 +1039,26 @@ impl PgRevenueRecognitionRepository {
                     "auto-post revenue recognition requires an unearned_revenue account in the auto-posting config or chart of accounts"
                         .to_string(),
                 )
-            })?,
-        };
+            }),
+        }
+    }
+
+    /// Create and post a balanced revenue-recognition journal entry
+    /// (debit deferred/unearned revenue, credit sales revenue) when the active
+    /// GL auto-posting config has `auto_post_revenue_recognition` enabled.
+    async fn auto_post_recognition_entry_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        obligation_id: Uuid,
+        amount: Decimal,
+        through: NaiveDate,
+    ) -> Result<()> {
+        use super::general_ledger::PgGeneralLedgerRepository as Gl;
+        let Some(config) = Gl::get_auto_posting_config_tx(tx).await? else { return Ok(()) };
+        if !config.auto_post_revenue_recognition || amount <= Decimal::ZERO {
+            return Ok(());
+        }
+        let deferred_account_id = Self::resolve_deferred_account_tx(tx, &config).await?;
         super::revenue_invoice::require_funded(tx, obligation_id, deferred_account_id).await?;
         let gl = Gl::new(self.pool.clone());
         gl.create_posted_entry_tx(
@@ -822,5 +1130,33 @@ impl RevenueRecognitionRepository for PgRevenueRecognitionRepository {
 
     fn recognize_period(&self, obligation_id: Uuid, through: NaiveDate) -> Result<RevenueSchedule> {
         super::block_on(self.recognize_period_async(obligation_id, through))
+    }
+
+    fn get_contract_for_obligation(&self, obligation_id: Uuid) -> Result<Option<RevenueContract>> {
+        super::block_on(self.get_contract_for_obligation_async(obligation_id))
+    }
+
+    fn recognize_milestone(
+        &self,
+        obligation_id: Uuid,
+        amount: Decimal,
+        achieved_date: NaiveDate,
+        description: Option<&str>,
+    ) -> Result<RevenueSchedule> {
+        super::block_on(self.recognize_milestone_async(
+            obligation_id,
+            amount,
+            achieved_date,
+            description,
+        ))
+    }
+
+    fn cancel_contract(
+        &self,
+        id: Uuid,
+        cancellation_date: NaiveDate,
+        reason: Option<&str>,
+    ) -> Result<RevenueContract> {
+        super::block_on(self.cancel_contract_async(id, cancellation_date, reason))
     }
 }

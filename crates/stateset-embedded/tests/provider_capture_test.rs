@@ -182,17 +182,268 @@ fn capture_does_not_follow_a_3ds_challenge() {
 }
 
 #[test]
-fn partial_capture_is_refused_before_any_provider_call() {
+fn partial_capture_records_amount_captured_caps_refunds_and_rejects_over_capture() {
     let commerce = Commerce::in_memory().expect("in-memory");
     let payment = draft_payment(&commerce, dec!(100.00));
-    let mock =
-        MockPaymentProvider::new(vec![ProviderDecision::Authorized { reference: "pi_p".into() }]);
+    let mock = MockPaymentProvider::new(vec![
+        ProviderDecision::Authorized { reference: "pi_p".into() },
+        ProviderDecision::Captured { reference: "pi_p".into() },
+    ]);
+
+    // Over-capture (> authorized) and non-positive capture are refused before any provider call.
     let err = commerce
         .payments()
-        .capture_with_provider(payment.id, &mock, Some(dec!(60.00)), Some("pm".into()))
-        .expect_err("partial capture would over-record collected funds");
+        .capture_with_provider(payment.id, &mock, Some(dec!(120.00)), Some("pm".into()))
+        .expect_err("capture above authorized amount must be refused");
+    assert!(matches!(err, stateset_embedded::CommerceError::ValidationError(_)));
+    let err = commerce
+        .payments()
+        .capture_with_provider(payment.id, &mock, Some(dec!(0.00)), Some("pm".into()))
+        .expect_err("zero capture must be refused");
     assert!(matches!(err, stateset_embedded::CommerceError::ValidationError(_)));
     assert!(mock.calls().is_empty());
+
+    // Partial capture of $60 out of $100 hold persists amount_captured = 60.
+    let decision = commerce
+        .payments()
+        .capture_with_provider(payment.id, &mock, Some(dec!(60.00)), Some("pm".into()))
+        .expect("partial capture");
+    assert_eq!(decision, ProviderDecision::Captured { reference: "pi_p".into() });
+    let captured = commerce.payments().get(payment.id).unwrap().unwrap();
+    assert_eq!(captured.status, stateset_embedded::PaymentTransactionStatus::Completed);
+    assert_eq!(captured.amount, dec!(100.00));
+    assert_eq!(captured.amount_captured, dec!(60.00));
+    assert_eq!(captured.refundable_remaining(), dec!(60.00));
+
+    // Refunding more than the $60 captured is refused with RefundExceedsCaptured.
+    let err = commerce
+        .payments()
+        .create_refund(stateset_embedded::CreateRefund {
+            payment_id: payment.id,
+            amount: Some(dec!(65.00)),
+            ..Default::default()
+        })
+        .expect_err("refund above captured amount must fail");
+    assert!(
+        matches!(err, stateset_embedded::CommerceError::RefundExceedsCaptured { .. }),
+        "{err:?}"
+    );
+
+    // Refunding the full $60 captured transitions the payment to Refunded.
+    let refund = commerce
+        .payments()
+        .create_refund(stateset_embedded::CreateRefund {
+            payment_id: payment.id,
+            amount: Some(dec!(60.00)),
+            ..Default::default()
+        })
+        .expect("create refund for captured amount");
+    commerce.payments().complete_refund(refund.id).expect("complete refund");
+    let refunded = commerce.payments().get(payment.id).unwrap().unwrap();
+    assert_eq!(refunded.status, stateset_embedded::PaymentTransactionStatus::Refunded);
+    assert_eq!(refunded.amount_refunded, dec!(60.00));
+}
+
+#[test]
+fn void_with_provider_cancels_authorized_hold_and_refuses_completed_payment() {
+    let commerce = Commerce::in_memory().expect("in-memory");
+    let payment = draft_payment(&commerce, dec!(50.00));
+    let mock = MockPaymentProvider::new(vec![
+        ProviderDecision::Authorized { reference: "pi_void_1".into() },
+        ProviderDecision::Voided { reference: "pi_void_1".into() },
+    ]);
+
+    commerce
+        .payments()
+        .authorize_with_provider(payment.id, &mock, Some("pm_card".into()))
+        .expect("authorize");
+    let voided = commerce.payments().void_with_provider(payment.id, &mock).expect("void");
+    assert_eq!(voided, ProviderDecision::Voided { reference: "pi_void_1".into() });
+    let reloaded = commerce.payments().get(payment.id).unwrap().unwrap();
+    assert_eq!(reloaded.status, stateset_embedded::PaymentTransactionStatus::Cancelled);
+    assert!(mock.calls().iter().any(|c| c.starts_with("void:pi_void_1:")));
+
+    // A captured payment cannot be voided.
+    let p2 = draft_payment(&commerce, dec!(30.00));
+    let mock2 =
+        MockPaymentProvider::new(vec![ProviderDecision::Captured { reference: "pi_cap_1".into() }]);
+    commerce
+        .payments()
+        .capture_with_provider(p2.id, &mock2, None, Some("pm_card".into()))
+        .expect("capture");
+    let err = commerce
+        .payments()
+        .void_with_provider(p2.id, &mock2)
+        .expect_err("captured payment cannot be voided");
+    assert!(matches!(err, stateset_embedded::CommerceError::Conflict(_)));
+}
+
+#[test]
+fn return_complete_with_provider_and_store_credit_settlement() {
+    use stateset_embedded::{
+        CreateCustomer, CreateInventoryItem, CreateOrder, CreateOrderItem, CreatePayment,
+        CreateProduct, CreateReturn, CreateReturnItem, OrderStatus, PaymentMethodType,
+        ReturnDisposition, ReturnStatus, SetReturnDisposition, UpdateOrder, UpdateReturn,
+    };
+
+    let commerce = Commerce::in_memory().expect("in-memory");
+    let customer = commerce
+        .customers()
+        .create(CreateCustomer {
+            email: "ret-settle@example.com".into(),
+            first_name: "Ada".into(),
+            last_name: "Lovelace".into(),
+            ..Default::default()
+        })
+        .expect("customer");
+    let product = commerce
+        .products()
+        .create(CreateProduct { name: "Gadget".into(), ..Default::default() })
+        .expect("product");
+    commerce
+        .inventory()
+        .create_item(CreateInventoryItem {
+            sku: "GADGET-W7".into(),
+            name: "Gadget".into(),
+            initial_quantity: Some(dec!(10)),
+            ..Default::default()
+        })
+        .expect("inv");
+
+    // 1. Payment-rail return settled via complete_with_provider
+    let order1 = commerce
+        .orders()
+        .create(CreateOrder {
+            customer_id: customer.id,
+            items: vec![CreateOrderItem {
+                product_id: product.id,
+                sku: "GADGET-W7".into(),
+                name: "Gadget".into(),
+                quantity: 1,
+                unit_price: dec!(40.00),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("order1");
+    let pay1 = commerce
+        .payments()
+        .create(CreatePayment {
+            order_id: Some(order1.id),
+            customer_id: Some(customer.id),
+            payment_method: PaymentMethodType::CreditCard,
+            amount: dec!(40.00),
+            ..Default::default()
+        })
+        .expect("pay1");
+    let mock = MockPaymentProvider::new(vec![
+        ProviderDecision::Captured { reference: "pi_ret_1".into() },
+        ProviderDecision::Captured { reference: "re_ret_1".into() },
+    ]);
+    commerce
+        .payments()
+        .capture_with_provider(pay1.id, &mock, None, Some("pm_card".into()))
+        .expect("capture pay1");
+    for s in [OrderStatus::Confirmed, OrderStatus::Processing, OrderStatus::Shipped] {
+        commerce
+            .orders()
+            .update(order1.id, UpdateOrder { status: Some(s), ..Default::default() })
+            .expect("ship order1");
+    }
+    let ret1 = commerce
+        .returns()
+        .create(CreateReturn {
+            order_id: order1.id,
+            items: vec![CreateReturnItem {
+                order_item_id: order1.items[0].id,
+                quantity: 1,
+                condition: None,
+            }],
+            ..Default::default()
+        })
+        .expect("ret1");
+    commerce.returns().approve(ret1.id).expect("approve1");
+    for s in [ReturnStatus::InTransit, ReturnStatus::Received] {
+        commerce
+            .returns()
+            .update(ret1.id, UpdateReturn { status: Some(s), ..Default::default() })
+            .expect("recv1");
+    }
+    commerce
+        .returns()
+        .set_item_disposition(
+            ret1.id,
+            ret1.items[0].id,
+            SetReturnDisposition { disposition: ReturnDisposition::Restock, ..Default::default() },
+        )
+        .expect("disp1");
+    let completed1 =
+        commerce.returns().complete_with_provider(ret1.id, &mock).expect("complete_with_provider");
+    assert_eq!(completed1.status, ReturnStatus::Completed);
+    let pay1_after = commerce.payments().get(pay1.id).unwrap().unwrap();
+    assert_eq!(pay1_after.status, stateset_embedded::PaymentTransactionStatus::Refunded);
+    assert_eq!(pay1_after.amount_refunded, dec!(40.00));
+
+    // 2. Store-credit return atomically mints a live StoreCredit linked on return.store_credit_id
+    let order2 = commerce
+        .orders()
+        .create(CreateOrder {
+            customer_id: customer.id,
+            items: vec![CreateOrderItem {
+                product_id: product.id,
+                sku: "GADGET-W7".into(),
+                name: "Gadget".into(),
+                quantity: 1,
+                unit_price: dec!(25.00),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("order2");
+    for s in [OrderStatus::Confirmed, OrderStatus::Processing, OrderStatus::Shipped] {
+        commerce
+            .orders()
+            .update(order2.id, UpdateOrder { status: Some(s), ..Default::default() })
+            .expect("ship order2");
+    }
+    let ret2 = commerce
+        .returns()
+        .create(CreateReturn {
+            order_id: order2.id,
+            items: vec![CreateReturnItem {
+                order_item_id: order2.items[0].id,
+                quantity: 1,
+                condition: None,
+            }],
+            ..Default::default()
+        })
+        .expect("ret2");
+    commerce.returns().approve(ret2.id).expect("approve2");
+    commerce
+        .returns()
+        .update(
+            ret2.id,
+            UpdateReturn {
+                status: Some(ReturnStatus::InTransit),
+                refund_method: Some("store_credit".into()),
+                ..Default::default()
+            },
+        )
+        .expect("transit2");
+    commerce.returns().mark_received(ret2.id).expect("recv2");
+    commerce
+        .returns()
+        .set_item_disposition(
+            ret2.id,
+            ret2.items[0].id,
+            SetReturnDisposition { disposition: ReturnDisposition::Restock, ..Default::default() },
+        )
+        .expect("disp2");
+    let completed2 = commerce.returns().complete(ret2.id).expect("complete store_credit return");
+    let sc_id = completed2.store_credit_id.expect("store_credit_id must be minted atomically");
+    let credit = commerce.store_credits().get(sc_id.into()).expect("get sc").expect("sc exists");
+    assert_eq!(credit.current_balance, dec!(25.00));
+    assert_eq!(credit.customer_id, customer.id);
 }
 
 #[test]

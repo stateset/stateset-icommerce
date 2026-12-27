@@ -4556,10 +4556,10 @@ async fn gl_close_month_bad_period_ids() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
-/// POST /gl/close-month with `fail_on_warnings` is strict: a close that would
-/// warn (in-service asset with no depreciation schedule) is refused with 422
-/// and writes nothing; without the flag the same close succeeds with warnings
-/// and a per-item failure count in the response.
+/// POST /gl/close-month defaults to strict (`fail_on_warnings: true`): a close
+/// that would warn (in-service asset with no depreciation schedule) is refused
+/// with 422 and writes nothing; passing `fail_on_warnings: false` succeeds with
+/// warnings and a per-item failure count in the response.
 #[tokio::test]
 async fn gl_close_month_fail_on_warnings_is_strict() {
     let (router, state) = finance_app();
@@ -4624,8 +4624,27 @@ async fn gl_close_month_fail_on_warnings_is_strict() {
         .place_in_service(asset.id, chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
         .unwrap();
 
-    // Strict: 422, period left open.
+    // Default (strict): omitting `fail_on_warnings` refuses with 422, period left open.
     configure_close_posting(state.commerce());
+    let resp = router
+        .clone()
+        .oneshot(
+            finance_post("/api/v1/gl/close-month")
+                .body(Body::from(
+                    serde_json::json!({
+                        "period_id": period.id.to_string(),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let period_now = gl.get_period(period.id).unwrap().unwrap();
+    assert_eq!(period_now.status, stateset_core::PeriodStatus::Open);
+
+    // Explicit strict: also 422, period left open.
     let resp = router
         .clone()
         .oneshot(
@@ -4645,13 +4664,17 @@ async fn gl_close_month_fail_on_warnings_is_strict() {
     let period_now = gl.get_period(period.id).unwrap().unwrap();
     assert_eq!(period_now.status, stateset_core::PeriodStatus::Open);
 
-    // Lenient: 200 with the warning and its failure count surfaced.
+    // Lenient: explicit `fail_on_warnings: false` succeeds with 200 and warnings surfaced.
     let resp = router
         .clone()
         .oneshot(
             finance_post("/api/v1/gl/close-month")
                 .body(Body::from(
-                    serde_json::json!({ "period_id": period.id.to_string() }).to_string(),
+                    serde_json::json!({
+                        "period_id": period.id.to_string(),
+                        "fail_on_warnings": false,
+                    })
+                    .to_string(),
                 ))
                 .unwrap(),
         )

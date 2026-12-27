@@ -238,5 +238,15 @@ Ok(
             None,
             0,
         ),
+        (
+            28,
+            "amount_captured",
+            "TEXT",
+            1,
+            Some(
+                "'0'",
+            ),
+            0,
+        ),
     ],
 )

@@ -834,6 +834,16 @@ pub struct CreatePaymentRequest {
     pub description: Option<String>,
 }
 
+/// Optional request body for `POST /api/v1/payments/:id/complete`.
+///
+/// Omit the body (or leave `amount` unset) for full capture; pass `amount`
+/// (`0 < amount <= payment.amount`) for partial capture.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
+pub struct CompletePaymentRequest {
+    #[schema(value_type = Option<String>)]
+    pub amount: Option<Decimal>,
+}
+
 /// Request body for `POST /api/v1/payments/:id/refund`.
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 pub struct CreateRefundRequest {
@@ -856,6 +866,8 @@ pub struct PaymentResponse {
     pub payment_method: String,
     #[schema(value_type = String)]
     pub amount: Decimal,
+    #[schema(value_type = String)]
+    pub amount_captured: Decimal,
     pub currency: String,
     #[schema(value_type = String)]
     pub amount_refunded: Decimal,
@@ -1064,6 +1076,11 @@ pub struct ReturnResponse {
     pub reason: String,
     #[schema(value_type = Option<String>)]
     pub refund_amount: Option<Decimal>,
+    pub refund_method: Option<String>,
+    #[schema(value_type = Option<String>, format = "uuid")]
+    pub store_credit_id: Option<Uuid>,
+    #[schema(value_type = Option<String>, format = "uuid")]
+    pub exchange_order_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1311,6 +1328,7 @@ impl From<stateset_core::Payment> for PaymentResponse {
             status: p.status.to_string(),
             payment_method: p.payment_method.to_string(),
             amount: p.amount,
+            amount_captured: p.amount_captured,
             currency: p.currency.to_string(),
             amount_refunded: p.amount_refunded,
             external_id: p.external_id,
@@ -1367,6 +1385,9 @@ impl From<stateset_core::Return> for ReturnResponse {
             status: r.status.to_string(),
             reason: r.reason.to_string(),
             refund_amount: r.refund_amount,
+            refund_method: r.refund_method,
+            store_credit_id: r.store_credit_id,
+            exchange_order_id: r.exchange_order_id,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }
@@ -1676,6 +1697,9 @@ mod tests {
             status: "requested".into(),
             reason: "defective".into(),
             refund_amount: Some(dec!(29.99)),
+            refund_method: None,
+            store_credit_id: None,
+            exchange_order_id: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };

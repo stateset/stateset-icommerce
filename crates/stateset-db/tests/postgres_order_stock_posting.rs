@@ -119,7 +119,7 @@ async fn stock_posting_refuses_suppressed_or_rewritten_inventory_writes() {
             })
             .await
             .unwrap();
-        for status in [OrderStatus::Confirmed, OrderStatus::Processing, OrderStatus::Shipped] {
+        for status in [OrderStatus::Confirmed, OrderStatus::Processing] {
             db.orders()
                 .update_async(
                     order.id.into_uuid(),
@@ -194,7 +194,13 @@ async fn stock_posting_refuses_suppressed_or_rewritten_inventory_writes() {
         };
         sqlx::raw_sql(&format!("CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {body} RETURN NEW; END; $$; CREATE TRIGGER {name} {timing} {operation} ON {table} FOR EACH ROW EXECUTE FUNCTION {name}();"))
             .execute(db.pool()).await.unwrap();
-        let result = db.inventory().fulfill_order_stock_async(order.id.into_uuid()).await;
+        let result = db
+            .orders()
+            .update_async(
+                order.id.into_uuid(),
+                UpdateOrder { status: Some(OrderStatus::Shipped), ..Default::default() },
+            )
+            .await;
         sqlx::raw_sql(&format!("DROP TRIGGER {name} ON {table}; DROP FUNCTION {name}();"))
             .execute(db.pool())
             .await
@@ -212,11 +218,18 @@ async fn stock_posting_refuses_suppressed_or_rewritten_inventory_writes() {
                 .fetch_one(db.pool())
                 .await
                 .unwrap();
-        assert_eq!(status, ReservationStatus::Confirmed.to_string());
+        assert_eq!(status, ReservationStatus::Pending.to_string());
         assert_eq!(quantity, dec!(2));
         let shipments: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inventory_transactions WHERE reference_type = 'order' AND reference_id = $1 AND transaction_type = 'shipment'").bind(order.id.to_string()).fetch_one(db.pool()).await.unwrap();
         assert_eq!(shipments, 0, "case {case}");
         assert_eq!(event_count().await.unwrap(), facts_before, "case {case}");
+        db.orders()
+            .update_async(
+                order.id.into_uuid(),
+                UpdateOrder { status: Some(OrderStatus::Shipped), ..Default::default() },
+            )
+            .await
+            .unwrap();
         for _ in 0..2 {
             db.inventory().fulfill_order_stock_async(order.id.into_uuid()).await.unwrap();
         }

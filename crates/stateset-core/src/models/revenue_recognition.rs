@@ -88,15 +88,17 @@ pub enum RevenueEntryStatus {
     Deferred,
     /// Revenue has been recognized.
     Recognized,
+    /// Entry was cancelled when its parent contract was terminated.
+    Cancelled,
 }
 
 impl RevenueEntryStatus {
     /// Returns true if a transition from `self` to `next` is allowed.
     ///
-    /// Recognition is one-way: `Deferred -> Recognized` only.
+    /// Recognition and cancellation are one-way from `Deferred`.
     #[must_use]
     pub const fn can_transition_to(self, next: Self) -> bool {
-        matches!((self, next), (Self::Deferred, Self::Recognized))
+        matches!((self, next), (Self::Deferred, Self::Recognized | Self::Cancelled))
     }
 }
 
@@ -235,6 +237,11 @@ impl Validate for PerformanceObligation {
             .positive("allocated_amount", self.allocated_amount)
             .non_negative("recognized_amount", self.recognized_amount)
             .check(
+                "standalone_selling_price",
+                self.standalone_selling_price.is_none_or(|ssp| ssp > Decimal::ZERO),
+                "must be positive",
+            )
+            .check(
                 "recognized_amount",
                 self.recognized_amount <= self.allocated_amount,
                 "must not exceed allocated_amount",
@@ -343,6 +350,57 @@ pub fn generate_revenue_schedule(
 /// Maximum ratable schedule length (100 years of monthly periods) to bound allocations.
 const MAX_REVENUE_SCHEDULE_MONTHS: u32 = 1200;
 
+/// Allocate a contract's `transaction_price` across performance obligations
+/// proportionally by their standalone selling prices (ASC 606 step 4).
+///
+/// Each obligation except the last receives `(transaction_price * ssp / total_ssp)`
+/// rounded to the currency's minor-unit precision (capped at the remaining
+/// unallocated price); the final obligation receives the exact remainder so
+/// the sum of allocated amounts equals `transaction_price` with zero drift.
+pub fn allocate_transaction_price_by_ssp(
+    transaction_price: Decimal,
+    ssps: &[Decimal],
+    currency: CurrencyCode,
+) -> Result<Vec<Decimal>> {
+    if transaction_price <= Decimal::ZERO {
+        return Err(crate::CommerceError::ValidationError(
+            "transaction_price must be positive".into(),
+        ));
+    }
+    if ssps.is_empty() {
+        return Err(crate::CommerceError::ValidationError(
+            "at least one standalone selling price is required".into(),
+        ));
+    }
+    let mut total_ssp = Decimal::ZERO;
+    for &ssp in ssps {
+        if ssp <= Decimal::ZERO {
+            return Err(crate::CommerceError::ValidationError(
+                "standalone_selling_price must be positive for every obligation".into(),
+            ));
+        }
+        total_ssp = total_ssp
+            .checked_add(ssp)
+            .ok_or_else(|| crate::CommerceError::ValidationError("SSP sum overflow".into()))?;
+    }
+    let scale = u32::from(currency.decimal_places());
+    let mut allocations = Vec::with_capacity(ssps.len());
+    let mut allocated = Decimal::ZERO;
+    let last_idx = ssps.len() - 1;
+    for (idx, &ssp) in ssps.iter().enumerate() {
+        let remaining = transaction_price - allocated;
+        let share = if idx == last_idx {
+            remaining
+        } else {
+            let raw = (transaction_price * ssp / total_ssp).round_dp(scale);
+            raw.min(remaining).max(Decimal::ZERO)
+        };
+        allocated += share;
+        allocations.push(share);
+    }
+    Ok(allocations)
+}
+
 /// Generate a schedule using the contract currency's minor-unit precision.
 /// The final period preserves the exact allocated amount, including any
 /// residual from allocation across performance obligations.
@@ -418,7 +476,12 @@ impl Validate for CreatePerformanceObligation {
     fn validate(&self) -> Result<()> {
         let builder = ValidationBuilder::new()
             .required("description", &self.description)
-            .positive("allocated_amount", self.allocated_amount);
+            .positive("allocated_amount", self.allocated_amount)
+            .check(
+                "standalone_selling_price",
+                self.standalone_selling_price.is_none_or(|ssp| ssp > Decimal::ZERO),
+                "must be positive",
+            );
 
         let builder = match self.recognition_method {
             RecognitionMethod::RatableOverTime { start, end } => {
@@ -696,8 +759,28 @@ mod tests {
     fn entry_status_transition_is_one_way() {
         use RevenueEntryStatus as S;
         assert!(S::Deferred.can_transition_to(S::Recognized));
+        assert!(S::Deferred.can_transition_to(S::Cancelled));
         assert!(!S::Recognized.can_transition_to(S::Deferred));
+        assert!(!S::Recognized.can_transition_to(S::Cancelled));
+        assert!(!S::Cancelled.can_transition_to(S::Recognized));
         assert!(!S::Deferred.can_transition_to(S::Deferred));
+    }
+
+    #[test]
+    fn ssp_allocation_conserves_transaction_price_exactly() {
+        let allocs = allocate_transaction_price_by_ssp(
+            dec!(1000),
+            &[dec!(300), dec!(300), dec!(300)],
+            CurrencyCode::USD,
+        )
+        .expect("allocate");
+        assert_eq!(allocs, vec![dec!(333.33), dec!(333.33), dec!(333.34)]);
+        assert_eq!(allocs.into_iter().sum::<Decimal>(), dec!(1000));
+
+        assert!(
+            allocate_transaction_price_by_ssp(dec!(1000), &[dec!(0), dec!(100)], CurrencyCode::USD)
+                .is_err()
+        );
     }
 
     #[test]

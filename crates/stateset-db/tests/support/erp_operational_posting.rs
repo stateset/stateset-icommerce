@@ -760,7 +760,13 @@ pub(crate) fn sales_reporting(db: &dyn Database) {
     assert_eq!(report.rows[0].sku, "REPORT-SKU");
     assert_eq!(report.rows[0].quantity, dec!(2));
     assert!(db.cost_accounting().close_books_check().unwrap().is_ready);
-    db.general_ledger().reverse_journal_entry(posted.id, Utc::now().date_naive()).unwrap();
+    // Direct GL reversal of a subledger-linked invoice entry is blocked; voiding
+    // the source invoice reverses its GL posting atomically instead.
+    assert!(matches!(
+        db.general_ledger().reverse_journal_entry(posted.id, Utc::now().date_naive()),
+        Err(CommerceError::Conflict(_))
+    ));
+    db.invoices().void(invoice.id).unwrap();
     let reversed =
         db.cost_accounting().transaction_cogs(period.start_date, period.end_date).unwrap();
     assert_eq!(reversed.total_revenue, dec!(0));

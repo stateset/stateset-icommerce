@@ -24,6 +24,8 @@ return Err(invalid("Journal entry already has a reversal"));
     super::general_ledger::SqliteGeneralLedgerRepository::posting_period(tx, date)?;
     let entry =
         super::general_ledger::SqliteGeneralLedgerRepository::load_journal_entry_with_conn(tx, id)?;
+    crate::rules::general_ledger::guard_manual_mutation(&entry, "reverse", allow_existing)
+        .map_err(super::bins::smuggle)?;
     if !matches!(entry.status, JournalEntryStatus::Posted | JournalEntryStatus::Reversed) {
         return Err(invalid("Can only reverse posted journal entries"));
     }

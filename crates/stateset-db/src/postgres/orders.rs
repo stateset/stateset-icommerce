@@ -905,9 +905,19 @@ impl PgOrderRepository {
             return Ok(());
         };
 
-        let locations: Vec<(i32, Decimal)> = sqlx::query_as(
-            "SELECT location_id, quantity_available FROM inventory_balances WHERE item_id = $1 ORDER BY location_id"
-        ).bind(item_id).fetch_all(tx.as_mut()).await.map_err(map_db_error)?;
+        let locations: Vec<(i32, Decimal)> = sqlx::query_as::<_, (i32, Decimal, Option<Decimal>)>(
+            "SELECT location_id, quantity_available, safety_stock FROM inventory_balances WHERE item_id = $1 ORDER BY location_id"
+        )
+        .bind(item_id)
+        .fetch_all(tx.as_mut())
+        .await
+        .map_err(map_db_error)?
+        .into_iter()
+        .map(|(loc, avail, safety)| {
+            let buffer = safety.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
+            (loc, (avail - buffer).max(Decimal::ZERO))
+        })
+        .collect();
         let available: Decimal = locations.iter().map(|row| row.1.max(Decimal::ZERO)).sum();
 
         let requested = Decimal::from(item.quantity);
@@ -1649,6 +1659,10 @@ impl PgOrderRepository {
                 .await
                 .map_err(map_db_error)?;
             }
+
+            // Atomically enforce stock cover and post physical stock/COGS for
+            // tracked SKUs on both partial and full shipments.
+            self.fulfill_shipped_stock_in_tx(tx, id, &line_deltas, now).await?;
         }
 
         // Money rule for cancel (see `UpdateOrder::void_payments`): an order
@@ -1788,6 +1802,154 @@ impl PgOrderRepository {
         .await?;
 
         Ok(UpdateOutcome { order: Self::load_order_in_tx(tx, id).await?, post_commit_error: None })
+    }
+
+    async fn fulfill_shipped_stock_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        order_id: Uuid,
+        line_deltas: &[LineDelta],
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut delta_by_sku: std::collections::BTreeMap<String, (Decimal, Option<Uuid>)> =
+            std::collections::BTreeMap::new();
+        for delta in line_deltas.iter().filter(|d| d.delta > 0) {
+            let entry = delta_by_sku
+                .entry(delta.sku.clone())
+                .or_insert((Decimal::ZERO, Some(delta.item_id)));
+            entry.0 += Decimal::from(delta.delta);
+        }
+        if delta_by_sku.is_empty() {
+            return Ok(());
+        }
+
+        let inventory_repo = PgInventoryRepository::new(self.pool.clone());
+        let order_ref = order_id.to_string();
+
+        for (sku, (delta_qty, sample_line_id)) in delta_by_sku {
+            let Some(item_id): Option<i64> =
+                sqlx::query_scalar("SELECT id FROM inventory_items WHERE sku = $1")
+                    .bind(&sku)
+                    .fetch_optional(tx.as_mut())
+                    .await
+                    .map_err(map_db_error)?
+            else {
+                continue;
+            };
+
+            let total_shipped_after: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(shipped_quantity), 0)::BIGINT FROM order_items WHERE order_id = $1 AND sku = $2",
+            )
+            .bind(order_id)
+            .bind(&sku)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            let already_fulfilled: Decimal = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(quantity), 0) FROM inventory_reservations
+                 WHERE reference_type = 'order' AND reference_id = $1 AND item_id = $2 AND status = 'fulfilled'",
+            )
+            .bind(&order_ref)
+            .bind(item_id)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            let backorders_fulfilled: Decimal = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(quantity_fulfilled), 0) FROM backorders
+                 WHERE order_id = $1 AND sku = $2 AND status != 'cancelled'",
+            )
+            .bind(order_id)
+            .bind(&sku)
+            .fetch_one(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+
+            let net_needed =
+                (Decimal::from(total_shipped_after) - already_fulfilled - backorders_fulfilled)
+                    .max(Decimal::ZERO);
+            let mut need_this_ship = delta_qty.min(net_needed);
+            if need_this_ship <= Decimal::ZERO {
+                continue;
+            }
+
+            let mut confirmed: Vec<(Uuid, Decimal)> = sqlx::query_as(
+                "SELECT id, quantity FROM inventory_reservations
+                 WHERE reference_type = 'order' AND reference_id = $1 AND item_id = $2 AND status = 'confirmed'
+                 ORDER BY location_id, id FOR UPDATE",
+            )
+            .bind(&order_ref)
+            .bind(item_id)
+            .fetch_all(tx.as_mut())
+            .await
+            .map_err(map_db_error)?;
+            let confirmed_total: Decimal = confirmed.iter().map(|(_, q)| *q).sum();
+
+            if confirmed_total < need_this_ship {
+                let mut shortfall = need_this_ship - confirmed_total;
+                let locations: Vec<(i32, Decimal)> = sqlx::query_as(
+                    "SELECT location_id, quantity_available FROM inventory_balances
+                     WHERE item_id = $1 ORDER BY location_id FOR UPDATE",
+                )
+                .bind(item_id)
+                .fetch_all(tx.as_mut())
+                .await
+                .map_err(map_db_error)?;
+                let total_available: Decimal =
+                    locations.iter().map(|(_, a)| (*a).max(Decimal::ZERO)).sum();
+                if total_available < shortfall {
+                    return Err(CommerceError::InsufficientStock {
+                        sku: sku.clone(),
+                        requested: shortfall.to_string(),
+                        available: total_available.to_string(),
+                    });
+                }
+                for (location_id, avail) in locations {
+                    if shortfall <= Decimal::ZERO {
+                        break;
+                    }
+                    let take = shortfall.min(avail.max(Decimal::ZERO));
+                    if take <= Decimal::ZERO {
+                        continue;
+                    }
+                    let reserve_input = ReserveInventory {
+                        sku: sku.clone(),
+                        location_id: Some(location_id),
+                        quantity: take,
+                        reference_type: "order".into(),
+                        reference_id: order_ref.clone(),
+                        expires_in_seconds: None,
+                    };
+                    let (res, _) = inventory_repo
+                        .reserve_for_line_in_tx(tx, &reserve_input, sample_line_id)
+                        .await?;
+                    inventory_repo.confirm_reservation_in_tx_with_now(tx, res.id, now).await?;
+                    confirmed.push((res.id, take));
+                    shortfall -= take;
+                }
+            }
+
+            for (res_id, res_qty) in confirmed {
+                if need_this_ship <= Decimal::ZERO {
+                    break;
+                }
+                let take = need_this_ship.min(res_qty);
+                if take <= Decimal::ZERO {
+                    continue;
+                }
+                PgInventoryRepository::fulfil_reservation_in_tx(
+                    tx,
+                    res_id,
+                    take,
+                    "Atomic order shipment stock posting",
+                    now,
+                )
+                .await?;
+                need_this_ship -= take;
+            }
+        }
+        Ok(())
     }
 
     /// List orders (async)

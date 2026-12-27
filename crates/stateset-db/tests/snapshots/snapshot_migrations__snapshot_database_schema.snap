@@ -101,7 +101,7 @@ expression: tables
     ),
     (
         "ar_credit_memos",
-        "CREATE TABLE ar_credit_memos (\n    id TEXT PRIMARY KEY,\n    credit_memo_number TEXT UNIQUE NOT NULL,\n    customer_id TEXT NOT NULL,\n    original_invoice_id TEXT,\n    reason TEXT NOT NULL DEFAULT 'other',\n    amount TEXT NOT NULL,\n    applied_amount TEXT NOT NULL DEFAULT '0',\n    unapplied_amount TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'open',\n    notes TEXT,\n    issue_date TEXT NOT NULL,\n    gl_journal_entry_id TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    FOREIGN KEY (original_invoice_id) REFERENCES invoices(id)\n)",
+        "CREATE TABLE ar_credit_memos (\n    id TEXT PRIMARY KEY,\n    credit_memo_number TEXT UNIQUE NOT NULL,\n    customer_id TEXT NOT NULL,\n    original_invoice_id TEXT,\n    reason TEXT NOT NULL DEFAULT 'other',\n    amount TEXT NOT NULL,\n    applied_amount TEXT NOT NULL DEFAULT '0',\n    unapplied_amount TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'open',\n    notes TEXT,\n    issue_date TEXT NOT NULL,\n    gl_journal_entry_id TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'USD',\n    FOREIGN KEY (original_invoice_id) REFERENCES invoices(id)\n)",
     ),
     (
         "ar_payment_applications",
@@ -301,7 +301,7 @@ expression: tables
     ),
     (
         "fixed_assets",
-        "CREATE TABLE fixed_assets (\n    id TEXT PRIMARY KEY,\n    asset_number TEXT NOT NULL,\n    name TEXT NOT NULL,\n    description TEXT,\n    category TEXT NOT NULL,\n    acquisition_date TEXT NOT NULL,\n    acquisition_cost TEXT NOT NULL,\n    salvage_value TEXT NOT NULL DEFAULT '0',\n    useful_life_months INTEGER NOT NULL,\n    depreciation_method TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'draft',\n    in_service_date TEXT,\n    location_id TEXT,\n    asset_account_id TEXT,\n    accumulated_depreciation_account_id TEXT,\n    depreciation_expense_account_id TEXT,\n    accumulated_depreciation TEXT NOT NULL DEFAULT '0',\n    currency TEXT NOT NULL DEFAULT 'USD',\n    disposal_date TEXT,\n    disposal_proceeds TEXT,\n    disposal_book_value TEXT,\n    disposal_gain_loss TEXT,\n    disposal_notes TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now'))\n, acquisition_offset_account_id TEXT REFERENCES gl_accounts(id), disposal_gain_loss_account_id TEXT REFERENCES gl_accounts(id))",
+        "CREATE TABLE fixed_assets (\n    id TEXT PRIMARY KEY,\n    asset_number TEXT NOT NULL,\n    name TEXT NOT NULL,\n    description TEXT,\n    category TEXT NOT NULL,\n    acquisition_date TEXT NOT NULL,\n    acquisition_cost TEXT NOT NULL,\n    salvage_value TEXT NOT NULL DEFAULT '0',\n    useful_life_months INTEGER NOT NULL,\n    depreciation_method TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'draft',\n    in_service_date TEXT,\n    location_id TEXT,\n    asset_account_id TEXT,\n    accumulated_depreciation_account_id TEXT,\n    depreciation_expense_account_id TEXT,\n    accumulated_depreciation TEXT NOT NULL DEFAULT '0',\n    currency TEXT NOT NULL DEFAULT 'USD',\n    disposal_date TEXT,\n    disposal_proceeds TEXT,\n    disposal_book_value TEXT,\n    disposal_gain_loss TEXT,\n    disposal_notes TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now'))\n, acquisition_offset_account_id TEXT REFERENCES gl_accounts(id), disposal_gain_loss_account_id TEXT REFERENCES gl_accounts(id), opening_accumulated_depreciation TEXT NOT NULL DEFAULT '0', opening_depreciated_periods INTEGER NOT NULL DEFAULT 0, total_estimated_units TEXT, units_produced TEXT NOT NULL DEFAULT '0')",
     ),
     (
         "fraud_assessments",
@@ -456,6 +456,10 @@ expression: tables
         "CREATE TABLE item_costs (\n    id TEXT PRIMARY KEY,\n    sku TEXT UNIQUE NOT NULL,\n    cost_method TEXT NOT NULL DEFAULT 'average',\n    standard_cost TEXT NOT NULL DEFAULT '0',\n    average_cost TEXT NOT NULL DEFAULT '0',\n    last_cost TEXT NOT NULL DEFAULT '0',\n    material_cost TEXT NOT NULL DEFAULT '0',\n    labor_cost TEXT NOT NULL DEFAULT '0',\n    overhead_cost TEXT NOT NULL DEFAULT '0',\n    currency TEXT NOT NULL DEFAULT 'USD',\n    effective_date TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL\n)",
     ),
     (
+        "kernel_approval_requests",
+        "CREATE TABLE kernel_approval_requests (\n    id TEXT PRIMARY KEY,\n    command_type TEXT NOT NULL,\n    idempotency_key TEXT NOT NULL UNIQUE,\n    requested_by TEXT NOT NULL,\n    tenant_id TEXT,\n    store_id TEXT,\n    scope TEXT NOT NULL,\n    reason TEXT,\n    amount TEXT,\n    currency TEXT,\n    payload_summary TEXT NOT NULL DEFAULT '{}',\n    status TEXT NOT NULL DEFAULT 'pending'\n        CHECK (status IN ('pending', 'approved', 'denied', 'expired', 'cancelled')),\n    decided_by TEXT,\n    decision_note TEXT,\n    decided_at TEXT,\n    expires_at TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL\n)",
+    ),
+    (
         "kernel_budget_commitments",
         "CREATE TABLE kernel_budget_commitments (\n    command_id TEXT PRIMARY KEY NOT NULL,\n    idempotency_key TEXT NOT NULL UNIQUE,\n    budget_id TEXT NOT NULL,\n    amount TEXT NOT NULL,\n    currency TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    FOREIGN KEY (budget_id) REFERENCES kernel_economic_budgets(budget_id)\n)",
     ),
@@ -597,7 +601,7 @@ expression: tables
     ),
     (
         "payments",
-        "CREATE TABLE payments (\n    id TEXT PRIMARY KEY,\n    payment_number TEXT UNIQUE NOT NULL,\n    order_id TEXT,\n    invoice_id TEXT,\n    customer_id TEXT,\n    status TEXT NOT NULL DEFAULT 'pending',\n    payment_method TEXT NOT NULL DEFAULT 'credit_card',\n    amount TEXT NOT NULL,\n    currency TEXT NOT NULL DEFAULT 'USD',\n    amount_refunded TEXT NOT NULL DEFAULT '0',\n    external_id TEXT,\n    processor TEXT,\n    card_brand TEXT,\n    card_last4 TEXT,\n    card_exp_month INTEGER,\n    card_exp_year INTEGER,\n    billing_email TEXT,\n    billing_name TEXT,\n    billing_address TEXT,\n    description TEXT,\n    failure_reason TEXT,\n    failure_code TEXT,\n    metadata TEXT,\n    paid_at TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL\n, version INTEGER NOT NULL DEFAULT 1, idempotency_key TEXT)",
+        "CREATE TABLE payments (\n    id TEXT PRIMARY KEY,\n    payment_number TEXT UNIQUE NOT NULL,\n    order_id TEXT,\n    invoice_id TEXT,\n    customer_id TEXT,\n    status TEXT NOT NULL DEFAULT 'pending',\n    payment_method TEXT NOT NULL DEFAULT 'credit_card',\n    amount TEXT NOT NULL,\n    currency TEXT NOT NULL DEFAULT 'USD',\n    amount_refunded TEXT NOT NULL DEFAULT '0',\n    external_id TEXT,\n    processor TEXT,\n    card_brand TEXT,\n    card_last4 TEXT,\n    card_exp_month INTEGER,\n    card_exp_year INTEGER,\n    billing_email TEXT,\n    billing_name TEXT,\n    billing_address TEXT,\n    description TEXT,\n    failure_reason TEXT,\n    failure_code TEXT,\n    metadata TEXT,\n    paid_at TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL\n, version INTEGER NOT NULL DEFAULT 1, idempotency_key TEXT, amount_captured TEXT NOT NULL DEFAULT '0')",
     ),
     (
         "performance_obligations",
@@ -729,7 +733,7 @@ expression: tables
     ),
     (
         "receipt_items",
-        "CREATE TABLE receipt_items (\n    id TEXT PRIMARY KEY,\n    receipt_id TEXT NOT NULL,\n    line_number INTEGER NOT NULL,\n    sku TEXT NOT NULL,\n    description TEXT,\n    po_line_id TEXT,\n    expected_quantity TEXT NOT NULL DEFAULT '0',\n    received_quantity TEXT NOT NULL DEFAULT '0',\n    rejected_quantity TEXT NOT NULL DEFAULT '0',\n    unit_cost TEXT,\n    lot_number TEXT,\n    serial_numbers TEXT,\n    expiration_date TEXT,\n    status TEXT NOT NULL DEFAULT 'pending',\n    notes TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    FOREIGN KEY (receipt_id) REFERENCES receipts(id) ON DELETE CASCADE\n)",
+        "CREATE TABLE receipt_items (\n    id TEXT PRIMARY KEY,\n    receipt_id TEXT NOT NULL,\n    line_number INTEGER NOT NULL,\n    sku TEXT NOT NULL,\n    description TEXT,\n    po_line_id TEXT,\n    expected_quantity TEXT NOT NULL DEFAULT '0',\n    received_quantity TEXT NOT NULL DEFAULT '0',\n    rejected_quantity TEXT NOT NULL DEFAULT '0',\n    unit_cost TEXT,\n    lot_number TEXT,\n    serial_numbers TEXT,\n    expiration_date TEXT,\n    status TEXT NOT NULL DEFAULT 'pending',\n    notes TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL, allocated_landed_cost TEXT NOT NULL DEFAULT '0',\n    FOREIGN KEY (receipt_id) REFERENCES receipts(id) ON DELETE CASCADE\n)",
     ),
     (
         "receipt_serials",
@@ -737,7 +741,7 @@ expression: tables
     ),
     (
         "receipts",
-        "CREATE TABLE receipts (\n    id TEXT PRIMARY KEY,\n    receipt_number TEXT UNIQUE NOT NULL,\n    receipt_type TEXT NOT NULL DEFAULT 'purchase_order',\n    status TEXT NOT NULL DEFAULT 'expected',\n    reference_type TEXT,\n    reference_id TEXT,\n    supplier_id TEXT,\n    warehouse_id INTEGER NOT NULL,\n    carrier TEXT,\n    tracking_number TEXT,\n    expected_date TEXT,\n    received_date TEXT,\n    completed_date TEXT,\n    expected_quantity TEXT NOT NULL DEFAULT '0',\n    received_quantity TEXT NOT NULL DEFAULT '0',\n    pending_inspection_quantity TEXT NOT NULL DEFAULT '0',\n    put_away_quantity TEXT NOT NULL DEFAULT '0',\n    notes TEXT,\n    created_by TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    FOREIGN KEY (warehouse_id) REFERENCES warehouses(id)\n)",
+        "CREATE TABLE receipts (\n    id TEXT PRIMARY KEY,\n    receipt_number TEXT UNIQUE NOT NULL,\n    receipt_type TEXT NOT NULL DEFAULT 'purchase_order',\n    status TEXT NOT NULL DEFAULT 'expected',\n    reference_type TEXT,\n    reference_id TEXT,\n    supplier_id TEXT,\n    warehouse_id INTEGER NOT NULL,\n    carrier TEXT,\n    tracking_number TEXT,\n    expected_date TEXT,\n    received_date TEXT,\n    completed_date TEXT,\n    expected_quantity TEXT NOT NULL DEFAULT '0',\n    received_quantity TEXT NOT NULL DEFAULT '0',\n    pending_inspection_quantity TEXT NOT NULL DEFAULT '0',\n    put_away_quantity TEXT NOT NULL DEFAULT '0',\n    notes TEXT,\n    created_by TEXT,\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL, freight_cost TEXT NOT NULL DEFAULT '0', duty_cost TEXT NOT NULL DEFAULT '0', other_landed_cost TEXT NOT NULL DEFAULT '0',\n    FOREIGN KEY (warehouse_id) REFERENCES warehouses(id)\n)",
     ),
     (
         "refunds",
@@ -749,7 +753,7 @@ expression: tables
     ),
     (
         "returns",
-        "CREATE TABLE returns (\n    id TEXT PRIMARY KEY,\n    order_id TEXT NOT NULL REFERENCES orders(id),\n    customer_id TEXT NOT NULL REFERENCES customers(id),\n    status TEXT NOT NULL DEFAULT 'requested',\n    reason TEXT NOT NULL,\n    reason_details TEXT,\n    refund_amount TEXT,\n    refund_method TEXT,\n    tracking_number TEXT,\n    notes TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now'))\n, version INTEGER NOT NULL DEFAULT 1, idempotency_key TEXT)",
+        "CREATE TABLE returns (\n    id TEXT PRIMARY KEY,\n    order_id TEXT NOT NULL REFERENCES orders(id),\n    customer_id TEXT NOT NULL REFERENCES customers(id),\n    status TEXT NOT NULL DEFAULT 'requested',\n    reason TEXT NOT NULL,\n    reason_details TEXT,\n    refund_amount TEXT,\n    refund_method TEXT,\n    tracking_number TEXT,\n    notes TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now'))\n, version INTEGER NOT NULL DEFAULT 1, idempotency_key TEXT, store_credit_id TEXT, exchange_order_id TEXT)",
     ),
     (
         "revenue_contracts",
@@ -790,6 +794,10 @@ expression: tables
     (
         "serial_reservations",
         "CREATE TABLE serial_reservations (\n    id TEXT PRIMARY KEY,\n    serial_id TEXT NOT NULL REFERENCES serial_numbers(id),\n    reference_type TEXT NOT NULL,\n    reference_id TEXT NOT NULL,\n    reserved_by TEXT,\n    reserved_at TEXT NOT NULL DEFAULT (datetime('now')),\n    expires_at TEXT,\n    confirmed_at TEXT,\n    released_at TEXT\n, active_key TEXT)",
+    ),
+    (
+        "settlement_idempotency_keys",
+        "CREATE TABLE settlement_idempotency_keys (\n    scope TEXT NOT NULL,\n    idempotency_key TEXT NOT NULL,\n    payload_hash TEXT NOT NULL,\n    result_json TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now')),\n    PRIMARY KEY (scope, idempotency_key)\n)",
     ),
     (
         "ship_tasks",
@@ -865,7 +873,7 @@ expression: tables
     ),
     (
         "subscriptions",
-        "CREATE TABLE subscriptions (\n    id TEXT PRIMARY KEY,\n    subscription_number TEXT NOT NULL UNIQUE,  -- Human-readable (e.g., \"SUB-123456\")\n    customer_id TEXT NOT NULL,\n    plan_id TEXT NOT NULL,\n    plan_name TEXT NOT NULL,  -- Snapshot of plan name at subscription time\n    status TEXT NOT NULL DEFAULT 'pending',  -- trial, active, paused, past_due, cancelled, expired, pending\n\n    -- Billing\n    billing_interval TEXT NOT NULL DEFAULT 'monthly',\n    custom_interval_days INTEGER,\n    price TEXT NOT NULL,  -- Current price per cycle\n    currency TEXT NOT NULL DEFAULT 'USD',\n    payment_method_id TEXT,  -- Payment provider's payment method ID\n\n    -- Dates\n    started_at TEXT NOT NULL DEFAULT (datetime('now')),\n    current_period_start TEXT NOT NULL DEFAULT (datetime('now')),\n    current_period_end TEXT NOT NULL,\n    next_billing_date TEXT,\n    trial_ends_at TEXT,\n    cancelled_at TEXT,\n    ends_at TEXT,\n    paused_at TEXT,\n    resume_at TEXT,\n\n    -- Cycle tracking\n    billing_cycle_count INTEGER NOT NULL DEFAULT 0,\n    failed_payment_attempts INTEGER NOT NULL DEFAULT 0,\n\n    -- Addresses (JSON)\n    shipping_address TEXT,\n    billing_address TEXT,\n\n    -- Discounts\n    discount_percent TEXT,\n    discount_amount TEXT,\n    coupon_code TEXT,\n\n    -- Metadata\n    metadata TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now')), billing_lease_owner TEXT, billing_lease_until TEXT,\n\n    FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,\n    FOREIGN KEY (plan_id) REFERENCES subscription_plans(id) ON DELETE RESTRICT\n)",
+        "CREATE TABLE subscriptions (\n    id TEXT PRIMARY KEY,\n    subscription_number TEXT NOT NULL UNIQUE,  -- Human-readable (e.g., \"SUB-123456\")\n    customer_id TEXT NOT NULL,\n    plan_id TEXT NOT NULL,\n    plan_name TEXT NOT NULL,  -- Snapshot of plan name at subscription time\n    status TEXT NOT NULL DEFAULT 'pending',  -- trial, active, paused, past_due, cancelled, expired, pending\n\n    -- Billing\n    billing_interval TEXT NOT NULL DEFAULT 'monthly',\n    custom_interval_days INTEGER,\n    price TEXT NOT NULL,  -- Current price per cycle\n    currency TEXT NOT NULL DEFAULT 'USD',\n    payment_method_id TEXT,  -- Payment provider's payment method ID\n\n    -- Dates\n    started_at TEXT NOT NULL DEFAULT (datetime('now')),\n    current_period_start TEXT NOT NULL DEFAULT (datetime('now')),\n    current_period_end TEXT NOT NULL,\n    next_billing_date TEXT,\n    trial_ends_at TEXT,\n    cancelled_at TEXT,\n    ends_at TEXT,\n    paused_at TEXT,\n    resume_at TEXT,\n\n    -- Cycle tracking\n    billing_cycle_count INTEGER NOT NULL DEFAULT 0,\n    failed_payment_attempts INTEGER NOT NULL DEFAULT 0,\n\n    -- Addresses (JSON)\n    shipping_address TEXT,\n    billing_address TEXT,\n\n    -- Discounts\n    discount_percent TEXT,\n    discount_amount TEXT,\n    coupon_code TEXT,\n\n    -- Metadata\n    metadata TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now')), billing_lease_owner TEXT, billing_lease_until TEXT, pending_plan_id TEXT,\n\n    FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,\n    FOREIGN KEY (plan_id) REFERENCES subscription_plans(id) ON DELETE RESTRICT\n)",
     ),
     (
         "supplier_skus",

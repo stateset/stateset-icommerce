@@ -2226,6 +2226,21 @@ impl SqliteKernelExecutor {
                 append_receipt(tx, &request_hash, &mut receipt)?;
                 return Ok(receipt);
             }
+            if returned.status.is_terminal() {
+                let mut receipt = rejected_receipt(
+                    command,
+                    Some(policy.clone()),
+                    "commerce.invalid_return_status_transition",
+                    &format!(
+                        "return {} is {}; terminal returns are immutable",
+                        returned.id, returned.status
+                    ),
+                    RetryDisposition::Never,
+                    "return",
+                );
+                append_receipt(tx, &request_hash, &mut receipt)?;
+                return Ok(receipt);
+            }
             if !returned.status.can_transition_to(command.payload.status) {
                 let mut receipt = rejected_receipt(
                     command,
@@ -2241,6 +2256,24 @@ impl SqliteKernelExecutor {
                 append_receipt(tx, &request_hash, &mut receipt)?;
                 return Ok(receipt);
             }
+            if let Err(err) = returned.check_transition(command.payload.status, false) {
+                let error_code = if command.payload.status == stateset_core::ReturnStatus::Completed
+                {
+                    "commerce.return_disposition_required"
+                } else {
+                    "commerce.return_already_dispositioned"
+                };
+                let mut receipt = rejected_receipt(
+                    command,
+                    Some(policy.clone()),
+                    error_code,
+                    &err.to_string(),
+                    RetryDisposition::Never,
+                    "return",
+                );
+                append_receipt(tx, &request_hash, &mut receipt)?;
+                return Ok(receipt);
+            }
             if command.mode == ExecutionMode::Preview {
                 let mut receipt = preview_receipt(command, policy.clone(), "return");
                 receipt.result = Some(returned);
@@ -2249,52 +2282,24 @@ impl SqliteKernelExecutor {
                 append_receipt(tx, &request_hash, &mut receipt)?;
                 return Ok(receipt);
             }
-            let changed = tx.execute(
-                "UPDATE returns SET status = ?, updated_at = ?, version = version + 1
-                 WHERE id = ? AND version = ?",
-                params![
-                    command.payload.status.to_string(),
-                    started_at.to_rfc3339(),
-                    command.payload.return_id.to_string(),
-                    version_before
-                ],
+            let (returned, payload) = super::returns::apply_update_inner_tx(
+                tx,
+                command.payload.return_id,
+                &stateset_core::UpdateReturn {
+                    status: Some(command.payload.status),
+                    ..Default::default()
+                },
+                started_at,
             )?;
-            if changed == 0 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    CommerceError::VersionConflict {
-                        entity: "return".into(),
-                        id: command.payload.return_id.to_string(),
-                        expected_version: version_before,
-                    },
-                )));
-            }
             let mut event = KernelOutboxEvent::domain(
                 "returns.updated.v1",
                 "return",
                 command.payload.return_id.to_string(),
-                serde_json::json!({"return_id": command.payload.return_id.to_string(),
-                    "status_before": returned.status.to_string(), "status_after": command.payload.status.to_string(),
-                    "version_before": version_before, "version_after": version_before + 1,
-                    "refund_amount": returned.refund_amount.map(|amount| amount.to_string())}),
+                payload,
                 Some(command.idempotency_key.clone()),
             );
             attach_command_context(&mut event, command);
             append_kernel_event_tx(tx, &event)?;
-            returned = tx.query_row(
-                "SELECT * FROM returns WHERE id = ?",
-                [command.payload.return_id.to_string()],
-                SqliteReturnRepository::row_to_return,
-            )?;
-            let mut stmt = tx.prepare(
-                "SELECT id, return_id, order_item_id, sku, name, quantity, condition,
-                        refund_amount, disposition, disposition_at, disposition_by,
-                        lot_id, serial_ids
-                 FROM return_items WHERE return_id = ? ORDER BY rowid",
-            )?;
-            returned.items = stmt
-                .query_map([command.payload.return_id.to_string()], row_to_return_item)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(stmt);
             let mut receipt = ExecutionReceipt {
                 contract_version: stateset_core::KERNEL_CONTRACT_VERSION.into(),
                 receipt_id: Uuid::new_v4(),

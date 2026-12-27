@@ -141,14 +141,22 @@ impl Returns {
                         refund_amount,
                         timestamp: updated.updated_at,
                     });
-                    if let (Some(amount), Some(method)) =
-                        (updated.refund_amount, updated.refund_method.clone())
+                    // Only emit RefundIssued when settlement completed immediately
+                    // (e.g., store credit issued atomically). Payment-rail returns
+                    // create pending refunds settled later via complete_refund /
+                    // complete_with_provider.
+                    if updated.store_credit_id.is_some()
+                        && let Some(amount) = updated.refund_amount
+                        && amount > Decimal::ZERO
                     {
                         self.emit(CommerceEvent::RefundIssued {
                             return_id: updated.id,
                             order_id: updated.order_id,
                             amount,
-                            method,
+                            method: updated
+                                .refund_method
+                                .clone()
+                                .unwrap_or_else(|| "store_credit".into()),
                             timestamp: updated.updated_at,
                         });
                     }
@@ -233,10 +241,12 @@ impl Returns {
     /// [`Self::set_item_disposition`]); to write undispositioned units off
     /// instead, use [`Self::update`] with
     /// `UpdateReturn { status: Some(ReturnStatus::Completed), write_off_undispositioned: true, .. }`.
+    /// When `refund_method` is `"store_credit"`, a live store credit is issued
+    /// atomically in the same transaction and linked via `store_credit_id`.
     /// When `refund_method` is unset or `original_payment`, `pending` payment
     /// refunds are created against the order's captured payments in the same
-    /// transaction; other methods (store credit, exchange, ...) are recorded
-    /// and capped but settled out of band.
+    /// transaction; call [`Self::complete_with_provider`] to also dispatch and
+    /// settle those refunds upstream.
     pub fn complete(&self, id: ReturnId) -> Result<Return> {
         #[cfg(feature = "events")]
         let previous = self.db.returns().get(id)?;
@@ -255,15 +265,94 @@ impl Returns {
                 refund_amount,
                 timestamp: ret.updated_at,
             });
-            if let (Some(amount), Some(method)) = (ret.refund_amount, ret.refund_method.clone()) {
+            if ret.store_credit_id.is_some()
+                && let Some(amount) = ret.refund_amount
+                && amount > Decimal::ZERO
+            {
                 self.emit(CommerceEvent::RefundIssued {
                     return_id: ret.id,
                     order_id: ret.order_id,
                     amount,
-                    method,
+                    method: ret.refund_method.clone().unwrap_or_else(|| "store_credit".into()),
                     timestamp: ret.updated_at,
                 });
             }
+        }
+
+        Ok(ret)
+    }
+
+    /// Complete a return and settle any generated `pending` payment refunds
+    /// through an upstream [`crate::payment_providers::PaymentProvider`].
+    ///
+    /// - For `"store_credit"` returns, store credit was already issued
+    ///   atomically during `complete(id)` and no provider call is made.
+    /// - For payment-rail returns (`None` or `"original_payment"`), every
+    ///   pending refund created with idempotency key `return:{id}:{payment_id}`
+    ///   against a payment that has an `external_id` is submitted to `provider`;
+    ///   `Captured` completes the refund locally (emitting `RefundIssued`),
+    ///   `Declined` marks the refund failed, and `Pending` leaves it pending
+    ///   for webhook/reconciliation settlement.
+    #[cfg(feature = "events")]
+    pub fn complete_with_provider(
+        &self,
+        id: ReturnId,
+        provider: &dyn crate::payment_providers::PaymentProvider,
+    ) -> Result<Return> {
+        use crate::payment_providers::ProviderDecision;
+        use stateset_core::RefundStatus;
+
+        let ret = self.complete(id)?;
+        if !UpdateReturn::refund_method_uses_payments(ret.refund_method.as_deref()) {
+            return Ok(ret);
+        }
+
+        let key_prefix = format!("return:{}:", ret.id);
+        let payments = self.db.payments().for_order(ret.order_id)?;
+        let mut settled_total = Decimal::ZERO;
+
+        for payment in payments {
+            let Some(reference) = payment.external_id.as_deref() else {
+                continue;
+            };
+            let refunds = self.db.payments().get_refunds(payment.id)?;
+            for refund in refunds {
+                if refund.status != RefundStatus::Pending {
+                    continue;
+                }
+                let Some(key) = refund.idempotency_key.as_deref() else {
+                    continue;
+                };
+                if !key.starts_with(&key_prefix) {
+                    continue;
+                }
+                match provider.refund(
+                    reference,
+                    Some(refund.amount),
+                    &refund.currency.to_string(),
+                    key,
+                ) {
+                    Ok(ProviderDecision::Captured { .. }) => {
+                        self.db.payments().complete_refund(refund.id)?;
+                        settled_total += refund.amount;
+                    }
+                    Ok(ProviderDecision::Declined { code, message }) => {
+                        self.db.payments().fail_refund(refund.id, &format!("{code}: {message}"))?;
+                    }
+                    Ok(_) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        if settled_total > Decimal::ZERO {
+            self.emit(CommerceEvent::RefundIssued {
+                return_id: ret.id,
+                order_id: ret.order_id,
+                amount: settled_total,
+                method: ret.refund_method.clone().unwrap_or_else(|| "original_payment".into()),
+                timestamp: chrono::Utc::now(),
+            });
         }
 
         Ok(ret)

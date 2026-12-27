@@ -548,6 +548,7 @@ fn get_migrations() -> Vec<(&'static str, &'static str)> {
             include_str!("../migrations/126_kernel_pq_finality_checkpoints.sql"),
         ),
         ("127_kernel_approvals", include_str!("../migrations/127_kernel_approvals.sql")),
+        ("128_erp_finance_hardening", include_str!("../migrations/128_erp_finance_hardening.sql")),
     ]
 }
 

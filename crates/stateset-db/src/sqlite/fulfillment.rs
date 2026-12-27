@@ -1005,6 +1005,100 @@ impl SqliteFulfillmentRepository {
             input.shipped_by.as_deref(),
             &now,
         )?;
+        // Synchronize linked shipment and order/order_items so the three
+        // fulfillment surfaces stay consistent on carrier handoff.
+        tx.execute(
+            "UPDATE shipments
+             SET status = 'shipped',
+                 version = version + 1,
+                 tracking_number = COALESCE(tracking_number, ?1),
+                 shipped_at = COALESCE(shipped_at, ?2),
+                 updated_at = ?2
+             WHERE id = ?3 AND status NOT IN ('shipped', 'in_transit', 'out_for_delivery', 'delivered', 'cancelled')",
+            params![&input.tracking_number, &now, ship.shipment_id.to_string()],
+        )?;
+        let order_id_str = ship.order_id.to_string();
+        let order_status_opt: Option<String> = tx
+            .query_row("SELECT status FROM orders WHERE id = ?1", [&order_id_str], |r| r.get(0))
+            .optional()?;
+        if let Some(order_status) = order_status_opt
+            && !matches!(order_status.as_str(), "shipped" | "delivered" | "cancelled" | "refunded")
+        {
+            let carton_items: Vec<(String, Decimal)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT ci.sku, ci.quantity FROM carton_items ci
+                     JOIN cartons c ON c.id = ci.carton_id
+                     WHERE c.pack_task_id = ?1 ORDER BY ci.id",
+                )?;
+                let rows = stmt.query_map([ship.pack_task_id.to_string()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        parse_decimal_row(&r.get::<_, String>(1)?, "carton_item", "quantity")?,
+                    ))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for (sku, qty) in carton_items {
+                let mut rem = qty.trunc().to_string().parse::<i32>().unwrap_or(0);
+                if rem <= 0 {
+                    continue;
+                }
+                let lines: Vec<(String, i32, i32)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT id, quantity, shipped_quantity FROM order_items
+                         WHERE order_id = ?1 AND sku = ?2 AND shipped_quantity < quantity
+                         ORDER BY id",
+                    )?;
+                    let rows = stmt.query_map(params![&order_id_str, &sku], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                for (line_id, ordered, shipped_so_far) in lines {
+                    if rem <= 0 {
+                        break;
+                    }
+                    let take = rem.min(ordered - shipped_so_far);
+                    if take <= 0 {
+                        continue;
+                    }
+                    tx.execute(
+                        "UPDATE order_items SET shipped_quantity = shipped_quantity + ?1 WHERE id = ?2",
+                        params![take, line_id],
+                    )?;
+                    rem -= take;
+                }
+            }
+            let (total_ordered, total_shipped): (i64, i64) = tx.query_row(
+                "SELECT COALESCE(SUM(quantity), 0), COALESCE(SUM(shipped_quantity), 0)
+                 FROM order_items WHERE order_id = ?1",
+                [&order_id_str],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if total_ordered > 0 && total_shipped > 0 {
+                let (next_status, next_fulfillment) = if total_shipped >= total_ordered {
+                    ("shipped", "fulfilled")
+                } else {
+                    ("partially_shipped", "partially_fulfilled")
+                };
+                tx.execute(
+                    "UPDATE orders
+                     SET status = ?1,
+                         fulfillment_status = ?2,
+                         tracking_number = COALESCE(tracking_number, ?3),
+                         updated_at = ?4,
+                         version = version + 1
+                     WHERE id = ?5",
+                    params![
+                        next_status,
+                        next_fulfillment,
+                        &input.tracking_number,
+                        &now,
+                        &order_id_str
+                    ],
+                )?;
+            }
+        }
         super::kernel_outbox::record_outbox_fact(
             tx,
             crate::kernel_outbox::RecordedFact {
@@ -1068,45 +1162,172 @@ impl SqliteFulfillmentRepository {
         order_id: OrderId,
         warehouse_id: i32,
     ) -> rusqlite::Result<Vec<PickTask>> {
+        let now = Utc::now().to_rfc3339();
+        let order_id_str = order_id.to_string();
         let mut inputs = Vec::new();
         {
-            let mut stmt =
-                tx.prepare("SELECT id, sku, name, quantity FROM order_items WHERE order_id = ?1")?;
-            let mut rows = stmt.query(params![order_id.to_string()])?;
+            let mut stmt = tx.prepare(
+                "SELECT id, sku, name, quantity, shipped_quantity FROM order_items WHERE order_id = ?1 ORDER BY id",
+            )?;
+            let order_lines: Vec<(String, String, Option<String>, i32, i32)> = stmt
+                .query_map(params![&order_id_str], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
 
-            while let Some(row) = rows.next()? {
-                let item_id_str: String = row.get(0)?;
-                let sku: String = row.get(1)?;
-                let name: Option<String> = row.get(2)?;
-                let qty: i32 = row.get(3)?;
+            // Track stock committed to earlier lines within this same planning pass.
+            let mut planned_from_bin: std::collections::HashMap<(i32, String, String), Decimal> =
+                std::collections::HashMap::new();
+
+            for (item_id_str, sku, name, qty, shipped) in order_lines {
                 let item_uuid =
                     parse_uuid(&item_id_str, "order_item", "id").map_err(Self::smuggle)?;
+                let in_flight = Self::in_flight_pick_quantity_tx(tx, &item_id_str)?;
+                let remaining_needed =
+                    (Decimal::from(qty) - Decimal::from(shipped) - in_flight).max(Decimal::ZERO);
+                if remaining_needed <= Decimal::ZERO {
+                    continue;
+                }
 
-                let location_id: i32 = tx
-                    .query_row(
-                        "SELECT l.id FROM locations l
-                     JOIN location_inventory li ON l.id = li.location_id
-                     WHERE l.warehouse_id = ?1 AND li.sku = ?2 AND l.is_pickable = 1
-                     LIMIT 1",
-                        params![warehouse_id, sku],
-                        |row| row.get(0),
-                    )
-                    .unwrap_or(1);
+                // Materialize warehouse-level stock into pickable locations if needed.
+                super::stock_placement::materialize(tx, warehouse_id, &sku, &now)?;
 
-                inputs.push(CreatePickTask {
-                    wave_id: None,
-                    order_id,
-                    order_item_id: OrderItemId::from(item_uuid),
-                    warehouse_id,
-                    sku,
-                    product_name: name,
-                    source_location_id: location_id,
-                    quantity_requested: Decimal::from(qty),
-                    lot_id: None,
-                    serial_number: None,
-                    priority: None,
-                    notes: None,
-                });
+                // Find active pickable bins holding this SKU in FEFO order.
+                let candidates: Vec<(i32, String, Decimal, Decimal)> = {
+                    let mut bstmt = tx.prepare(
+                        "SELECT li.location_id, li.lot_id, li.quantity_on_hand, li.quantity_reserved
+                         FROM location_inventory li
+                         JOIN locations l ON l.id = li.location_id
+                         LEFT JOIN lots lt ON li.lot_id != '' AND lt.id = li.lot_id
+                         WHERE l.warehouse_id = ?1 AND li.sku = ?2 AND l.is_active = 1 AND l.is_pickable = 1
+                         ORDER BY CASE WHEN lt.expiration_date IS NULL THEN 1 ELSE 0 END,
+                                  lt.expiration_date ASC,
+                                  CASE WHEN lt.created_at IS NULL THEN 1 ELSE 0 END,
+                                  lt.created_at ASC,
+                                  li.location_id ASC,
+                                  li.lot_id ASC",
+                    )?;
+                    let rows = bstmt.query_map(params![warehouse_id, &sku], |r| {
+                        Ok((
+                            r.get::<_, i32>(0)?,
+                            r.get::<_, String>(1)?,
+                            parse_decimal_row(
+                                &r.get::<_, String>(2)?,
+                                "location_inventory",
+                                "quantity_on_hand",
+                            )?,
+                            parse_decimal_row(
+                                &r.get::<_, String>(3)?,
+                                "location_inventory",
+                                "quantity_reserved",
+                            )?,
+                        ))
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                };
+
+                let mut still_needed = remaining_needed;
+                for (location_id, lot_key, on_hand, reserved) in candidates {
+                    if still_needed <= Decimal::ZERO {
+                        break;
+                    }
+                    let lot_id = if lot_key.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            parse_uuid(&lot_key, "location_inventory", "lot_id")
+                                .map_err(Self::smuggle)?,
+                        )
+                    };
+                    match super::stock_guard::ensure_sellable(
+                        tx,
+                        &sku,
+                        lot_id,
+                        None,
+                        Some(location_id),
+                    ) {
+                        Ok(()) => {}
+                        Err(CommerceError::Conflict(_)) | Err(CommerceError::NotPermitted(_)) => {
+                            continue;
+                        }
+                        Err(err) => return Err(Self::smuggle(err)),
+                    }
+                    // Free stock at this bin plus stock already reserved for THIS order.
+                    let order_reserved_here: Decimal = {
+                        let mut rstmt = tx.prepare(
+                            "SELECT irs.quantity
+                             FROM inventory_reservation_stock irs
+                             JOIN inventory_reservations r ON r.id = irs.reservation_id
+                             WHERE r.reference_type = 'order'
+                               AND r.reference_id = ?1
+                               AND r.status IN ('pending', 'confirmed', 'allocated')
+                               AND irs.location_id = ?2
+                               AND irs.lot_id = ?3",
+                        )?;
+                        let rows = rstmt.query_map(
+                            params![&order_id_str, location_id, &lot_key],
+                            |r| {
+                                parse_decimal_row(
+                                    &r.get::<_, String>(0)?,
+                                    "inventory_reservation_stock",
+                                    "quantity",
+                                )
+                            },
+                        )?;
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().sum()
+                    };
+                    let open_picks_here: Decimal = {
+                        let mut pstmt = tx.prepare(
+                            "SELECT quantity_requested FROM pick_tasks
+                             WHERE source_location_id = ?1 AND sku = ?2
+                               AND COALESCE(lot_id, '') = ?3
+                               AND status IN ('pending', 'assigned', 'in_progress')",
+                        )?;
+                        let rows = pstmt.query_map(params![location_id, &sku, &lot_key], |r| {
+                            parse_decimal_row(
+                                &r.get::<_, String>(0)?,
+                                "pick_task",
+                                "quantity_requested",
+                            )
+                        })?;
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().sum()
+                    };
+                    let bin_key = (location_id, sku.clone(), lot_key.clone());
+                    let already_planned =
+                        planned_from_bin.get(&bin_key).copied().unwrap_or(Decimal::ZERO);
+                    let avail = ((on_hand - reserved).max(Decimal::ZERO) + order_reserved_here
+                        - open_picks_here
+                        - already_planned)
+                        .max(Decimal::ZERO);
+                    let take = still_needed.min(avail);
+                    if take <= Decimal::ZERO {
+                        continue;
+                    }
+                    *planned_from_bin.entry(bin_key).or_insert(Decimal::ZERO) += take;
+                    inputs.push(CreatePickTask {
+                        wave_id: None,
+                        order_id,
+                        order_item_id: OrderItemId::from(item_uuid),
+                        warehouse_id,
+                        sku: sku.clone(),
+                        product_name: name.clone(),
+                        source_location_id: location_id,
+                        quantity_requested: take,
+                        lot_id,
+                        serial_number: None,
+                        priority: None,
+                        notes: None,
+                    });
+                    still_needed -= take;
+                }
+
+                if still_needed > Decimal::ZERO {
+                    return Err(Self::smuggle(CommerceError::InsufficientStock {
+                        sku,
+                        requested: remaining_needed.to_string(),
+                        available: (remaining_needed - still_needed).to_string(),
+                    }));
+                }
             }
         }
 
@@ -1115,6 +1336,43 @@ impl SqliteFulfillmentRepository {
             picks.push(Self::insert_pick_tx(tx, input)?);
         }
         Ok(picks)
+    }
+
+    /// Quantity of an order line already covered by open or unshipped-completed
+    /// pick tasks (excluding cancelled picks and units already shipped out via
+    /// `pick_stock_custody`, which are reflected in `order_items.shipped_quantity`).
+    fn in_flight_pick_quantity_tx(
+        tx: &rusqlite::Transaction<'_>,
+        order_item_id: &str,
+    ) -> rusqlite::Result<Decimal> {
+        let mut stmt = tx.prepare(
+            "SELECT p.status, p.quantity_requested, p.quantity_picked, COALESCE(c.quantity_shipped, '0')
+             FROM pick_tasks p
+             LEFT JOIN pick_stock_custody c ON c.pick_id = p.id
+             WHERE p.order_item_id = ?1 AND p.status != 'cancelled'",
+        )?;
+        let rows = stmt.query_map([order_item_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                parse_decimal_row(&r.get::<_, String>(1)?, "pick_task", "quantity_requested")?,
+                parse_decimal_row(&r.get::<_, String>(2)?, "pick_task", "quantity_picked")?,
+                parse_decimal_row(
+                    &r.get::<_, String>(3)?,
+                    "pick_stock_custody",
+                    "quantity_shipped",
+                )?,
+            ))
+        })?;
+        let mut total = Decimal::ZERO;
+        for row in rows {
+            let (status, requested, picked, shipped) = row?;
+            if matches!(status.as_str(), "completed" | "short") {
+                total += (picked - shipped).max(Decimal::ZERO);
+            } else {
+                total += requested;
+            }
+        }
+        Ok(total)
     }
 
     #[must_use]
@@ -1320,6 +1578,42 @@ impl SqliteFulfillmentRepository {
         tx: &rusqlite::Transaction<'_>,
         input: &CreatePickTask,
     ) -> std::result::Result<PickTask, rusqlite::Error> {
+        if input.quantity_requested <= Decimal::ZERO {
+            return Err(Self::smuggle(CommerceError::ValidationError(
+                "Pick requested quantity must be greater than zero".into(),
+            )));
+        }
+        let order_item_id_str = input.order_item_id.to_string();
+        let order_line: Option<(String, String, i32, i32)> = tx
+            .query_row(
+                "SELECT order_id, sku, quantity, shipped_quantity FROM order_items WHERE id = ?1",
+                [&order_item_id_str],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        if let Some((line_order_id, line_sku, ordered, shipped)) = order_line {
+            if line_order_id != input.order_id.to_string() {
+                return Err(Self::smuggle(CommerceError::ValidationError(format!(
+                    "Order item {} does not belong to order {}",
+                    input.order_item_id, input.order_id
+                ))));
+            }
+            if line_sku != input.sku {
+                return Err(Self::smuggle(CommerceError::ValidationError(format!(
+                    "Pick SKU '{}' does not match order item SKU '{line_sku}'",
+                    input.sku
+                ))));
+            }
+            let in_flight = Self::in_flight_pick_quantity_tx(tx, &order_item_id_str)?;
+            let remaining =
+                (Decimal::from(ordered) - Decimal::from(shipped) - in_flight).max(Decimal::ZERO);
+            if input.quantity_requested > remaining {
+                return Err(Self::smuggle(CommerceError::ValidationError(format!(
+                    "Pick quantity {} exceeds remaining unpicked/unshipped quantity {remaining} for order item {}",
+                    input.quantity_requested, input.order_item_id
+                ))));
+            }
+        }
         super::stock_guard::ensure_pick_location(tx, input.warehouse_id, input.source_location_id)
             .map_err(Self::smuggle)?;
         super::stock_guard::ensure_sellable(

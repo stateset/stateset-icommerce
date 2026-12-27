@@ -124,7 +124,7 @@ pub(crate) async fn check_order_capture_capacity_pg(
     }
 
     let (captured,): (Decimal,) = sqlx::query_as(
-        "SELECT COALESCE(SUM(amount), 0) FROM payments \
+        "SELECT COALESCE(SUM(CASE WHEN status IN ('completed', 'partially_refunded', 'refunded', 'disputed') AND amount_captured > 0 THEN amount_captured ELSE amount END), 0) FROM payments \
          WHERE order_id = $1 AND status = ANY($2) AND id IS DISTINCT FROM $3",
     )
     .bind(order_id)
@@ -155,10 +155,11 @@ pub(crate) async fn open_captures_for_order_pg(
 ) -> Result<Vec<Payment>> {
     let rows = sqlx::query_as::<_, PaymentRow>(
         "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-         amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+         amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
          card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
          description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
-         FROM payments WHERE order_id = $1 AND status = ANY($2) AND amount > amount_refunded
+         FROM payments WHERE order_id = $1 AND status = ANY($2)
+         AND (CASE WHEN status IN ('completed', 'partially_refunded', 'refunded', 'disputed') AND amount_captured > 0 THEN amount_captured ELSE amount END) > amount_refunded
          ORDER BY created_at",
     )
     .bind(order_id)
@@ -211,14 +212,29 @@ pub(crate) async fn create_refund_pg_tx(
     now: DateTime<Utc>,
 ) -> Result<Uuid> {
     if let Some(key) = idempotency_key {
-        let existing: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM refunds WHERE idempotency_key = $1")
-                .bind(key)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(map_db_error)?;
-        if let Some(id) = existing {
-            return Ok(id);
+        let existing: Option<RefundRow> = sqlx::query_as(
+            "SELECT id, refund_number, payment_id, status, amount, currency, reason, external_id,
+                    idempotency_key, failure_reason, notes, refunded_at, created_at, updated_at
+             FROM refunds WHERE idempotency_key = $1",
+        )
+        .bind(key)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(map_db_error)?;
+        if let Some(row) = existing {
+            let existing = PgPaymentRepository::row_to_refund(row)?;
+            crate::refund_replay::check_refund_replay(
+                &existing,
+                &CreateRefund {
+                    payment_id: payment.id,
+                    amount: Some(amount),
+                    reason: reason.map(str::to_owned),
+                    idempotency_key: Some(key.into()),
+                    notes: notes.map(str::to_owned),
+                    ..Default::default()
+                },
+            )?;
+            return Ok(existing.id);
         }
     }
     let mut reserved = payment.clone();
@@ -343,12 +359,15 @@ pub(crate) async fn order_payment_ledger_pg(
     conn: &mut sqlx::PgConnection,
     order_id: Uuid,
 ) -> Result<OrderPaymentLedger> {
-    let rows: Vec<(String, Decimal, Decimal)> =
-        sqlx::query_as("SELECT status, amount, amount_refunded FROM payments WHERE order_id = $1")
-            .bind(order_id)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(map_db_error)?;
+    let rows: Vec<(String, Decimal, Decimal)> = sqlx::query_as(
+        "SELECT status, \
+         CASE WHEN status IN ('completed', 'partially_refunded', 'refunded', 'disputed') AND amount_captured > 0 THEN amount_captured ELSE amount END, \
+         amount_refunded FROM payments WHERE order_id = $1",
+    )
+    .bind(order_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_db_error)?;
     let mut ledger = OrderPaymentLedger::default();
     for (raw_status, amount, refunded) in rows {
         let status: PaymentTransactionStatus = raw_status.parse().map_err(|_| {
@@ -490,7 +509,8 @@ pub(crate) async fn record_lost_chargeback_pg(
     )
     .await?;
     let conn = tx.as_mut();
-    let reversed = (payment.amount - payment.amount_refunded).max(Decimal::ZERO);
+    let captured = payment.captured_amount();
+    let reversed = (captured - payment.amount_refunded).max(Decimal::ZERO);
     let id = Uuid::new_v4();
     let refund_number = generate_refund_number();
     sqlx::query(
@@ -513,7 +533,7 @@ pub(crate) async fn record_lost_chargeback_pg(
     let rows = sqlx::query(
         "UPDATE payments SET amount_refunded = $1, updated_at = $2 WHERE id = $3 AND status = $4",
     )
-    .bind(payment.amount)
+    .bind(captured)
     .bind(now)
     .bind(payment.id.into_uuid())
     .bind(PaymentTransactionStatus::Refunded.to_string())
@@ -564,6 +584,8 @@ pub(crate) struct PaymentRow {
     status: String,
     payment_method: String,
     amount: Decimal,
+    #[sqlx(default)]
+    amount_captured: Decimal,
     currency: CurrencyCode,
     amount_refunded: Decimal,
     external_id: Option<String>,
@@ -623,34 +645,30 @@ struct PaymentMethodRow {
     updated_at: DateTime<Utc>,
 }
 
-/// Capture payment `id` on the caller's transaction (shared by
-/// [`PgPaymentRepository::mark_completed_async`] and the governed
-/// `payments.complete` kernel command).
-pub(crate) async fn mark_completed_pg(
+/// Capture payment `id` on the caller's transaction, optionally for a partial
+/// amount (`0 < partial <= payment.amount`).
+pub(crate) async fn capture_pg(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
+    amount: Option<Decimal>,
     now: DateTime<Utc>,
 ) -> Result<()> {
     let conn = tx.as_mut();
     let target = PaymentTransactionStatus::Completed;
 
-    // Two guards, in this order (same as SQLite):
-    //   1. the state machine — only a payment that may legally reach
-    //      `Completed` may be completed (never a cancelled/failed/refunded
-    //      one);
-    //   2. the order's capacity, re-checked at completion time: a payment
-    //      that was failed/cancelled while still in flight (and so released
-    //      its slice of the total) must not be completed on top of captures
-    //      made since.
-    let (raw_status, order_id, amount, currency): (String, Option<Uuid>, Decimal, CurrencyCode) =
-        sqlx::query_as(
-            "SELECT status, order_id, amount, currency FROM payments WHERE id = $1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(map_db_error)?
-        .ok_or(CommerceError::NotFound)?;
+    let (raw_status, order_id, authorized, currency): (
+        String,
+        Option<Uuid>,
+        Decimal,
+        CurrencyCode,
+    ) = sqlx::query_as(
+        "SELECT status, order_id, amount, currency FROM payments WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_db_error)?
+    .ok_or(CommerceError::NotFound)?;
     let current: PaymentTransactionStatus = raw_status.parse().map_err(|_| {
         CommerceError::DatabaseError(format!("Invalid payment status '{raw_status}'"))
     })?;
@@ -658,15 +676,35 @@ pub(crate) async fn mark_completed_pg(
         return Err(transition_conflict(current, target));
     }
 
+    let capture_amount = match amount {
+        Some(partial) => {
+            if partial <= Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Capture amount must be greater than zero".into(),
+                ));
+            }
+            if partial > authorized {
+                return Err(CommerceError::ValidationError(format!(
+                    "Capture amount {partial} exceeds authorized amount {authorized}"
+                )));
+            }
+            stateset_core::validate_money_scale(currency, partial)?;
+            partial
+        }
+        None => authorized,
+    };
+
     if let Some(order_id) = order_id {
-        check_order_capture_capacity_pg(&mut *conn, order_id, Some(id), amount, currency).await?;
+        check_order_capture_capacity_pg(&mut *conn, order_id, Some(id), capture_amount, currency)
+            .await?;
     }
 
     let rows = sqlx::query(
-        "UPDATE payments SET status = $1, paid_at = $2, updated_at = $3
-         WHERE id = $4 AND status = ANY($5)",
+        "UPDATE payments SET status = $1, amount_captured = $2, paid_at = $3, updated_at = $4
+         WHERE id = $5 AND status = ANY($6)",
     )
     .bind(target.to_string())
+    .bind(capture_amount)
     .bind(now)
     .bind(now)
     .bind(id)
@@ -683,6 +721,17 @@ pub(crate) async fn mark_completed_pg(
     }
     super::ledger_payment::payment(tx, id).await?;
     Ok(())
+}
+
+/// Capture payment `id` in full on the caller's transaction (shared by
+/// [`PgPaymentRepository::mark_completed_async`] and the governed
+/// `payments.complete` kernel command).
+pub(crate) async fn mark_completed_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    capture_pg(tx, id, None, now).await
 }
 
 /// Shared repository/kernel settlement step. Lock the payment before its
@@ -724,8 +773,12 @@ pub(crate) async fn complete_refund_pg(
     }
     let (new_refunded, new_status) =
         crate::rules::payments::refund_completion_balance(&payment, &refund)?;
-    super::ar_settlement::require_unallocated(tx, payment_id, payment.amount - new_refunded)
-        .await?;
+    super::ar_settlement::require_unallocated(
+        tx,
+        payment_id,
+        payment.captured_amount() - new_refunded,
+    )
+    .await?;
     let rows = sqlx::query(
         "UPDATE refunds SET status = 'completed', refunded_at = $1, updated_at = $1 WHERE id = $2",
     )
@@ -802,7 +855,7 @@ impl PgPaymentRepository {
     async fn read_payment_on(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<Option<Payment>> {
         let row = sqlx::query_as::<_, PaymentRow>(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
              FROM payments WHERE id = $1"
@@ -824,7 +877,7 @@ impl PgPaymentRepository {
 
         let row = sqlx::query_as::<_, PaymentRow>(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
              FROM payments WHERE id = $1 FOR UPDATE"
@@ -865,12 +918,25 @@ impl PgPaymentRepository {
         // A lost chargeback is recorded on the ledger after the status write;
         // keep the pre-write payment for it.
         let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
+        let captured_after =
+            if target == PaymentTransactionStatus::Completed && payment.amount_captured.is_zero() {
+                payment.amount
+            } else {
+                payment.amount_captured
+            };
+        let paid_at_after = if target == PaymentTransactionStatus::Completed {
+            Some(payment.paid_at.unwrap_or(now))
+        } else {
+            payment.paid_at
+        };
         let rows = sqlx::query(
-            "UPDATE payments SET status = $1, external_id = $2, failure_reason = $3,
-             failure_code = $4, metadata = $5, updated_at = $6
-             WHERE id = $7 AND status = ANY($8)",
+            "UPDATE payments SET status = $1, amount_captured = $2, paid_at = $3, external_id = $4, failure_reason = $5,
+             failure_code = $6, metadata = $7, updated_at = $8
+             WHERE id = $9 AND status = ANY($10)",
         )
         .bind(target.to_string())
+        .bind(captured_after)
+        .bind(paid_at_after)
         .bind(input.external_id.or(payment.external_id))
         .bind(input.failure_reason.or(payment.failure_reason))
         .bind(input.failure_code.or(payment.failure_code))
@@ -994,6 +1060,7 @@ impl PgPaymentRepository {
             status,
             payment_method,
             amount,
+            amount_captured,
             currency,
             amount_refunded,
             external_id,
@@ -1044,6 +1111,7 @@ impl PgPaymentRepository {
             status,
             payment_method,
             amount,
+            amount_captured,
             currency,
             amount_refunded,
             external_id,
@@ -1290,7 +1358,7 @@ impl PgPaymentRepository {
     pub async fn get_by_number_async(&self, payment_number: &str) -> Result<Option<Payment>> {
         let row = sqlx::query_as::<_, PaymentRow>(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
              FROM payments WHERE payment_number = $1"
@@ -1307,7 +1375,7 @@ impl PgPaymentRepository {
     pub async fn get_by_external_id_async(&self, external_id: &str) -> Result<Option<Payment>> {
         let row = sqlx::query_as::<_, PaymentRow>(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
              FROM payments WHERE external_id = $1"
@@ -1323,7 +1391,7 @@ impl PgPaymentRepository {
     async fn get_by_idempotency_key_async(&self, key: &str) -> Result<Option<Payment>> {
         let row = sqlx::query_as::<_, PaymentRow>(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
              FROM payments WHERE idempotency_key = $1"
@@ -1361,7 +1429,7 @@ impl PgPaymentRepository {
     pub async fn list_async(&self, filter: PaymentFilter) -> Result<Vec<Payment>> {
         let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
              FROM payments WHERE 1=1",
@@ -1420,20 +1488,15 @@ impl PgPaymentRepository {
 
     /// Mark payment as completed (async)
     pub async fn mark_completed_async(&self, id: Uuid) -> Result<Payment> {
+        self.capture_async(id, None).await
+    }
+
+    /// Capture payment in full (`None`) or partially (`Some(amount)`) (async)
+    pub async fn capture_async(&self, id: Uuid, amount: Option<Decimal>) -> Result<Payment> {
         let mut tx = self.pool.begin().await.map_err(map_db_error)?;
-        mark_completed_pg(&mut tx, id, Utc::now()).await?;
-        let row = sqlx::query_as::<_, PaymentRow>(
-            "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
-             card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
-             description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
-             FROM payments WHERE id = $1"
-        )
-        .bind(id)
-        .fetch_one(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-        let payment = Self::row_to_payment(row)?;
+        capture_pg(&mut tx, id, amount, Utc::now()).await?;
+        let payment =
+            Self::read_payment_on(tx.as_mut(), id).await?.ok_or(CommerceError::NotFound)?;
         let id_str = id.to_string();
         record_outbox_fact(
             tx.as_mut(),
@@ -1445,6 +1508,7 @@ impl PgPaymentRepository {
                     "payment_id": id_str,
                     "order_id": payment.order_id.map(|oid| oid.to_string()),
                     "amount": payment.amount.to_string(),
+                    "amount_captured": payment.captured_amount().to_string(),
                     "currency": payment.currency.as_str(),
                     "status": payment.status.to_string(),
                 }),
@@ -1522,7 +1586,7 @@ impl PgPaymentRepository {
         // concurrent refund of the same payment is serialized behind us.
         let row = sqlx::query_as::<_, PaymentRow>(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
              FROM payments WHERE id = $1 FOR UPDATE"
@@ -2152,6 +2216,7 @@ impl PgPaymentRepository {
                 status: PaymentTransactionStatus::Pending,
                 payment_method: input.payment_method,
                 amount: input.amount,
+                amount_captured: Decimal::ZERO,
                 currency,
                 amount_refunded: Decimal::ZERO,
                 external_id: input.external_id,
@@ -2222,7 +2287,7 @@ impl PgPaymentRepository {
             let raw_id = id.into_uuid();
             let payment = sqlx::query_as::<_, PaymentRow>(
                 "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-                 amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+                 amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
                  card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
                  description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
                  FROM payments WHERE id = $1 FOR UPDATE"
@@ -2262,12 +2327,26 @@ impl PgPaymentRepository {
                 .await?;
             }
             let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
+            let captured_after = if target == PaymentTransactionStatus::Completed
+                && payment.amount_captured.is_zero()
+            {
+                payment.amount
+            } else {
+                payment.amount_captured
+            };
+            let paid_at_after = if target == PaymentTransactionStatus::Completed {
+                Some(payment.paid_at.unwrap_or(now))
+            } else {
+                payment.paid_at
+            };
             let rows = sqlx::query(
-                "UPDATE payments SET status = $1, external_id = $2, failure_reason = $3,
-                 failure_code = $4, metadata = $5, updated_at = $6
-                 WHERE id = $7 AND status = ANY($8)",
+                "UPDATE payments SET status = $1, amount_captured = $2, paid_at = $3, external_id = $4, failure_reason = $5,
+                 failure_code = $6, metadata = $7, updated_at = $8
+                 WHERE id = $9 AND status = ANY($10)",
             )
             .bind(target.to_string())
+            .bind(captured_after)
+            .bind(paid_at_after)
             .bind(input.external_id.or(payment.external_id))
             .bind(input.failure_reason.or(payment.failure_reason))
             .bind(input.failure_code.or(payment.failure_code))
@@ -2308,7 +2387,7 @@ impl PgPaymentRepository {
             // Fetch the updated payment
             let updated_row = sqlx::query_as::<_, PaymentRow>(
                 "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-                 amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+                 amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
                  card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
                  description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
                  FROM payments WHERE id = $1"
@@ -2442,7 +2521,7 @@ impl PgPaymentRepository {
 
         let rows = sqlx::query_as::<_, PaymentRow>(
             "SELECT id, payment_number, order_id, invoice_id, customer_id, status, payment_method,
-             amount, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
+             amount, amount_captured, currency, amount_refunded, external_id, idempotency_key, processor, card_brand, card_last4,
              card_exp_month, card_exp_year, billing_email, billing_name, billing_address,
              description, failure_reason, failure_code, metadata, paid_at, version, created_at, updated_at
              FROM payments WHERE id = ANY($1)"
@@ -2503,6 +2582,10 @@ impl PaymentRepository for PgPaymentRepository {
 
     fn mark_completed(&self, id: PaymentId) -> Result<Payment> {
         super::block_on(self.mark_completed_async(id.into_uuid()))
+    }
+
+    fn capture(&self, id: PaymentId, amount: Option<Decimal>) -> Result<Payment> {
+        super::block_on(self.capture_async(id.into_uuid(), amount))
     }
 
     fn mark_failed(&self, id: PaymentId, reason: &str, code: Option<&str>) -> Result<Payment> {

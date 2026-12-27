@@ -167,6 +167,18 @@ pub struct FixedAsset {
     pub depreciation_expense_account_id: Option<Uuid>,
     /// Depreciation accumulated to date.
     pub accumulated_depreciation: Decimal,
+    /// Historical depreciation accumulated prior to onboarding onto this register.
+    #[serde(default)]
+    pub opening_accumulated_depreciation: Decimal,
+    /// Number of depreciation periods already elapsed prior to onboarding.
+    #[serde(default)]
+    pub opening_depreciated_periods: u32,
+    /// Total estimated production capacity for `UnitsOfProduction` assets.
+    #[serde(default)]
+    pub total_estimated_units: Option<Decimal>,
+    /// Cumulative units produced or consumed to date for `UnitsOfProduction` assets.
+    #[serde(default)]
+    pub units_produced: Decimal,
     /// Currency of all monetary amounts on this asset.
     pub currency: CurrencyCode,
     /// Disposal details, populated when the asset is disposed.
@@ -297,6 +309,9 @@ pub fn generate_depreciation_schedule(
     salvage: Decimal,
     useful_life_months: u32,
 ) -> Vec<DepreciationEntry> {
+    if matches!(method, DepreciationMethod::UnitsOfProduction) {
+        return Vec::new();
+    }
     let base = cost - salvage;
     if useful_life_months == 0
         || useful_life_months > MAX_DEPRECIATION_MONTHS
@@ -337,6 +352,44 @@ pub fn generate_depreciation_schedule(
         });
     }
 
+    entries
+}
+
+/// Generate a remaining monthly depreciation schedule starting after an
+/// opening balance of `opening_accumulated` depreciation across
+/// `opening_periods` prior months.
+///
+/// Period numbers start at `opening_periods + 1` and run through
+/// `useful_life_months`; accumulated depreciation starts at
+/// `opening_accumulated` and plugs the final period so accumulated
+/// depreciation equals `cost - salvage` exactly.
+#[must_use]
+pub fn generate_depreciation_schedule_from(
+    method: DepreciationMethod,
+    cost: Decimal,
+    salvage: Decimal,
+    useful_life_months: u32,
+    opening_accumulated: Decimal,
+    opening_periods: u32,
+) -> Vec<DepreciationEntry> {
+    if matches!(method, DepreciationMethod::UnitsOfProduction)
+        || opening_accumulated < Decimal::ZERO
+        || opening_periods >= useful_life_months
+    {
+        return Vec::new();
+    }
+    if opening_accumulated.is_zero() && opening_periods == 0 {
+        return generate_depreciation_schedule(method, cost, salvage, useful_life_months);
+    }
+    let remaining_book = cost - opening_accumulated;
+    let remaining_periods = useful_life_months - opening_periods;
+    let mut entries =
+        generate_depreciation_schedule(method, remaining_book, salvage, remaining_periods);
+    for entry in &mut entries {
+        entry.period += opening_periods;
+        entry.accumulated += opening_accumulated;
+        entry.book_value = cost - entry.accumulated;
+    }
     entries
 }
 
@@ -417,6 +470,15 @@ pub struct UpdateFixedAsset {
     pub acquisition_offset_account_id: Option<Uuid>,
     pub disposal_gain_loss_account_id: Option<Uuid>,
     pub depreciation_expense_account_id: Option<Uuid>,
+    /// Historical accumulated depreciation for opening-balance migration (only before posting).
+    #[serde(default)]
+    pub opening_accumulated_depreciation: Option<Decimal>,
+    /// Historical depreciated periods for opening-balance migration (only before posting).
+    #[serde(default)]
+    pub opening_depreciated_periods: Option<u32>,
+    /// Total estimated units for `UnitsOfProduction` assets.
+    #[serde(default)]
+    pub total_estimated_units: Option<Decimal>,
 }
 
 impl Validate for UpdateFixedAsset {
@@ -425,9 +487,18 @@ impl Validate for UpdateFixedAsset {
         ValidationBuilder::new()
             .required_if_present("name", self.name.as_deref())
             .non_negative("salvage_value", self.salvage_value.unwrap_or(Decimal::ZERO))
+            .non_negative(
+                "opening_accumulated_depreciation",
+                self.opening_accumulated_depreciation.unwrap_or(Decimal::ZERO),
+            )
             .check(
                 "useful_life_months",
                 self.useful_life_months.is_none_or(|m| m > 0),
+                "must be positive",
+            )
+            .check(
+                "total_estimated_units",
+                self.total_estimated_units.is_none_or(|u| u > Decimal::ZERO),
                 "must be positive",
             )
             .build()
@@ -506,6 +577,10 @@ mod tests {
             disposal_gain_loss_account_id: None,
             depreciation_expense_account_id: None,
             accumulated_depreciation: dec!(3000),
+            opening_accumulated_depreciation: Decimal::ZERO,
+            opening_depreciated_periods: 0,
+            total_estimated_units: None,
+            units_produced: Decimal::ZERO,
             currency: CurrencyCode::default(),
             disposal: None,
             created_at: Utc::now(),
@@ -668,6 +743,36 @@ mod tests {
             )
             .is_empty()
         );
+        // Single-period life for UOP must also return empty rather than hitting the final-period plug.
+        assert!(
+            generate_depreciation_schedule(
+                DepreciationMethod::UnitsOfProduction,
+                dec!(1000),
+                dec!(0),
+                1
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn opening_balance_schedule_backfills_remaining_periods_exactly() {
+        let entries = generate_depreciation_schedule_from(
+            DepreciationMethod::StraightLine,
+            dec!(12000),
+            dec!(0),
+            12,
+            dec!(4000),
+            4,
+        );
+        assert_eq!(entries.len(), 8);
+        assert_eq!(entries[0].period, 5);
+        assert_eq!(entries[0].amount, dec!(1000));
+        assert_eq!(entries[0].accumulated, dec!(5000));
+        assert_eq!(entries[0].book_value, dec!(7000));
+        assert_eq!(entries.last().unwrap().period, 12);
+        assert_eq!(entries.last().unwrap().accumulated, dec!(12000));
+        assert_eq!(entries.last().unwrap().book_value, dec!(0));
     }
 
     #[test]

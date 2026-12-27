@@ -40,16 +40,37 @@
 //! ```
 
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use stateset_core::{
-    BillingCycle, BillingCycleFilter, BillingCycleStatus, CancelSubscription, CreateBillingCycle,
-    CreateSubscription, CreateSubscriptionPlan, CustomerId, PauseSubscription, Result,
-    SkipBillingCycle, Subscription, SubscriptionEvent, SubscriptionFilter, SubscriptionId,
-    SubscriptionPlan, SubscriptionPlanFilter, UpdateSubscription, UpdateSubscriptionPlan,
+    BillingCycle, BillingCycleFilter, BillingCycleStatus, CancelSubscription,
+    ChangeSubscriptionPlan, CreateBillingCycle, CreatePayment, CreateSubscription,
+    CreateSubscriptionPlan, CustomerId, PauseSubscription, PaymentMethodType, Result,
+    SkipBillingCycle, Subscription, SubscriptionEvent, SubscriptionEventType, SubscriptionFilter,
+    SubscriptionId, SubscriptionPlan, SubscriptionPlanFilter, SubscriptionStatus,
+    UpdateSubscription, UpdateSubscriptionPlan,
 };
 use stateset_db::Database;
 use stateset_observability::Metrics;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Summary returned by [`Subscriptions::run_billing_tick`] and
+/// [`Subscriptions::run_billing_tick_at`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BillingTickSummary {
+    /// Number of due subscriptions leased by this tick.
+    pub claimed: u64,
+    /// Number of subscriptions successfully billed and advanced.
+    pub renewed: u64,
+    /// Number of subscriptions moved to `past_due` and scheduled for dunning retry.
+    pub dunning_retried: u64,
+    /// Number of subscriptions expired after exhausting `max_dunning_attempts`.
+    pub expired: u64,
+    /// Number of deferred `pending_plan_id` changes applied before renewal.
+    pub plan_changes_applied: u64,
+    /// Number of subscriptions that hit an unexpected storage/payment error.
+    pub errors: u64,
+}
 
 /// Subscription management interface.
 pub struct Subscriptions {
@@ -357,6 +378,222 @@ impl Subscriptions {
         self.db.subscriptions().skip_billing_cycle(id, input)
     }
 
+    /// Change a subscription's plan either immediately (with exact-decimal
+    /// proration by default) or scheduled for the next renewal
+    /// (`immediate: Some(false)`).
+    pub fn change_plan(
+        &self,
+        id: SubscriptionId,
+        input: ChangeSubscriptionPlan,
+    ) -> Result<Subscription> {
+        self.db.subscriptions().change_plan(id, input)
+    }
+
+    /// Claim and process due subscription renewals and dunning retries as of
+    /// `Utc::now()`.
+    pub fn run_billing_tick(
+        &self,
+        worker_id: &str,
+        limit: u32,
+        max_dunning_attempts: i32,
+    ) -> Result<BillingTickSummary> {
+        self.run_billing_tick_at(worker_id, limit, max_dunning_attempts, Utc::now())
+    }
+
+    /// Claim and process due subscription renewals and dunning retries as of
+    /// `now` (deterministic entry point for schedulers and tests).
+    ///
+    /// For each leased subscription:
+    /// 1. Applies any deferred `pending_plan_id` switch before pricing the cycle.
+    /// 2. Reuses the open due `Scheduled`/`Failed` cycle when present (and still
+    ///    at the current price) or creates a new claimed cycle.
+    /// 3. Charges `$0` cycles directly or creates + captures a local `Payment`
+    ///    when `payment_method_id` is on file, marking the cycle `Paid` (which
+    ///    atomically advances the billing period, clears `failed_payment_attempts`,
+    ///    recovers `PastDue -> Active`, and releases the lease).
+    /// 4. When no payment method is on file, marks the cycle `Failed` and
+    ///    executes dunning: retries in `24h * attempts` as `PastDue` up to
+    ///    `max_dunning_attempts`, then transitions to `Expired`.
+    pub fn run_billing_tick_at(
+        &self,
+        worker_id: &str,
+        limit: u32,
+        max_dunning_attempts: i32,
+        now: DateTime<Utc>,
+    ) -> Result<BillingTickSummary> {
+        let claimed = self.db.subscriptions().claim_due_for_billing(limit, worker_id, 300, now)?;
+        let mut summary =
+            BillingTickSummary { claimed: claimed.len() as u64, ..Default::default() };
+        let max_attempts = max_dunning_attempts.max(1);
+
+        for claimed_sub in claimed {
+            let sub_id = claimed_sub.id;
+            let outcome =
+                self.process_claimed_subscription(claimed_sub, worker_id, max_attempts, now);
+            let _ = self.db.subscriptions().release_billing_claim(sub_id, worker_id);
+            match outcome {
+                Ok((applied_plan, state)) => {
+                    if applied_plan {
+                        summary.plan_changes_applied += 1;
+                    }
+                    match state {
+                        BillingOutcome::Renewed => summary.renewed += 1,
+                        BillingOutcome::DunningRetried => summary.dunning_retried += 1,
+                        BillingOutcome::Expired => summary.expired += 1,
+                    }
+                }
+                Err(_) => {
+                    summary.errors += 1;
+                }
+            }
+        }
+        Ok(summary)
+    }
+
+    fn process_claimed_subscription(
+        &self,
+        mut sub: Subscription,
+        worker_id: &str,
+        max_dunning_attempts: i32,
+        now: DateTime<Utc>,
+    ) -> Result<(bool, BillingOutcome)> {
+        let mut plan_changed = false;
+        if let Some(next_plan_id) = sub.pending_plan_id {
+            sub = self.db.subscriptions().change_plan(
+                sub.id,
+                ChangeSubscriptionPlan {
+                    new_plan_id: next_plan_id,
+                    prorate: Some(false),
+                    immediate: Some(true),
+                },
+            )?;
+            plan_changed = true;
+        }
+
+        let due_at = sub.next_billing_date.or(sub.trial_ends_at).unwrap_or(sub.current_period_end);
+        let (_, _, expected_total) = sub.billing_cycle_amounts();
+        let cycles = self.db.subscriptions().list_billing_cycles(BillingCycleFilter {
+            subscription_id: Some(sub.id),
+            ..Default::default()
+        })?;
+
+        // Find an open cycle for the due period (or a failed dunning cycle).
+        let open_cycle = cycles.iter().find(|c| {
+            (c.status == BillingCycleStatus::Scheduled && c.period_end == due_at)
+                || (sub.status == SubscriptionStatus::PastDue
+                    && c.status == BillingCycleStatus::Failed)
+        });
+
+        let cycle = match open_cycle {
+            Some(existing) if !plan_changed || existing.total == expected_total => existing.clone(),
+            Some(stale) => {
+                if stale.status == BillingCycleStatus::Scheduled {
+                    let _ = self
+                        .db
+                        .subscriptions()
+                        .update_billing_cycle_status(stale.id, BillingCycleStatus::Voided);
+                }
+                let next_cycle_number =
+                    cycles.iter().map(|c| c.cycle_number).max().unwrap_or(0) + 1;
+                let (period_start, period_end) = if sub.status == SubscriptionStatus::Trial {
+                    (due_at, due_at)
+                } else {
+                    (sub.current_period_start, due_at)
+                };
+                self.create_claimed_billing_cycle(
+                    worker_id,
+                    sub.id,
+                    next_cycle_number,
+                    period_start,
+                    period_end,
+                )?
+            }
+            None => {
+                let next_cycle_number =
+                    cycles.iter().map(|c| c.cycle_number).max().unwrap_or(0) + 1;
+                let (period_start, period_end) = if sub.status == SubscriptionStatus::Trial {
+                    (due_at, due_at)
+                } else {
+                    (sub.current_period_start, due_at)
+                };
+                self.create_claimed_billing_cycle(
+                    worker_id,
+                    sub.id,
+                    next_cycle_number,
+                    period_start,
+                    period_end,
+                )?
+            }
+        };
+
+        let can_charge = cycle.total.is_zero()
+            || sub.payment_method_id.as_deref().is_some_and(|pm| !pm.trim().is_empty());
+        if can_charge {
+            if cycle.total > Decimal::ZERO {
+                let payment = self.db.payments().create(CreatePayment {
+                    customer_id: Some(sub.customer_id),
+                    payment_method: PaymentMethodType::CreditCard,
+                    amount: cycle.total,
+                    currency: Some(sub.currency),
+                    idempotency_key: Some(format!("sub-cycle-{}", cycle.id)),
+                    description: Some(format!(
+                        "Subscription {} cycle {}",
+                        sub.subscription_number, cycle.cycle_number
+                    )),
+                    ..Default::default()
+                })?;
+                if payment.status.is_in_progress() {
+                    self.db.payments().capture(payment.id, None)?;
+                }
+            }
+            self.db
+                .subscriptions()
+                .update_billing_cycle_status(cycle.id, BillingCycleStatus::Paid)?;
+            return Ok((plan_changed, BillingOutcome::Renewed));
+        }
+
+        // Dunning path: no payment method on file -> fail cycle & schedule retry or expire.
+        self.db
+            .subscriptions()
+            .update_billing_cycle_status(cycle.id, BillingCycleStatus::Failed)?;
+        let reloaded = self.db.subscriptions().get_subscription(sub.id)?.unwrap_or(sub);
+        let attempts = reloaded.failed_payment_attempts.max(1);
+        if attempts >= max_dunning_attempts {
+            self.db.subscriptions().update_subscription(
+                reloaded.id,
+                UpdateSubscription {
+                    status: Some(SubscriptionStatus::Expired),
+                    ..Default::default()
+                },
+            )?;
+            let _ = self.db.subscriptions().record_event(
+                reloaded.id,
+                SubscriptionEventType::Expired,
+                Some(format!("Subscription expired after {attempts} failed billing attempt(s)")),
+            );
+            Ok((plan_changed, BillingOutcome::Expired))
+        } else {
+            let retry_at = now + chrono::Duration::hours(24 * i64::from(attempts));
+            self.db.subscriptions().update_subscription(
+                reloaded.id,
+                UpdateSubscription {
+                    status: Some(SubscriptionStatus::PastDue),
+                    next_billing_date: Some(retry_at),
+                    ..Default::default()
+                },
+            )?;
+            let _ = self.db.subscriptions().record_event(
+                reloaded.id,
+                SubscriptionEventType::PaymentFailed,
+                Some(format!(
+                    "Billing attempt {attempts} failed (no payment method on file); retry at {}",
+                    retry_at.to_rfc3339()
+                )),
+            );
+            Ok((plan_changed, BillingOutcome::DunningRetried))
+        }
+    }
+
     // ========================================================================
     // Billing Cycles
     // ========================================================================
@@ -560,4 +797,10 @@ impl Subscriptions {
             })
             .collect())
     }
+}
+
+enum BillingOutcome {
+    Renewed,
+    DunningRetried,
+    Expired,
 }

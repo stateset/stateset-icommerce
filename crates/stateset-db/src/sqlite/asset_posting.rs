@@ -16,6 +16,9 @@ pub(super) fn acquire(tx: &rusqlite::Transaction<'_>, asset: &FixedAsset) -> rus
     else {
         return Ok(());
     };
+    if !config.auto_post_depreciation {
+        return Ok(());
+    }
     let input =
         crate::asset_accounting::acquisition(asset, &config).map_err(super::bins::smuggle)?;
     super::general_ledger::SqliteGeneralLedgerRepository::create_posted_entry_with_conn(
@@ -27,6 +30,14 @@ pub(super) fn require_acquired(
     tx: &rusqlite::Transaction<'_>,
     asset: &FixedAsset,
 ) -> rusqlite::Result<()> {
+    // Assets onboarded mid-life with opening accumulated depreciation were
+    // capitalized in a prior ledger, so they do not require a fresh
+    // acquisition journal entry before continuing depreciation or disposal.
+    if asset.opening_accumulated_depreciation > Decimal::ZERO
+        || asset.opening_depreciated_periods > 0
+    {
+        return Ok(());
+    }
     let original = tx.query_row("SELECT id FROM gl_journal_entries WHERE source_document_type = 'fixed_asset_acquisition' AND source_document_id = ?1 AND status = 'posted'", rusqlite::params![(asset.id).to_string()], |r| super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")).optional()?;
     if original.is_none() {
         return Err(invalid(
@@ -50,14 +61,40 @@ pub(super) fn dispose(
     else {
         return Ok(());
     };
+    if !config.auto_post_depreciation {
+        return Ok(());
+    }
     require_acquired(tx, asset)?;
-    let periods = tx.query_row("SELECT period FROM fixed_asset_depreciation_entries WHERE asset_id = ?1 AND status = 'posted' ORDER BY period DESC LIMIT 1", rusqlite::params![(asset.id).to_string()], |r| r.get::<_, i32>(0)).optional()?;
-    if periods
-        .is_some_and(|p| asset.depreciation_period_end(p as u32).is_some_and(|end| end > date))
-    {
-        return Err(invalid(
-            "Reverse depreciation dated after the disposal before disposing the asset",
-        ));
+    if matches!(asset.depreciation_method, stateset_core::DepreciationMethod::UnitsOfProduction) {
+        let last_je_date: Option<String> = tx
+            .query_row(
+                "SELECT MAX(entry_date) FROM gl_journal_entries
+                 WHERE source_document_type = 'fixed_asset_depreciation'
+                   AND source_document_id = ?1
+                   AND status = 'posted'",
+                rusqlite::params![(asset.id).to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if last_je_date
+            .as_deref()
+            .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .is_some_and(|end| end > date)
+        {
+            return Err(invalid(
+                "Reverse depreciation dated after the disposal before disposing the asset",
+            ));
+        }
+    } else {
+        let periods = tx.query_row("SELECT period FROM fixed_asset_depreciation_entries WHERE asset_id = ?1 AND status = 'posted' ORDER BY period DESC LIMIT 1", rusqlite::params![(asset.id).to_string()], |r| r.get::<_, i32>(0)).optional()?;
+        if periods
+            .is_some_and(|p| asset.depreciation_period_end(p as u32).is_some_and(|end| end > date))
+        {
+            return Err(invalid(
+                "Reverse depreciation dated after the disposal before disposing the asset",
+            ));
+        }
     }
     for input in crate::asset_accounting::disposal(asset, &config, date, proceeds)
         .map_err(super::bins::smuggle)?

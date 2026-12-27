@@ -144,6 +144,8 @@ pub(crate) fn replan(
     if before.salvage_value == after.salvage_value
         && before.useful_life_months == after.useful_life_months
         && before.in_service_date == after.in_service_date
+        && before.opening_accumulated_depreciation == after.opening_accumulated_depreciation
+        && before.opening_depreciated_periods == after.opening_depreciated_periods
     {
         return Ok(None);
     }
@@ -157,28 +159,33 @@ pub(crate) fn replan(
     if !posted.is_empty() && before.in_service_date != after.in_service_date {
         return Err(invalid("Reverse posted depreciation before changing the service date"));
     }
-    let mut accumulated = Decimal::ZERO;
+    let mut accumulated = before.opening_accumulated_depreciation;
     for (index, e) in posted.iter().enumerate() {
         accumulated = accumulated
             .checked_add(e.amount)
             .ok_or_else(|| invalid("Depreciation amount overflow"))?;
-        if e.period != index as u32 + 1 || e.accumulated != accumulated {
+        if e.period != before.opening_depreciated_periods + index as u32 + 1
+            || e.accumulated != accumulated
+        {
             return Err(invalid("Reconcile posted depreciation before revising its schedule"));
         }
     }
     if accumulated != before.accumulated_depreciation {
         return Err(invalid("Posted depreciation does not match the asset register"));
     }
+    let effective_accumulated =
+        if posted.is_empty() { after.opening_accumulated_depreciation } else { accumulated };
     let remaining_book = after
         .acquisition_cost
-        .checked_sub(accumulated)
+        .checked_sub(effective_accumulated)
         .ok_or_else(|| invalid("Asset carrying value overflow"))?;
     if after.salvage_value > remaining_book {
         return Err(invalid("Revised salvage value cannot exceed the remaining book value"));
     }
+    let elapsed_periods = after.opening_depreciated_periods + posted.len() as u32;
     let periods = after
         .useful_life_months
-        .checked_sub(posted.len() as u32)
+        .checked_sub(elapsed_periods)
         .ok_or_else(|| invalid("Revised life cannot precede posted depreciation periods"))?;
     if periods == 0 && remaining_book > after.salvage_value {
         return Err(invalid("Remaining depreciable value needs at least one future period"));
@@ -193,8 +200,8 @@ pub(crate) fn replan(
         return Err(invalid("Cannot generate a time-based schedule for this depreciation method"));
     }
     for e in &mut future {
-        e.period += posted.len() as u32;
-        e.accumulated += accumulated;
+        e.period += elapsed_periods;
+        e.accumulated += effective_accumulated;
         e.book_value = after.acquisition_cost - e.accumulated;
     }
     let mut revised = posted;

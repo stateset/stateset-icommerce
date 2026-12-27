@@ -147,6 +147,25 @@ impl CurrencyOps {
         self.db.currency().set_rate(input)
     }
 
+    /// Set an effective-dated exchange rate (historical or spot).
+    pub fn set_rate_at(
+        &self,
+        input: SetExchangeRate,
+        rate_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ExchangeRate> {
+        self.db.currency().set_rate_at(input, rate_at)
+    }
+
+    /// Get the effective exchange rate between two currencies on or before `as_of`.
+    pub fn get_rate_as_of(
+        &self,
+        from: Currency,
+        to: Currency,
+        as_of: chrono::NaiveDate,
+    ) -> Result<Option<ExchangeRate>> {
+        self.db.currency().get_rate_as_of(from, to, as_of)
+    }
+
     /// Set multiple exchange rates at once.
     ///
     /// Useful for bulk updates from external rate providers.

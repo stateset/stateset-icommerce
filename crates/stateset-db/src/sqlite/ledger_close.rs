@@ -13,7 +13,16 @@ pub(super) fn close(
     period_id: Uuid,
     closed_by: &str,
 ) -> rusqlite::Result<JournalEntry> {
-    close_period(tx, period_id, closed_by, false)
+    close_period(tx, period_id, closed_by, false, false)?
+        .ok_or_else(|| invalid("No net income to close"))
+}
+
+pub(super) fn close_optional(
+    tx: &rusqlite::Transaction<'_>,
+    period_id: Uuid,
+    closed_by: &str,
+) -> rusqlite::Result<Option<JournalEntry>> {
+    close_period(tx, period_id, closed_by, false, true)
 }
 
 pub(super) fn reclose(
@@ -21,7 +30,8 @@ pub(super) fn reclose(
     period_id: Uuid,
     closed_by: &str,
 ) -> rusqlite::Result<JournalEntry> {
-    close_period(tx, period_id, closed_by, true)
+    close_period(tx, period_id, closed_by, true, false)?
+        .ok_or_else(|| invalid("No net income to close"))
 }
 
 fn close_period(
@@ -29,7 +39,8 @@ fn close_period(
     period_id: Uuid,
     closed_by: &str,
     replace_closing_entries: bool,
-) -> rusqlite::Result<JournalEntry> {
+    allow_empty: bool,
+) -> rusqlite::Result<Option<JournalEntry>> {
     let (name, status, end) = tx.query_row(
         "SELECT period_name, status, CAST(end_date AS TEXT) FROM gl_periods WHERE id = ?1",
         rusqlite::params![(period_id).to_string()],
@@ -49,7 +60,7 @@ fn close_period(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(query);
         for id in entries {
-            super::SqliteGeneralLedgerRepository::void_entry_tx(tx, id)?;
+            super::SqliteGeneralLedgerRepository::void_internal_entry_tx(tx, id)?;
         }
     }
     let existing = tx.query_row("SELECT id FROM gl_journal_entries WHERE source_document_type = 'period_close' AND source_document_id = ?1 AND status != 'voided' LIMIT 1", rusqlite::params![(period_id).to_string()], |r| super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")).optional()?;
@@ -84,48 +95,53 @@ fn close_period(
             lines.push(CreateJournalEntryLine::credit(id, -net, memo));
         }
     }
-    if lines.is_empty() {
-        return Err(invalid("No net income to close"));
-    }
-    let earnings = {
-        let mut stmt = tx.prepare("SELECT id FROM gl_accounts WHERE account_sub_type = 'retained_earnings' AND account_type = 'equity' AND status = 'active' AND is_posting = 1 AND is_header = 0 ORDER BY account_number")?;
-        let rows = stmt.query_map(rusqlite::params![], |r| {
-            super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    if earnings.len() != 1 {
-        return Err(invalid("Exactly one active retained earnings posting account is required"));
-    }
-    let account = earnings[0];
-    if income > Decimal::ZERO {
-        lines.push(CreateJournalEntryLine::credit(
-            account,
-            income,
-            Some("Net income to retained earnings".into()),
-        ));
-    } else if income < Decimal::ZERO {
-        lines.push(CreateJournalEntryLine::debit(
-            account,
-            -income,
-            Some("Net loss to retained earnings".into()),
-        ));
-    }
-    let entry_date = end.parse().map_err(|_| invalid("Invalid period end date"))?;
-    let input = CreateJournalEntry {
-        entry_date,
-        entry_type: Some(JournalEntryType::Closing),
-        description: format!("Closing entries for {name}"),
-        lines,
-        source_document_type: Some("period_close".into()),
-        source_document_id: Some(period_id),
-        auto_post: Some(true),
-        fx: None,
-    };
-    let entry =
-        super::general_ledger::SqliteGeneralLedgerRepository::create_posted_entry_with_conn(
+    let entry = if lines.is_empty() {
+        if !allow_empty {
+            return Err(invalid("No net income to close"));
+        }
+        None
+    } else {
+        let earnings = {
+            let mut stmt = tx.prepare("SELECT id FROM gl_accounts WHERE account_sub_type = 'retained_earnings' AND account_type = 'equity' AND status = 'active' AND is_posting = 1 AND is_header = 0 ORDER BY account_number")?;
+            let rows = stmt.query_map(rusqlite::params![], |r| {
+                super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id")
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if earnings.len() != 1 {
+            return Err(invalid(
+                "Exactly one active retained earnings posting account is required",
+            ));
+        }
+        let account = earnings[0];
+        if income > Decimal::ZERO {
+            lines.push(CreateJournalEntryLine::credit(
+                account,
+                income,
+                Some("Net income to retained earnings".into()),
+            ));
+        } else if income < Decimal::ZERO {
+            lines.push(CreateJournalEntryLine::debit(
+                account,
+                -income,
+                Some("Net loss to retained earnings".into()),
+            ));
+        }
+        let entry_date = end.parse().map_err(|_| invalid("Invalid period end date"))?;
+        let input = CreateJournalEntry {
+            entry_date,
+            entry_type: Some(JournalEntryType::Closing),
+            description: format!("Closing entries for {name}"),
+            lines,
+            source_document_type: Some("period_close".into()),
+            source_document_id: Some(period_id),
+            auto_post: Some(true),
+            fx: None,
+        };
+        Some(super::general_ledger::SqliteGeneralLedgerRepository::create_posted_entry_with_conn(
             tx, &input, closed_by,
-        )?;
+        )?)
+    };
     let rows = tx.execute(
         "UPDATE gl_periods SET status = 'closed', closed_at = ?1, closed_by = ?2 WHERE id = ?3",
         rusqlite::params![chrono::Utc::now().to_rfc3339(), closed_by, (period_id).to_string()],
@@ -142,7 +158,7 @@ fn close_period(
             aggregate_id: &period_id_str,
             payload: serde_json::json!({
                 "period_id": period_id_str,
-                "closing_journal_entry_id": entry.id,
+                "closing_journal_entry_id": entry.as_ref().map(|e| e.id),
                 "net_income": income.to_string(),
                 "status": "closed",
             }),

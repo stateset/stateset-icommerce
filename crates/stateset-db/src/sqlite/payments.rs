@@ -140,19 +140,40 @@ pub(crate) fn check_order_capture_capacity_tx(
     }
 
     let sql = format!(
-        "SELECT id, amount FROM payments WHERE order_id = ? AND status IN ({})",
+        "SELECT id, status, amount, COALESCE(amount_captured, '0') FROM payments WHERE order_id = ? AND status IN ({})",
         capturing_statuses()
     );
     let mut stmt = tx.prepare(&sql)?;
-    let rows =
-        stmt.query_map([order_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map([order_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
     let mut captured = rust_decimal::Decimal::ZERO;
     for row in rows {
-        let (id, raw_amount) = row?;
+        let (id, raw_status, raw_amount, raw_captured) = row?;
         if exclude_payment_id == Some(id.as_str()) {
             continue;
         }
-        captured += parse_decimal_row(&raw_amount, "payment", "amount")?;
+        let status: PaymentTransactionStatus = parse_enum_row(&raw_status, "payment", "status")?;
+        let auth_amount = parse_decimal_row(&raw_amount, "payment", "amount")?;
+        let cap_amount = parse_decimal_row(&raw_captured, "payment", "amount_captured")?;
+        let effective = if matches!(
+            status,
+            PaymentTransactionStatus::Completed
+                | PaymentTransactionStatus::PartiallyRefunded
+                | PaymentTransactionStatus::Refunded
+                | PaymentTransactionStatus::Disputed
+        ) && cap_amount > rust_decimal::Decimal::ZERO
+        {
+            cap_amount
+        } else {
+            auth_amount
+        };
+        captured += effective;
     }
 
     if captured + amount > total {
@@ -185,7 +206,18 @@ pub(crate) fn open_captures_for_order_conn(
     let mut open = Vec::new();
     for row in rows {
         let payment = row?;
-        if payment.amount > payment.amount_refunded {
+        let effective = if matches!(
+            payment.status,
+            PaymentTransactionStatus::Completed
+                | PaymentTransactionStatus::PartiallyRefunded
+                | PaymentTransactionStatus::Refunded
+                | PaymentTransactionStatus::Disputed
+        ) {
+            payment.captured_amount()
+        } else {
+            payment.amount
+        };
+        if effective > payment.amount_refunded {
             open.push(payment);
         }
     }
@@ -328,7 +360,8 @@ pub(crate) fn record_lost_chargeback_tx(
         payment.id.into_uuid(),
         rust_decimal::Decimal::ZERO,
     )?;
-    let reversed = (payment.amount - payment.amount_refunded).max(rust_decimal::Decimal::ZERO);
+    let captured = payment.captured_amount();
+    let reversed = (captured - payment.amount_refunded).max(rust_decimal::Decimal::ZERO);
     let id = Uuid::new_v4();
     let refund_number = generate_refund_number();
     tx.execute(
@@ -352,7 +385,7 @@ pub(crate) fn record_lost_chargeback_tx(
     let rows = tx.execute(
         "UPDATE payments SET amount_refunded = ?, updated_at = ? WHERE id = ? AND status = ?",
         params![
-            payment.amount.to_string(),
+            captured.to_string(),
             now.to_rfc3339(),
             payment.id.to_string(),
             PaymentTransactionStatus::Refunded.to_string(),
@@ -463,17 +496,38 @@ pub(crate) fn order_payment_ledger_conn(
     conn: &rusqlite::Connection,
     order_id: &str,
 ) -> rusqlite::Result<OrderPaymentLedger> {
-    let mut stmt =
-        conn.prepare("SELECT status, amount, amount_refunded FROM payments WHERE order_id = ?")?;
+    let mut stmt = conn.prepare(
+        "SELECT status, amount, COALESCE(amount_captured, '0'), amount_refunded FROM payments WHERE order_id = ?",
+    )?;
     let rows = stmt.query_map([order_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
     })?;
     let mut ledger = OrderPaymentLedger::default();
     for row in rows {
-        let (status, amount, refunded) = row?;
+        let (raw_status, amount, captured, refunded) = row?;
+        let status: PaymentTransactionStatus = parse_enum_row(&raw_status, "payment", "status")?;
+        let auth_amount = parse_decimal_row(&amount, "payment", "amount")?;
+        let cap_amount = parse_decimal_row(&captured, "payment", "amount_captured")?;
+        let effective = if matches!(
+            status,
+            PaymentTransactionStatus::Completed
+                | PaymentTransactionStatus::PartiallyRefunded
+                | PaymentTransactionStatus::Refunded
+                | PaymentTransactionStatus::Disputed
+        ) && cap_amount > rust_decimal::Decimal::ZERO
+        {
+            cap_amount
+        } else {
+            auth_amount
+        };
         ledger.record(
-            parse_enum_row(&status, "payment", "status")?,
-            parse_decimal_row(&amount, "payment", "amount")?,
+            status,
+            effective,
             parse_decimal_row(&refunded, "payment", "amount_refunded")?,
         );
     }
@@ -621,8 +675,19 @@ impl SqlitePaymentRepository {
         // A lost chargeback is recorded on the ledger after the status
         // write; keep the pre-write payment for it.
         let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
+        let captured_after =
+            if target == PaymentTransactionStatus::Completed && payment.amount_captured.is_zero() {
+                payment.amount
+            } else {
+                payment.amount_captured
+            };
+        let paid_at_after = if target == PaymentTransactionStatus::Completed {
+            Some(payment.paid_at.unwrap_or(now).to_rfc3339())
+        } else {
+            payment.paid_at.map(|dt| dt.to_rfc3339())
+        };
         let sql = format!(
-            "UPDATE payments SET status = ?, external_id = ?, failure_reason = ?,
+            "UPDATE payments SET status = ?, amount_captured = ?, paid_at = ?, external_id = ?, failure_reason = ?,
              failure_code = ?, metadata = ?, updated_at = ? WHERE id = ? AND status IN ({})",
             statuses_allowing_transition_to(target)
         );
@@ -630,6 +695,8 @@ impl SqlitePaymentRepository {
             &sql,
             params![
                 target.to_string(),
+                captured_after.to_string(),
+                paid_at_after,
                 input.external_id.clone().or(payment.external_id),
                 input.failure_reason.clone().or(payment.failure_reason),
                 input.failure_code.clone().or(payment.failure_code),
@@ -761,6 +828,12 @@ impl SqlitePaymentRepository {
                 "payment_method",
             )?,
             amount: parse_decimal_row(&row.get::<_, String>("amount")?, "payment", "amount")?,
+            amount_captured: match row.get::<_, Option<String>>("amount_captured").ok().flatten() {
+                Some(raw) if !raw.is_empty() => {
+                    parse_decimal_row(&raw, "payment", "amount_captured")?
+                }
+                _ => rust_decimal::Decimal::ZERO,
+            },
             currency: row.get("currency")?,
             amount_refunded: parse_decimal_row(
                 &row.get::<_, String>("amount_refunded")?,
@@ -940,19 +1013,12 @@ impl SqlitePaymentRepository {
     }
 }
 
-/// Capture payment `id` on the caller's transaction (shared by
-/// [`PaymentRepository::mark_completed`] and the governed `payments.complete`
-/// kernel command).
-///
-/// Two guards, in this order:
-///   1. the state machine — only a payment that may legally reach `Completed`
-///      may be completed (never a cancelled/failed/refunded one);
-///   2. the order's capacity, re-checked at completion time: a payment that
-///      was failed/cancelled while still in flight (and so released its slice
-///      of the total) must not be completed on top of captures made since.
-pub(crate) fn mark_completed_tx(
+/// Capture payment `id` on the caller's transaction, optionally for a partial
+/// amount (`amount = Some(partial)` with `0 < partial <= payment.amount`).
+pub(crate) fn capture_tx(
     tx: &rusqlite::Transaction<'_>,
     id: PaymentId,
+    amount: Option<rust_decimal::Decimal>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> rusqlite::Result<()> {
     let target = PaymentTransactionStatus::Completed;
@@ -976,19 +1042,49 @@ pub(crate) fn mark_completed_tx(
         return Err(domain_err(transition_conflict(current, target)));
     }
 
+    let authorized = parse_decimal_row(&raw_amount, "payment", "amount")?;
+    let capture_amount = match amount {
+        Some(partial) => {
+            if partial <= rust_decimal::Decimal::ZERO {
+                return Err(domain_err(CommerceError::ValidationError(
+                    "Capture amount must be greater than zero".into(),
+                )));
+            }
+            if partial > authorized {
+                return Err(domain_err(CommerceError::ValidationError(format!(
+                    "Capture amount {partial} exceeds authorized amount {authorized}"
+                ))));
+            }
+            stateset_core::validate_money_scale(currency, partial).map_err(domain_err)?;
+            partial
+        }
+        None => authorized,
+    };
+
     if let Some(order_id) = &order_id {
-        let amount = parse_decimal_row(&raw_amount, "payment", "amount")?;
-        check_order_capture_capacity_tx(tx, order_id, Some(&id.to_string()), amount, currency)?;
+        check_order_capture_capacity_tx(
+            tx,
+            order_id,
+            Some(&id.to_string()),
+            capture_amount,
+            currency,
+        )?;
     }
 
     let sql = format!(
-        "UPDATE payments SET status = ?, paid_at = ?, updated_at = ?
+        "UPDATE payments SET status = ?, amount_captured = ?, paid_at = ?, updated_at = ?
          WHERE id = ? AND status IN ({})",
         statuses_allowing_transition_to(target)
     );
     let rows = tx.execute(
         &sql,
-        params![target.to_string(), now.to_rfc3339(), now.to_rfc3339(), id.to_string()],
+        params![
+            target.to_string(),
+            capture_amount.to_string(),
+            now.to_rfc3339(),
+            now.to_rfc3339(),
+            id.to_string(),
+        ],
     )?;
     if rows == 0 {
         return Err(domain_err(transition_conflict(current, target)));
@@ -998,6 +1094,17 @@ pub(crate) fn mark_completed_tx(
     }
     super::ledger_payment::payment(tx, id.into())?;
     Ok(())
+}
+
+/// Capture payment `id` in full on the caller's transaction (shared by
+/// [`PaymentRepository::mark_completed`] and the governed `payments.complete`
+/// kernel command).
+pub(crate) fn mark_completed_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: PaymentId,
+    now: chrono::DateTime<chrono::Utc>,
+) -> rusqlite::Result<()> {
+    capture_tx(tx, id, None, now)
 }
 
 /// Complete a refund on the caller's write transaction. The optional previous
@@ -1038,7 +1145,7 @@ pub(crate) fn complete_refund_tx(
     super::ar_settlement::require_unallocated(
         tx,
         payment.id.into_uuid(),
-        payment.amount - new_refunded,
+        payment.captured_amount() - new_refunded,
     )?;
     let rows = tx.execute(
         "UPDATE refunds SET status = 'completed', refunded_at = ?, updated_at = ? WHERE id = ?",
@@ -1352,9 +1459,13 @@ impl PaymentRepository for SqlitePaymentRepository {
     }
 
     fn mark_completed(&self, id: PaymentId) -> Result<Payment> {
+        self.capture(id, None)
+    }
+
+    fn capture(&self, id: PaymentId, amount: Option<rust_decimal::Decimal>) -> Result<Payment> {
         let now = chrono::Utc::now();
         with_immediate_transaction(&self.pool, |tx| {
-            mark_completed_tx(tx, id, now)?;
+            capture_tx(tx, id, amount, now)?;
             let payment = tx.query_row(
                 "SELECT * FROM payments WHERE id = ?",
                 [id.to_string()],
@@ -1371,6 +1482,7 @@ impl PaymentRepository for SqlitePaymentRepository {
                         "payment_id": id_str,
                         "order_id": payment.order_id.map(|oid| oid.to_string()),
                         "amount": payment.amount.to_string(),
+                        "amount_captured": payment.captured_amount().to_string(),
                         "currency": payment.currency.as_str(),
                         "status": payment.status.to_string(),
                     }),
@@ -1945,6 +2057,7 @@ impl PaymentRepository for SqlitePaymentRepository {
                 status: PaymentTransactionStatus::Pending,
                 payment_method: input.payment_method,
                 amount: input.amount,
+                amount_captured: rust_decimal::Decimal::ZERO,
                 currency,
                 amount_refunded: rust_decimal::Decimal::ZERO,
                 external_id: input.external_id,
@@ -2052,8 +2165,20 @@ impl PaymentRepository for SqlitePaymentRepository {
                 .map_err(map_db_error)?;
             }
             let chargeback = current.is_lost_chargeback(target).then(|| payment.clone());
+            let captured_after = if target == PaymentTransactionStatus::Completed
+                && payment.amount_captured.is_zero()
+            {
+                payment.amount
+            } else {
+                payment.amount_captured
+            };
+            let paid_at_after = if target == PaymentTransactionStatus::Completed {
+                Some(payment.paid_at.unwrap_or(now).to_rfc3339())
+            } else {
+                payment.paid_at.map(|dt| dt.to_rfc3339())
+            };
             let sql = format!(
-                "UPDATE payments SET status = ?, external_id = ?, failure_reason = ?,
+                "UPDATE payments SET status = ?, amount_captured = ?, paid_at = ?, external_id = ?, failure_reason = ?,
                  failure_code = ?, metadata = ?, updated_at = ? WHERE id = ? AND status IN ({})",
                 statuses_allowing_transition_to(target)
             );
@@ -2062,6 +2187,8 @@ impl PaymentRepository for SqlitePaymentRepository {
                     &sql,
                     params![
                         target.to_string(),
+                        captured_after.to_string(),
+                        paid_at_after,
                         input.external_id.or(payment.external_id),
                         input.failure_reason.or(payment.failure_reason),
                         input.failure_code.or(payment.failure_code),

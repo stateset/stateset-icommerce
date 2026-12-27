@@ -34,6 +34,28 @@ pub(crate) struct AssignTaskRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub(crate) struct CreatePickTaskRequest {
+    pub wave_id: Option<String>,
+    pub order_id: String,
+    pub order_item_id: String,
+    pub warehouse_id: i32,
+    pub sku: String,
+    pub product_name: Option<String>,
+    pub source_location_id: i32,
+    /// Decimal quantity requested as a string.
+    pub quantity_requested: String,
+    pub lot_id: Option<String>,
+    pub serial_number: Option<String>,
+    pub priority: Option<i32>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub(crate) struct CreatePicksForOrderRequest {
+    pub warehouse_id: i32,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 pub(crate) struct CompletePickRequest {
     /// Decimal quantity picked as a string.
     pub quantity_picked: String,
@@ -289,7 +311,8 @@ pub fn router() -> Router<AppState> {
         .route("/fulfillment/waves", post(create_wave).get(list_waves))
         .route("/fulfillment/waves/{id}", get(get_wave))
         .route("/fulfillment/waves/{id}/release", post(release_wave))
-        .route("/fulfillment/picks", get(list_picks))
+        .route("/fulfillment/picks", post(create_pick).get(list_picks))
+        .route("/fulfillment/orders/{id}/picks", post(create_picks_for_order))
         .route("/fulfillment/picks/{id}/assign", post(assign_pick))
         .route("/fulfillment/picks/{id}/complete", post(complete_pick))
         .route("/fulfillment/packs", get(list_packs))
@@ -401,6 +424,61 @@ pub(crate) async fn release_wave(
 // ============================================================================
 // Pick handlers
 // ============================================================================
+
+#[utoipa::path(post, operation_id = "fulfillment_pick_create", path = "/api/v1/fulfillment/picks", tag = "fulfillment",
+    request_body = CreatePickTaskRequest,
+    responses((status = 201, body = PickTaskResponse), (status = 400, body = ErrorBody), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn create_pick(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreatePickTaskRequest>,
+) -> Result<(StatusCode, Json<PickTaskResponse>), HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let pick = c.fulfillment().create_pick(stateset_core::CreatePickTask {
+                wave_id: parse_opt(req.wave_id.as_deref(), "wave_id")?,
+                order_id: parse_id(&req.order_id, "order_id")?,
+                order_item_id: parse_id(&req.order_item_id, "order_item_id")?,
+                warehouse_id: req.warehouse_id,
+                sku: req.sku,
+                product_name: req.product_name,
+                source_location_id: req.source_location_id,
+                quantity_requested: parse_decimal(&req.quantity_requested, "quantity_requested")?,
+                lot_id: parse_opt(req.lot_id.as_deref(), "lot_id")?,
+                serial_number: req.serial_number,
+                priority: req.priority,
+                notes: req.notes,
+            })?;
+            Ok((StatusCode::CREATED, Json(pick_resp(&pick))))
+        })
+        .await
+}
+
+#[utoipa::path(post, operation_id = "fulfillment_order_picks_create", path = "/api/v1/fulfillment/orders/{id}/picks", tag = "fulfillment",
+    params(("id" = String, Path, description = "Order ID")),
+    request_body = CreatePicksForOrderRequest,
+    responses((status = 201, body = PickTaskListResponse), (status = 400, body = ErrorBody), (status = 409, body = ErrorBody)))]
+#[tracing::instrument(skip(state, headers, req))]
+pub(crate) async fn create_picks_for_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<OrderId>,
+    Json(req): Json<CreatePicksForOrderRequest>,
+) -> Result<(StatusCode, Json<PickTaskListResponse>), HttpError> {
+    let tid = tenant_id_from_headers(&headers);
+    state
+        .run_blocking(tid.as_deref(), move |c| {
+            let picks = c.fulfillment().create_picks_for_order(id, req.warehouse_id)?;
+            let total = picks.len() as u64;
+            Ok((
+                StatusCode::CREATED,
+                Json(PickTaskListResponse { picks: picks.iter().map(pick_resp).collect(), total }),
+            ))
+        })
+        .await
+}
 
 #[utoipa::path(get, operation_id = "fulfillment_pick_list", path = "/api/v1/fulfillment/picks", tag = "fulfillment",
     params(PickTaskFilterParams),

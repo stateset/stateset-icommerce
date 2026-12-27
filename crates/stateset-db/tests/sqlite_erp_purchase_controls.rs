@@ -15,3 +15,9 @@ fn po_backorders_consume_received_stock() {
         &stateset_db::SqliteDatabase::in_memory().unwrap(),
     );
 }
+#[test]
+fn wave5_po_locks_netted_rejections_partial_match_and_landed_cost() {
+    controls::wave5_po_locks_netted_rejections_partial_match_and_landed_cost(
+        &stateset_db::SqliteDatabase::in_memory().unwrap(),
+    );
+}

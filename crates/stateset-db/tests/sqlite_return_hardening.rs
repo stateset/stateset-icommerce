@@ -61,6 +61,19 @@ fn shipped_order(
         .products()
         .create(CreateProduct { name: format!("Widget {unique}"), ..Default::default() })
         .expect("create product");
+    if let Some(inv_item) = db.inventory().get_item_by_sku(sku).expect("lookup sku") {
+        let ship_wh = warehouse(db);
+        db.inventory()
+            .adjust(stateset_core::AdjustInventory {
+                sku: inv_item.sku,
+                location_id: Some(ship_wh),
+                quantity: Decimal::from(quantity),
+                reason: "seed stock for shipped order".into(),
+                reference_type: None,
+                reference_id: None,
+            })
+            .expect("seed stock");
+    }
     let order = db
         .orders()
         .create(CreateOrder {
@@ -913,8 +926,11 @@ fn restock_disposition_restores_lot_on_hand() {
         .unwrap();
     assert_eq!(tx_count, 1);
 
-    // Quarantine holds the units on the lot as well.
+    // Quarantine holds the units on the lot as well. Measure right before
+    // disposition because creating/shipping the second order may consume units
+    // from the restocked lot at `wh`.
     let ret = received_return(&db, sku, 2);
+    let lot_before_quarantine = db.lots().get(lot.id).unwrap().unwrap();
     db.returns()
         .set_item_disposition(
             ret.id,
@@ -926,8 +942,11 @@ fn restock_disposition_restores_lot_on_hand() {
         )
         .unwrap();
     let lot_after = db.lots().get(lot.id).unwrap().unwrap();
-    assert_eq!(lot_after.quantity_remaining, lot.quantity_remaining + dec!(5));
-    assert_eq!(lot_after.quantity_quarantined, lot.quantity_quarantined + dec!(2));
+    assert_eq!(lot_after.quantity_remaining, lot_before_quarantine.quantity_remaining + dec!(2));
+    assert_eq!(
+        lot_after.quantity_quarantined,
+        lot_before_quarantine.quantity_quarantined + dec!(2)
+    );
 
     // A lot of another SKU is refused and nothing is written.
     let wrong = db

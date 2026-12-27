@@ -95,9 +95,10 @@ impl SqliteInventoryRepository {
             })
             .optional()?;
         let status = status.ok_or_else(|| smuggle(CommerceError::OrderNotFound(order_id)))?;
-        if !matches!(status.as_str(), "shipped" | "delivered") {
+        if !matches!(status.as_str(), "partially_shipped" | "shipped" | "delivered") {
             return Err(smuggle(CommerceError::Conflict(
-                "Physical stock posting requires a fully shipped or delivered order".into(),
+                "Physical stock posting requires a partially shipped, shipped, or delivered order"
+                    .into(),
             )));
         }
         let holds = {

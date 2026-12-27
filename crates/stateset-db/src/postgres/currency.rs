@@ -88,13 +88,41 @@ impl PgCurrencyRepository {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         input: SetExchangeRate,
     ) -> Result<ExchangeRate> {
+        Self::set_rate_at_in_tx(tx, input, Utc::now()).await
+    }
+
+    pub(super) async fn set_rate_at_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: SetExchangeRate,
+        rate_at: DateTime<Utc>,
+    ) -> Result<ExchangeRate> {
+        if input.rate <= Decimal::ZERO {
+            return Err(CommerceError::ValidationError("Exchange rate must be positive".into()));
+        }
         let id = Uuid::new_v4();
         let now = Utc::now();
         let source = input.source.unwrap_or_else(|| "manual".into());
 
-        // Publish the current quote and its history atomically. RETURNING
-        // ties the response to this write even when another writer follows.
-        let row = sqlx::query_as::<_, ExchangeRateRow>(
+        // Always record in history with the requested effective timestamp.
+        let history_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO exchange_rate_history (id, base_currency, quote_currency, rate, source, rate_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(history_id)
+        .bind(input.base_currency.code())
+        .bind(input.quote_currency.code())
+        .bind(input.rate)
+        .bind(&source)
+        .bind(rate_at)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(map_db_error)?;
+
+        // Only advance the live spot quote when this rate is at least as recent
+        // as the existing spot quote so historical backfills never overwrite spot.
+        let spot_row = sqlx::query_as::<_, ExchangeRateRow>(
             "INSERT INTO exchange_rates (id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (base_currency, quote_currency) DO UPDATE SET
@@ -102,6 +130,7 @@ impl PgCurrencyRepository {
                 source = EXCLUDED.source,
                 rate_at = EXCLUDED.rate_at,
                 updated_at = EXCLUDED.updated_at
+             WHERE exchange_rates.source = 'seed' OR EXCLUDED.rate_at >= exchange_rates.rate_at
              RETURNING id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at",
         )
         .bind(id)
@@ -109,28 +138,26 @@ impl PgCurrencyRepository {
         .bind(input.quote_currency.code())
         .bind(input.rate)
         .bind(&source)
+        .bind(rate_at)
         .bind(now)
         .bind(now)
-        .bind(now)
-        .fetch_one(tx.as_mut())
+        .fetch_optional(tx.as_mut())
         .await
         .map_err(map_db_error)?;
 
-        // Record in history
-        sqlx::query(
-            "INSERT INTO exchange_rate_history (base_currency, quote_currency, rate, source, rate_at)
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(input.base_currency.code())
-        .bind(input.quote_currency.code())
-        .bind(input.rate)
-        .bind(&source)
-        .bind(now)
-        .execute(tx.as_mut())
-        .await
-        .map_err(map_db_error)?;
-
-        let saved = Self::row_to_exchange_rate(row)?;
+        let saved = match spot_row {
+            Some(row) => Self::row_to_exchange_rate(row)?,
+            None => ExchangeRate {
+                id: history_id,
+                base_currency: input.base_currency,
+                quote_currency: input.quote_currency,
+                rate: input.rate,
+                source: source.clone(),
+                rate_at,
+                created_at: now,
+                updated_at: now,
+            },
+        };
         let rate_id = saved.id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -143,6 +170,7 @@ impl PgCurrencyRepository {
                     "base_currency": saved.base_currency.code(),
                     "quote_currency": saved.quote_currency.code(),
                     "rate": saved.rate.to_string(),
+                    "rate_at": saved.rate_at.to_rfc3339(),
                     "source": &saved.source,
                 }),
             },
@@ -150,6 +178,78 @@ impl PgCurrencyRepository {
         .await?;
 
         Ok(saved)
+    }
+
+    /// Set an effective-dated exchange rate (async)
+    pub async fn set_rate_at_async(
+        &self,
+        input: SetExchangeRate,
+        rate_at: DateTime<Utc>,
+    ) -> Result<ExchangeRate> {
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let saved = Self::set_rate_at_in_tx(&mut tx, input, rate_at).await?;
+        tx.commit().await.map_err(map_db_error)?;
+        Ok(saved)
+    }
+
+    /// Get effective exchange rate on or before `as_of` (async)
+    pub async fn get_rate_as_of_async(
+        &self,
+        from: Currency,
+        to: Currency,
+        as_of: chrono::NaiveDate,
+    ) -> Result<Option<ExchangeRate>> {
+        if from == to {
+            let now = Utc::now();
+            return Ok(Some(ExchangeRate {
+                id: Uuid::nil(),
+                base_currency: from,
+                quote_currency: to,
+                rate: Decimal::ONE,
+                source: "identity".into(),
+                rate_at: now,
+                created_at: now,
+                updated_at: now,
+            }));
+        }
+        let date_str = as_of.to_string();
+        let row = sqlx::query_as::<_, ExchangeRateRow>(
+            "SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
+             FROM (
+                 SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, created_at AS updated_at
+                 FROM exchange_rate_history
+                 WHERE source != 'seed'
+                 UNION ALL
+                 SELECT id, base_currency, quote_currency, rate, source, rate_at, created_at, updated_at
+                 FROM exchange_rates
+                 WHERE source != 'seed'
+             ) r
+             WHERE ((base_currency = $1 AND quote_currency = $2) OR (base_currency = $2 AND quote_currency = $1))
+               AND substr(CAST(rate_at AS TEXT), 1, 10) <= $3
+             ORDER BY rate_at DESC, created_at DESC, id DESC
+             LIMIT 1",
+        )
+        .bind(from.code())
+        .bind(to.code())
+        .bind(&date_str)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_db_error)?;
+        match row {
+            Some(row) => {
+                let mut r = Self::row_to_exchange_rate(row)?;
+                if r.base_currency == to && r.quote_currency == from {
+                    if r.rate.is_zero() {
+                        return Ok(None);
+                    }
+                    r.base_currency = from;
+                    r.quote_currency = to;
+                    r.rate = Decimal::ONE / r.rate;
+                }
+                Ok(Some(r))
+            }
+            None => Ok(None),
+        }
     }
 
     pub(super) async fn delete_rate_in_tx(
@@ -479,6 +579,11 @@ impl PgCurrencyRepository {
         let mut results = Vec::with_capacity(rates.len());
 
         for input in &rates {
+            if input.rate <= Decimal::ZERO {
+                return Err(CommerceError::ValidationError(
+                    "Exchange rate must be positive".into(),
+                ));
+            }
             let id = Uuid::new_v4();
             let now = Utc::now();
             let source = input.source.clone().unwrap_or_else(|| "manual".into());
@@ -671,6 +776,19 @@ impl CurrencyRepository for PgCurrencyRepository {
 
     fn set_rate(&self, input: SetExchangeRate) -> Result<ExchangeRate> {
         super::block_on(self.set_rate_async(input))
+    }
+
+    fn set_rate_at(&self, input: SetExchangeRate, rate_at: DateTime<Utc>) -> Result<ExchangeRate> {
+        super::block_on(self.set_rate_at_async(input, rate_at))
+    }
+
+    fn get_rate_as_of(
+        &self,
+        from: Currency,
+        to: Currency,
+        as_of: chrono::NaiveDate,
+    ) -> Result<Option<ExchangeRate>> {
+        super::block_on(self.get_rate_as_of_async(from, to, as_of))
     }
 
     fn set_rates(&self, rates: Vec<SetExchangeRate>) -> Result<Vec<ExchangeRate>> {

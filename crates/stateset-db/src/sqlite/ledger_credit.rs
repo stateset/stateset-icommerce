@@ -16,7 +16,8 @@ pub(super) fn post(tx: &rusqlite::Transaction<'_>, id: Uuid) -> rusqlite::Result
             id,
         )?
     {
-        return Ok(existing);
+        return crate::rules::general_ledger::ensure_auto_post_reusable(existing)
+            .map_err(super::bins::smuggle);
     }
     let config =
         super::general_ledger::SqliteGeneralLedgerRepository::get_auto_posting_config_with_conn(
@@ -66,15 +67,32 @@ pub(super) fn post(tx: &rusqlite::Transaction<'_>, id: Uuid) -> rusqlite::Result
         lines = crate::ledger_posting::credit_memo_lines(&original_entry, amount)
             .map_err(super::bins::smuggle)?;
         let credited = tx.query_row("SELECT decimal_sum(amount) FROM ar_credit_memos WHERE original_invoice_id = ?1 AND status != 'voided'",[invoice.to_string()],|r| super::parse_decimal_row(&r.get::<_,String>(0)?,"credit_memo","amount"))?;
+        let cancelled_deferred: rust_decimal::Decimal = tx.query_row(
+            "SELECT decimal_sum(e.total_debits) FROM gl_journal_entries e
+             JOIN revenue_contracts c ON c.id = e.source_document_id
+             WHERE c.invoice_id = ?1
+               AND e.source_document_type = 'revenue_contract_cancellation'
+               AND e.status = 'posted'",
+            [invoice.to_string()],
+            |r| {
+                super::parse_decimal_row(
+                    &r.get::<_, String>(0)?,
+                    "credit_memo",
+                    "cancelled_deferred",
+                )
+            },
+        )?;
         let original_total: rust_decimal::Decimal =
             original_entry.lines.iter().filter_map(|line| line.transaction_debit_amount).sum();
-        if credited > original_total {
-            return Err(invalid("Total credit memos exceed the original invoice value"));
+        if credited + cancelled_deferred > original_total {
+            return Err(invalid(
+                "Total credit memos and contract cancellations exceed the original invoice value",
+            ));
         }
 
         let deferred = tx
             .query_row(
-                "SELECT id FROM revenue_contracts WHERE invoice_id = ?1 LIMIT 1",
+                "SELECT id FROM revenue_contracts WHERE invoice_id = ?1 AND status != 'cancelled' LIMIT 1",
                 rusqlite::params![(invoice).to_string()],
                 |r| super::parse_uuid_row(&r.get::<_, String>(0)?, "stock", "id"),
             )

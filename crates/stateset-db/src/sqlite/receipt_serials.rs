@@ -13,11 +13,19 @@ pub(super) fn register(
     received_by: Option<&str>,
     now: &str,
 ) -> DbResult<Option<String>> {
-    let (sku, previous_lot, previous_serials, previous_quantity) = tx.query_row("SELECT sku, lot_number, serial_numbers, received_quantity FROM receipt_items WHERE id = ?1", rusqlite::params![(line.receipt_item_id).to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, super::parse_decimal_row(&r.get::<_, String>(3)?, "stock", "quantity")?)))?;
+    let (sku, previous_lot, previous_serials, previous_quantity, previous_rejected) = tx.query_row("SELECT sku, lot_number, serial_numbers, received_quantity, rejected_quantity FROM receipt_items WHERE id = ?1", rusqlite::params![(line.receipt_item_id).to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, super::parse_decimal_row(&r.get::<_, String>(3)?, "stock", "quantity")?, super::parse_decimal_row(&r.get::<_, String>(4)?, "stock", "quantity")?)))?;
+    let previous_accepted = (previous_quantity - previous_rejected).max(Decimal::ZERO);
+    let accepted_qty = line.quantity_received - line.quantity_rejected.unwrap_or(Decimal::ZERO);
     if previous_quantity > Decimal::ZERO
         && line.lot_number.as_ref().is_some_and(|lot| Some(lot) != previous_lot.as_ref())
     {
         return Err(invalid("A partially received line cannot change lot identity"));
+    }
+    if accepted_qty.is_zero() {
+        if line.serial_numbers.as_ref().is_some_and(|s| !s.is_empty()) {
+            return Err(invalid("Rejected units cannot be registered as available serials"));
+        }
+        return Ok(None);
     }
     let Some(serials) = line.serial_numbers.as_ref() else {
         if previous_serials.is_some() {
@@ -25,13 +33,15 @@ pub(super) fn register(
         }
         return Ok(None);
     };
-    if previous_quantity > Decimal::ZERO && previous_serials.is_none() {
+    if previous_accepted > Decimal::ZERO && previous_serials.is_none() {
         return Err(invalid(
             "Cannot add serial tracking after nonserialized quantities were received",
         ));
     }
-    if serials.is_empty() || Decimal::from(serials.len() as u64) != line.quantity_received {
-        return Err(invalid("Received serial count must equal the received quantity"));
+    if serials.is_empty() || Decimal::from(serials.len() as u64) != accepted_qty {
+        return Err(invalid(
+            "Received serial count must equal the accepted (received minus rejected) quantity",
+        ));
     }
     let mut unique = std::collections::HashSet::new();
     for serial in serials {

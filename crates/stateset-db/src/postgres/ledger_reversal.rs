@@ -30,6 +30,7 @@ return Err(invalid("Journal entry already has a reversal"));
         .map_err(map_db_error)?;
     let entry =
         super::general_ledger::PgGeneralLedgerRepository::load_journal_entry_tx(tx, id).await?;
+    crate::rules::general_ledger::guard_manual_mutation(&entry, "reverse", allow_existing)?;
     if !matches!(entry.status, JournalEntryStatus::Posted | JournalEntryStatus::Reversed) {
         return Err(invalid("Can only reverse posted journal entries"));
     }

@@ -12,12 +12,13 @@ fn conflict(s: &str) -> CommerceError {
 }
 pub(super) async fn apply_payment(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &sqlx::PgPool,
     input: &ApplyPaymentToInvoices,
 ) -> DbResult<Vec<ArPaymentApplication>> {
     if input.applications.is_empty() {
         return Ok(Vec::new());
     }
-    let (amount, refunded, status, customer, currency) = sqlx::query_as::<_, (Decimal, Decimal, String, Option<Uuid>, String)>("SELECT amount,amount_refunded,status,customer_id,currency FROM payments WHERE id=$1 FOR UPDATE").bind(input.payment_id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
+    let (amount, refunded, status, customer, currency, payment_date_str) = sqlx::query_as::<_, (Decimal, Decimal, String, Option<Uuid>, String, String)>("SELECT amount,amount_refunded,status,customer_id,currency,substr(CAST(COALESCE(paid_at, created_at) AS TEXT),1,10) FROM payments WHERE id=$1 FOR UPDATE").bind(input.payment_id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
     if !matches!(status.as_str(), "completed" | "partially_refunded") {
         return Err(conflict("Only successfully captured funds can be applied to invoices"));
     }
@@ -52,8 +53,14 @@ pub(super) async fn apply_payment(
     ordered.sort_by_key(|(_, app)| app.invoice_id);
     let now = chrono::Utc::now();
     let mut result = Vec::new();
+    let base_currency = super::ledger_fx::base_currency(tx).await?;
+    let pay_currency: CurrencyCode =
+        currency.parse().map_err(|_| invalid("Invalid payment currency"))?;
+    let active_gl_config =
+        super::general_ledger::PgGeneralLedgerRepository::get_auto_posting_config_tx(tx).await?;
+    let gl_repo = super::general_ledger::PgGeneralLedgerRepository::new(pool.clone());
     for (index, app) in ordered {
-        let (owner, status, denomination, due) = sqlx::query_as::<_, (Uuid, String, String, Decimal)>("SELECT customer_id,status,currency,balance_due FROM invoices WHERE id=$1 FOR UPDATE").bind(app.invoice_id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
+        let (owner, status, denomination, due, invoice_date_str) = sqlx::query_as::<_, (Uuid, String, String, Decimal, String)>("SELECT customer_id,status,currency,balance_due,substr(CAST(invoice_date AS TEXT),1,10) FROM invoices WHERE id=$1 FOR UPDATE").bind(app.invoice_id).fetch_one(tx.as_mut()).await.map_err(map_db_error)?;
         if !matches!(status.as_str(), "sent" | "viewed" | "partially_paid" | "overdue" | "disputed")
         {
             return Err(conflict(&format!(
@@ -77,6 +84,50 @@ pub(super) async fn apply_payment(
             app.invoice_id,
         )
         .await?;
+        if let Some(ref config) = active_gl_config
+            && pay_currency != base_currency
+        {
+            let base_precision: Currency = base_currency
+                .as_str()
+                .parse()
+                .map_err(|_| invalid("Unsupported base currency precision"))?;
+            let places = u32::from(base_precision.decimal_places());
+            let inv_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "invoice",
+                app.invoice_id,
+                pay_currency,
+                base_currency,
+                &invoice_date_str,
+            )
+            .await?;
+            let pay_rate = super::ledger_fx::frozen_or_as_of_rate(
+                tx,
+                "payment",
+                input.payment_id,
+                pay_currency,
+                base_currency,
+                &payment_date_str,
+            )
+            .await?;
+            let inv_base = (app.amount * inv_rate).round_dp(places);
+            let pay_base = (app.amount * pay_rate).round_dp(places);
+            let ar_delta_debit = pay_base - inv_base;
+            let entry_date =
+                payment_date_str.parse::<chrono::NaiveDate>().unwrap_or_else(|_| now.date_naive());
+            super::ledger_fx::post_realized_fx(
+                tx,
+                &gl_repo,
+                "ar_fx_settlement",
+                id,
+                entry_date,
+                config.accounts_receivable_account_id,
+                pay_currency,
+                ar_delta_debit,
+                format!("Realized FX on AR payment application {id}"),
+            )
+            .await?;
+        }
         let invoice_str = app.invoice_id.to_string();
         super::kernel_outbox::record_outbox_fact(
             tx.as_mut(),
@@ -110,6 +161,7 @@ pub(super) async fn apply_payment(
 }
 pub(super) async fn unapply_payment(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &sqlx::PgPool,
     application_id: Uuid,
 ) -> DbResult<()> {
     let (payment_id, invoice_id) = sqlx::query_as::<_, (Uuid, Uuid)>(
@@ -154,6 +206,15 @@ pub(super) async fn unapply_payment(
     }
     super::accounts_receivable::PgAccountsReceivableRepository::recalculate_invoice_tx(
         tx, invoice_id,
+    )
+    .await?;
+    let gl_repo = super::general_ledger::PgGeneralLedgerRepository::new(pool.clone());
+    super::ledger_reversal::reverse_source(
+        tx,
+        &gl_repo,
+        "ar_fx_settlement",
+        application_id,
+        chrono::Utc::now().date_naive(),
     )
     .await?;
     let invoice_str = invoice_id.to_string();

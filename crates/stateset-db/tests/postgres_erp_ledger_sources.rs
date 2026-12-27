@@ -69,7 +69,14 @@ async fn source_posting_race(db: &stateset_db::PostgresDatabase) {
         })
         .await
         .unwrap();
-    db.invoices().send_async(invoice.id.into()).await.unwrap();
+    // Mark the invoice sent out-of-band (before GL auto-posting) so this race
+    // tests `auto_post_invoice_async` contending against a concurrent void on
+    // the same invoice row lock.
+    sqlx::query("UPDATE invoices SET status = 'sent' WHERE id = $1")
+        .bind(invoice.id.into_uuid())
+        .execute(db.pool())
+        .await
+        .unwrap();
     let mut voiding = db.pool().begin().await.unwrap();
     let pid: i32 =
         sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(voiding.as_mut()).await.unwrap();

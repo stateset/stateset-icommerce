@@ -84,9 +84,10 @@ pub mod store;
 
 // Re-exports for convenience
 pub use builtins::{
-    BillingTickJob, EventRetentionJob, FnReservationSweeper, FnTraceabilitySweeper,
-    LowStockAlertJob, ReservationSweepJob, ReservationSweeper, SubscriptionRenewalJob,
-    TraceabilitySweepJob, TraceabilitySweeper, WebhookRetryJob,
+    BillingTickJob, EventRetentionJob, FnReservationSweeper, FnSubscriptionBiller,
+    FnTraceabilitySweeper, LowStockAlertJob, ReservationSweepJob, ReservationSweeper,
+    SubscriptionBiller, SubscriptionRenewalJob, TraceabilitySweepJob, TraceabilitySweeper,
+    WebhookRetryJob,
 };
 pub use context::JobContext;
 pub use error::JobError;

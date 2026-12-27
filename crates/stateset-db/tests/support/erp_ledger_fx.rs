@@ -106,9 +106,36 @@ pub(crate) fn ledger_fx(db: &dyn Database, correct_february_rate: impl Fn(&str))
     );
     assert_eq!(first.id, gl.auto_post_invoice(invoice1.id).unwrap().id);
 
-    // Future activity is present before historical revaluation is requested.
-    let invoice2 = invoice("2026-03-15", CurrencyCode::EUR);
-    let future = gl.auto_post_invoice(invoice2.id).unwrap();
+    // Direct void or reversal of an invoice-linked journal entry must be refused
+    // so GL cannot silently drift from live subledger documents.
+    assert!(
+        matches!(
+            gl.reverse_journal_entry(first.id, date("2026-04-10")),
+            Err(CommerceError::Conflict(_))
+        ),
+        "Direct reversal of invoice-linked journal entry must be rejected"
+    );
+    assert!(
+        matches!(gl.void_journal_entry(first.id), Err(CommerceError::Conflict(_))),
+        "Direct void of invoice-linked journal entry must be rejected"
+    );
+
+    // Future manual foreign activity is present before historical revaluation is requested.
+    let future = gl
+        .create_journal_entry(CreateJournalEntry {
+            entry_date: date("2026-03-15"),
+            entry_type: Some(JournalEntryType::Standard),
+            description: "Manual EUR accrual".into(),
+            lines: vec![
+                CreateJournalEntryLine::debit(account("1100"), dec!(1000), None),
+                CreateJournalEntryLine::credit(account("4010"), dec!(1000), None),
+            ],
+            source_document_type: None,
+            source_document_id: None,
+            auto_post: Some(true),
+            fx: Some(JournalEntryFx { currency: CurrencyCode::EUR, rate: dec!(1.8) }),
+        })
+        .unwrap();
     assert_eq!(future.total_debits, dec!(1800));
     let unchanged = gl.revalue(date("2026-01-31"), None).unwrap();
     assert_eq!(unchanged.total_unrealized_gain_loss, dec!(0));
@@ -137,7 +164,7 @@ pub(crate) fn ledger_fx(db: &dyn Database, correct_february_rate: impl Fn(&str))
     assert_eq!(retry.total_unrealized_gain_loss, dec!(100));
     assert_eq!(gl.get_account(account("1100")).unwrap().unwrap().current_balance, dec!(3100));
 
-    // Reversal uses the original 1.8 rate even though April's market rate is 2.
+    // Reversal of a manual foreign entry uses the original 1.8 rate even though April's market rate is 2.
     let reversed = gl.reverse_journal_entry(future.id, date("2026-04-10")).unwrap();
     assert_eq!(reversed.total_debits, dec!(1800));
     assert!(reversed.lines.iter().all(|line| line.exchange_rate == Some(dec!(1.8))));
@@ -155,8 +182,25 @@ pub(crate) fn ledger_fx(db: &dyn Database, correct_february_rate: impl Fn(&str))
     assert_eq!(april.total_unrealized_gain_loss, dec!(200));
     assert!(gl.get_trial_balance(date("2026-04-30")).unwrap().is_balanced);
 
-    // No rate may be borrowed from the future when a document predates history.
-    let unknown = invoice("2026-01-10", CurrencyCode::GBP);
+    // No rate may be borrowed from the future when a document predates history:
+    // sending the invoice must refuse atomically without posting or leaving it Sent.
+    let unknown = db
+        .invoices()
+        .create(CreateInvoice {
+            customer_id: customer.id,
+            invoice_date: Some("2026-01-10T12:00:00Z".parse().unwrap()),
+            currency: Some(CurrencyCode::GBP),
+            items: vec![CreateInvoiceItem {
+                description: "Goods".into(),
+                quantity: dec!(1),
+                unit_price: dec!(1000),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(db.invoices().send(unknown.id).is_err());
+    assert_eq!(db.invoices().get(unknown.id).unwrap().unwrap().status, InvoiceStatus::Draft);
     assert!(gl.auto_post_invoice(unknown.id).is_err());
     let count = gl
         .list_journal_entries(JournalEntryFilter {
