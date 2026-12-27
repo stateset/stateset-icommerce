@@ -165,20 +165,15 @@ impl AsyncOrders {
         tracking_number: Option<&str>,
         lines: Option<Vec<ShipmentLineInput>>,
     ) -> Result<Order> {
-        if let Some(order) = self.get(id).await? {
-            match order.status {
-                OrderStatus::Pending => {
-                    self.update_status(id, OrderStatus::Confirmed).await?;
-                    self.update_status(id, OrderStatus::Processing).await?;
-                }
-                OrderStatus::Confirmed => {
-                    self.update_status(id, OrderStatus::Processing).await?;
-                }
-                _ => {}
-            }
-        }
-        let tracking_number = tracking_number.map(|s| s.to_string());
-        self.db.orders().ship_async(id, ShipOrder { tracking_number, lines }).await
+        let tracking_number = tracking_number.map(str::to_owned);
+        let (_history, updated) = self
+            .db
+            .orders()
+            .ship_with_progression_async(id, ShipOrder { tracking_number, lines })
+            .await?;
+        #[cfg(feature = "events")]
+        crate::orders::emit_shipping_events(&self.event_system, &_history, &updated);
+        Ok(updated)
     }
 
     /// Mark an order as delivered.

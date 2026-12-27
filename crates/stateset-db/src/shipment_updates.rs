@@ -1,9 +1,20 @@
 //! Shared shipment validation and mutation semantics.
 use chrono::{DateTime, SubsecRound, Utc};
 use stateset_core::{
-    AddShipmentEvent, CommerceError, CreateShipment, CreateShipmentItem, Result, Shipment,
-    ShipmentEvent, ShipmentItem, ShipmentStatus, UpdateShipment,
+    AddShipmentEvent, CommerceError, CreateShipment, CreateShipmentItem, OrderStatus, Result,
+    Shipment, ShipmentEvent, ShipmentItem, ShipmentStatus, UpdateOrder, UpdateShipment,
 };
+
+/// Only the embedded shipping shortcut advances orders automatically.
+/// Derive the steps from the locked row and run them in the shipment transaction.
+pub(crate) fn order_preparation(status: OrderStatus) -> impl Iterator<Item = UpdateOrder> {
+    let steps: &[OrderStatus] = match status {
+        OrderStatus::Pending => &[OrderStatus::Confirmed, OrderStatus::Processing],
+        OrderStatus::Confirmed => &[OrderStatus::Processing],
+        _ => &[],
+    };
+    steps.iter().map(|&status| UpdateOrder { status: Some(status), ..Default::default() })
+}
 
 /// Prepare an append with the parent locked. Carrier observations may arrive after
 /// cancellation or delivery; recording history never infers a lifecycle transition.

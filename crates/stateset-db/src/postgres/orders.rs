@@ -1101,12 +1101,12 @@ impl PgOrderRepository {
         Ok((status, customer_id))
     }
 
-    /// Load an order with its lines on the caller's transaction.
+    /// Lock the order before reading its lines or planning a shipment.
     async fn load_order_in_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
     ) -> Result<Order> {
-        let row = sqlx::query_as::<_, OrderRow>("SELECT * FROM orders WHERE id = $1")
+        let row = sqlx::query_as::<_, OrderRow>("SELECT * FROM orders WHERE id = $1 FOR UPDATE")
             .bind(id)
             .fetch_optional(tx.as_mut())
             .await
@@ -1329,6 +1329,39 @@ impl PgOrderRepository {
             mode,
         )
         .await
+    }
+
+    /// Atomic async counterpart of [`OrderRepository::ship_with_progression`].
+    pub async fn ship_with_progression_async(
+        &self,
+        id: Uuid,
+        input: ShipOrder,
+    ) -> Result<(Vec<Order>, Order)> {
+        let lines = input.lines.as_deref().unwrap_or_default();
+        let mode = if lines.is_empty() { ShipMode::All } else { ShipMode::Lines(lines) };
+        let shipment = UpdateOrder {
+            status: Some(OrderStatus::Shipped),
+            tracking_number: input.tracking_number,
+            ..Default::default()
+        };
+        let mut tx = self.pool.begin().await.map_err(map_db_error)?;
+        let previous = Self::load_order_in_tx(&mut tx, id).await?;
+        let initial = previous.status;
+        let mut history = vec![previous];
+        for step in crate::shipment_updates::order_preparation(initial) {
+            let next = self.apply_update_in_tx(&mut tx, id, &step, ShipMode::None).await?;
+            history.push(next.order);
+        }
+        let outcome = self.apply_update_in_tx(&mut tx, id, &shipment, mode).await?;
+        if let Some(err) = outcome.post_commit_error {
+            // Only standalone expiry bookkeeping may commit on a failed shipment.
+            if history.len() == 1 {
+                tx.commit().await.map_err(map_db_error)?;
+            }
+            return Err(err);
+        }
+        tx.commit().await.map_err(map_db_error)?;
+        Ok((history, outcome.order))
     }
 
     /// Load the order's lines and compute how many units each ships now.
@@ -2246,6 +2279,10 @@ impl OrderRepository for PgOrderRepository {
 
     fn ship(&self, id: OrderId, input: ShipOrder) -> Result<Order> {
         super::block_on(self.ship_async(id.into_uuid(), input))
+    }
+
+    fn ship_with_progression(&self, id: OrderId, input: ShipOrder) -> Result<(Vec<Order>, Order)> {
+        super::block_on(self.ship_with_progression_async(id.into_uuid(), input))
     }
 
     fn list(&self, filter: OrderFilter) -> Result<Vec<Order>> {

@@ -313,26 +313,11 @@ impl Orders {
         lines: Option<Vec<ShipmentLineInput>>,
     ) -> Result<Order> {
         tracing::info!("shipping order");
-        if let Some(order) = self.get(id)? {
-            match order.status {
-                OrderStatus::Pending => {
-                    self.update_status(id, OrderStatus::Confirmed)?;
-                    self.update_status(id, OrderStatus::Processing)?;
-                }
-                OrderStatus::Confirmed => {
-                    self.update_status(id, OrderStatus::Processing)?;
-                }
-                _ => {}
-            }
-        }
+        let tracking_number = tracking_number.map(str::to_owned);
+        let (_history, updated) =
+            self.db.orders().ship_with_progression(id, ShipOrder { tracking_number, lines })?;
         #[cfg(feature = "events")]
-        let previous = self.get(id)?;
-        let tracking_number = tracking_number.map(std::string::ToString::to_string);
-        let updated = self.db.orders().ship(id, ShipOrder { tracking_number, lines })?;
-        #[cfg(feature = "events")]
-        if let Some(previous) = previous {
-            self.emit_order_change_events(&previous, &updated);
-        }
+        emit_shipping_events(&self.event_system, &_history, &updated);
         Ok(updated)
     }
 
@@ -341,6 +326,17 @@ impl Orders {
     pub fn deliver(&self, id: OrderId) -> Result<Order> {
         tracing::info!("marking order as delivered");
         self.update_status(id, OrderStatus::Delivered)
+    }
+}
+
+/// Publish the actual transition sequence only once the shipment has committed.
+#[cfg(feature = "events")]
+pub(crate) fn emit_shipping_events(events: &EventSystem, history: &[Order], updated: &Order) {
+    let successors = history.iter().skip(1).chain(std::iter::once(updated));
+    for (before, after) in history.iter().zip(successors) {
+        for event in order_change_events(before, after) {
+            events.emit(event);
+        }
     }
 }
 
