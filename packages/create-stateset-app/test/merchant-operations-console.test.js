@@ -113,14 +113,15 @@ describe('merchant operations control plane', () => {
     assert.equal(cancelled.order.status, 'cancelled');
 
     // 3. Preview-by-default inventory adjustment
+    // order1 (qty 2) shipped above and atomically deducted physical stock (20 -> 18).
     const invPreview = await operateInventory(commerce, 'SENS-001', 5, 'Restock', false);
     assert.equal(invPreview.mode, 'preview');
-    assert.equal(invPreview.currentOnHand, '20');
-    assert.equal((await commerce.inventory.getStock('SENS-001')).totalOnHand, '20');
+    assert.equal(invPreview.currentOnHand, '18');
+    assert.equal((await commerce.inventory.getStock('SENS-001')).totalOnHand, '18');
 
     const invApplied = await operateInventory(commerce, 'SENS-001', 5, 'Restock', true);
     assert.equal(invApplied.mode, 'applied');
-    assert.equal(invApplied.stock.onHand, '25');
+    assert.equal(invApplied.stock.onHand, '23');
 
     await assert.rejects(
       () => operateInventory(commerce, 'SENS-001', 0, 'Zero invalid', true),

@@ -35,18 +35,18 @@ async function main() {
   console.log('\n2. Creating products...');
   const widget = await commerce.products.create({
     name: 'Premium Widget',
-    sku: 'WIDGET-001',
-    price: 29.99,
-    description: 'A high-quality widget for all your needs'
+    description: 'A high-quality widget for all your needs',
+    variants: [{ sku: 'WIDGET-001', name: 'Standard', price: 29.99 }]
   });
+  await commerce.products.activate(widget.id);
   console.log(`   Created product: ${widget.name} (${widget.slug})`);
 
   const gadget = await commerce.products.create({
     name: 'Super Gadget',
-    sku: 'GADGET-001',
-    price: 49.99,
-    description: 'An amazing gadget'
+    description: 'An amazing gadget',
+    variants: [{ sku: 'GADGET-001', name: 'Standard', price: 49.99 }]
   });
+  await commerce.products.activate(gadget.id);
   console.log(`   Created product: ${gadget.name} (${gadget.slug})`);
 
   // 3. Create inventory
@@ -100,12 +100,7 @@ async function main() {
   let updatedOrder = await commerce.orders.updateStatus(order.id, 'confirmed');
   console.log(`   Order status: ${updatedOrder.status}`);
 
-  // Adjust inventory (fulfill)
-  await commerce.inventory.adjust('WIDGET-001', -2, 'Order fulfillment');
-  await commerce.inventory.adjust('GADGET-001', -1, 'Order fulfillment');
-  console.log('   Inventory adjusted');
-
-  // Ship the order
+  // Ship the order (atomically confirms reservations and deducts physical stock)
   updatedOrder = await commerce.orders.ship(order.id, 'TRACK123456');
   console.log(`   Order shipped with tracking: ${updatedOrder.trackingNumber}`);
 
@@ -119,7 +114,7 @@ async function main() {
 
   // 7. Analytics
   console.log('\n7. Analytics...');
-  const salesSummary = await commerce.analytics.getSalesSummary('today');
+  const salesSummary = await commerce.analytics.salesSummary({ period: 'today' });
   console.log(`   Revenue: $${salesSummary.totalRevenue}`);
   console.log(`   Orders: ${salesSummary.orderCount}`);
   console.log(`   AOV: $${salesSummary.averageOrderValue}`);

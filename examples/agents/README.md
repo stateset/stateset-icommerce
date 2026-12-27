@@ -17,6 +17,7 @@ prompt, not by the framework.
 | `langchain-guardrails.mjs` | LangChain structured tools (`createLangChainTools`) |
 | `openai-guardrails.mjs` | OpenAI Responses/Agents tool calls (`executeOpenAIToolCall`) |
 | `custom-runtime-guardrails.mjs` | Generic descriptors for any agent loop, incl. Claude Agent SDK (`createToolDescriptors`) |
+| `../python/guardrails_quickstart.py` | Python Trust Kernel guardrails + balanced double-entry GL + offline `KernelAudit` tamper check |
 
 ```bash
 node examples/agents/vercel-ai-guardrails.mjs

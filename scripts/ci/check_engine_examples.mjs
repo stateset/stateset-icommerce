@@ -57,6 +57,26 @@ function validateDocumentedRepoPaths() {
   );
 }
 
+function runScriptOk(bin, relativeExamplePath, expectedSubstring) {
+  const examplePath = path.join(rootDir, relativeExamplePath);
+  const run = spawnSync(bin, [examplePath], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    env: process.env,
+  });
+  assert.equal(
+    run.status,
+    0,
+    `Example ${relativeExamplePath} should succeed.\n${run.stderr || run.stdout}`,
+  );
+  if (expectedSubstring) {
+    assert.ok(
+      run.stdout.includes(expectedSubstring),
+      `Example ${relativeExamplePath} stdout should include ${JSON.stringify(expectedSubstring)}.\n${run.stdout}`,
+    );
+  }
+}
+
 function runNodeExample(relativeExamplePath, args = []) {
   const examplePath = path.join(rootDir, relativeExamplePath);
   const run = spawnSync(process.execPath, [examplePath, ...args], {
@@ -218,10 +238,19 @@ if (!pythonOnly) {
       `${guardrails} should execute the legitimate refund.`,
     );
   }
+
+  runScriptOk(process.execPath, 'examples/node/basic_usage.js', '98 available');
+  runScriptOk(process.execPath, 'examples/node/01_getting_started.js', '73 available');
 }
 
 if (!jsOnly) {
   const pythonBin = resolvePythonBin();
+  runScriptOk(pythonBin, 'examples/python/basic_usage.py', '98.0 available');
+  runScriptOk(
+    pythonBin,
+    'examples/python/guardrails_quickstart.py',
+    'commerce.refund.exceeds_captured',
+  );
   const pythonAgentToolkit = runPythonExample(pythonBin, 'examples/python/agent_toolkit.py');
   assert.ok(
     pythonAgentToolkit.toolCount >= 1,

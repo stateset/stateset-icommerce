@@ -39,6 +39,8 @@ fi
   "$PYTHON_BINDINGS_DIR/python/stateset_embedded/autogen.py" \
   "$PYTHON_BINDINGS_DIR/python/stateset_embedded/openai.py" \
   "$PYTHON_BINDINGS_DIR/python/stateset_embedded/generic.py" \
+  "$ROOT_DIR/examples/python/basic_usage.py" \
+  "$ROOT_DIR/examples/python/guardrails_quickstart.py" \
   "$ROOT_DIR/examples/python/embedded_runtime.py" \
   "$ROOT_DIR/examples/python/agent_toolkit.py" \
   "$ROOT_DIR/examples/python/openai_tools.py" \
@@ -48,6 +50,8 @@ fi
   "$ROOT_DIR/examples/python/autogen_tools.py" \
   "$ROOT_DIR/examples/python/framework_adapters.py"
 
+"$PYTHON_BIN" "$ROOT_DIR/examples/python/basic_usage.py" >/dev/null
+"$PYTHON_BIN" "$ROOT_DIR/examples/python/guardrails_quickstart.py" >/dev/null
 STATESET_TOOLKIT_QUIET=1 "$PYTHON_BIN" "$ROOT_DIR/examples/python/agent_toolkit.py"
 STATESET_TOOLKIT_QUIET=1 "$PYTHON_BIN" "$ROOT_DIR/examples/python/openai_tools.py"
 STATESET_TOOLKIT_QUIET=1 "$PYTHON_BIN" "$ROOT_DIR/examples/python/generic_tools.py"

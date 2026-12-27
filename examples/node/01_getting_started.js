@@ -160,18 +160,12 @@ async function main() {
   let updatedOrder1 = await commerce.orders.updateStatus(order1.id, 'confirmed');
   console.log(`    ${order1.orderNumber} status: ${updatedOrder1.status}`);
 
-  // Adjust inventory for order 1
-  await commerce.inventory.adjust('TSHIRT-M', -2, 'Order fulfillment');
-  await commerce.inventory.adjust('TSHIRT-L', -1, 'Order fulfillment');
-  console.log(`    Inventory adjusted for ${order1.orderNumber}`);
-
-  // Ship order 1
+  // Ship order 1 (atomically confirms reservations and deducts physical stock)
   updatedOrder1 = await commerce.orders.ship(order1.id, 'UPS123456789');
   console.log(`    ${order1.orderNumber} shipped with tracking: ${updatedOrder1.trackingNumber}`);
 
   // Process order 2
   let updatedOrder2 = await commerce.orders.updateStatus(order2.id, 'confirmed');
-  await commerce.inventory.adjust('MUG-001', -4, 'Order fulfillment');
   updatedOrder2 = await commerce.orders.ship(order2.id, 'FEDEX987654321');
   console.log(`    ${order2.orderNumber} shipped with tracking: ${updatedOrder2.trackingNumber}\n`);
 
