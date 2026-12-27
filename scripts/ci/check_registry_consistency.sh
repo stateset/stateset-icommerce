@@ -137,7 +137,44 @@ check() {
 
 echo "==> Expected release version: ${expected}"
 
-for package in '@stateset/cli' '@stateset/embedded' 'create-stateset-app'; do
+# A tag does not imply a successful publish. Record tag failures separately
+# so a registry outage never prompts an operator to replace an existing tag.
+declare -a tag_errors=()
+base="$(git rev-parse -q --verify "refs/tags/v${expected}^{commit}" || true)"
+for tag in "v${expected}" "cli-v${expected}" "py-v${expected}"; do
+  sha="$(git rev-parse -q --verify "refs/tags/${tag}^{commit}" || true)"
+  if [[ -z "$sha" ]]; then
+    tag_errors+=("Missing tag \`${tag}\` (fetch all release tags before checking locally)")
+  elif [[ -n "$base" && "$sha" != "$base" ]]; then
+    tag_errors+=("Tag \`${tag}\` resolves to \`${sha}\`, expected \`${base}\`")
+  fi
+done
+
+# Read the platform list from the release, not the tip of the default branch.
+# Never execute any code from the tagged tree.
+platforms=""
+if [[ -n "$base" ]]; then
+  if ! platforms="$(git show "${base}:bindings/node/package.json" | node -e '
+    const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    const entries = Object.entries(pkg.optionalDependencies ?? {});
+    if (pkg.version !== process.argv[1] || entries.length === 0) process.exit(1);
+    for (const [name, version] of entries) {
+      if (!/^@stateset\/embedded-[a-z0-9-]+$/.test(name) || version !== pkg.version) process.exit(1);
+    }
+    console.log(entries.map(([name]) => name).sort().join("\n"));
+  ' "$expected")"; then
+    tag_errors+=("Cannot verify the tagged native package names and exact versions")
+    platforms=""
+  fi
+fi
+packages=('@stateset/cli' '@stateset/embedded' 'create-stateset-app')
+if [[ -n "$platforms" ]]; then
+  while IFS= read -r package; do
+    packages+=("$package")
+  done <<< "$platforms"
+fi
+
+for package in "${packages[@]}"; do
   published=""
   status=0
   published="$(npm_version "$package")" || status=$?
@@ -149,10 +186,12 @@ status=0
 published="$(json_field 'https://pypi.org/pypi/stateset-embedded/json' 'info.version')" || status=$?
 check "PyPI stateset-embedded" "$published" "$status"
 
-published=""
-status=0
-published="$(json_field 'https://crates.io/api/v1/crates/stateset-embedded' 'crate.max_version')" || status=$?
-check "crates.io stateset-embedded" "$published" "$status"
+for crate in stateset-embedded stateset-sdk; do
+  published=""
+  status=0
+  published="$(json_field "https://crates.io/api/v1/crates/${crate}" 'crate.max_version')" || status=$?
+  check "crates.io ${crate}" "$published" "$status"
+done
 
 mkdir -p "$(dirname "$REPORT_PATH")"
 {
@@ -164,9 +203,12 @@ mkdir -p "$(dirname "$REPORT_PATH")"
   echo '| --- | --- | --- | --- |'
   printf '%s\n' "${rows[@]}"
   echo ''
-  if ((${#drifted[@]} == 0 && ${#unreachable[@]} == 0)); then
+  if ((${#tag_errors[@]} == 0 && ${#drifted[@]} == 0 && ${#unreachable[@]} == 0)); then
     echo "All registries serve ${expected}."
   else
+    for entry in "${tag_errors[@]}"; do
+      echo "- Release: ${entry}"
+    done
     for entry in ${drifted[@]+"${drifted[@]}"}; do
       echo "- Drift: ${entry}"
     done
@@ -175,9 +217,11 @@ mkdir -p "$(dirname "$REPORT_PATH")"
     done
     cat <<'GUIDANCE'
 
-A missing sibling tag is the usual cause: `v*` publishes crates.io, `cli-v*`
-publishes npm and `py-v*` publishes PyPI. Re-cut the release with
-`npm run release:tag -- <version>`, which pushes all three in one push.
+Inspect the release tags and the corresponding Actions runs. If all three
+tags already resolve to the same commit, recover the failed check or missing
+publish job at that commit. Keep release guards enabled and do not move
+existing tags. Retry unreachable registry checks before deciding to publish.
+After publication, verify clean installs and run the strict binding lock check.
 GUIDANCE
   fi
   echo ''
@@ -186,7 +230,7 @@ GUIDANCE
 
 echo "==> Report written to ${REPORT_PATH}"
 
-if ((${#drifted[@]} > 0 || ${#unreachable[@]} > 0)); then
+if ((${#tag_errors[@]} > 0 || ${#drifted[@]} > 0 || ${#unreachable[@]} > 0)); then
   echo "::error::Registry drift detected against ${expected}" >&2
   exit 1
 fi
