@@ -49,10 +49,11 @@ for the release notes.
 |-------|-----------|
 | Rust API (`Commerce`, `AsyncCommerce`) | Stable within major version |
 | Language bindings | Match Rust API version |
-| MCP tool names | Stable once shipped — tools are never renamed, only deprecated |
+| MCP tool names | Stable once shipped (1,227 tools frozen during stabilization) — tools are never renamed, only deprecated |
 | MCP tool schemas | Backward compatible — new optional fields may be added |
-| SQLite schema | Migrations are additive — new tables/columns, never removed |
-| Policy YAML format | Stable within major version |
+| SQLite store-file format | Additive checksum-verified migrations (`001`–`128+`); documented in [Store-File Format Specification (v1)](advanced/store-file-format.md) and guarded by cross-release upgrade tests |
+| Cross-interface semantics | Pinned by `bindings/test-vectors/business-outcomes-v1.json` across Rust, Node, Python, and Governed MCP |
+| Policy YAML / JSON format | Stable within major version |
 | CLI flags | Stable — new flags are added, existing flags are not removed |
 | VES v1.0 wire format | Immutable — versioned protocol, new versions are additive |
 

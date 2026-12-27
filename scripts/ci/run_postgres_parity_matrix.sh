@@ -38,7 +38,7 @@ discover_tests() {
   local names
   names="$(find "${dir}" -maxdepth 1 -name "${include_pattern}.rs" -exec basename {} .rs \; | sort)"
   if [[ -n "${exclude_pattern}" ]]; then
-    names="$(printf '%s\n' "${names}" | grep -v "^${exclude_pattern}$" || true)"
+    names="$(printf '%s\n' "${names}" | grep -Ev "^(${exclude_pattern})$" || true)"
   fi
 
   if [[ -z "${names}" ]]; then
@@ -51,11 +51,14 @@ discover_tests() {
 run_db_postgres() {
   run_cmd cargo test --locked -p stateset-db --no-default-features --features postgres --lib postgres_inventory_transitions_match_lean
   local tests
-  mapfile -t tests < <(discover_tests "${REPO_ROOT}/crates/stateset-db/tests" 'postgres_*' 'postgres_saga.*')
+  mapfile -t tests < <(discover_tests "${REPO_ROOT}/crates/stateset-db/tests" 'postgres_*' 'postgres_saga.*|postgres_schema_parity_gate')
 
   for test_name in "${tests[@]}"; do
     run_cmd cargo test --locked -p stateset-db --no-default-features --features postgres --test "${test_name}"
   done
+
+  # Cross-backend SQLite-vs-PostgreSQL structural schema parity gate requires both features.
+  run_cmd cargo test --locked -p stateset-db --features sqlite,postgres --test postgres_schema_parity_gate
 }
 
 run_db_postgres_saga() {

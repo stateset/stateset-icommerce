@@ -11,8 +11,12 @@
 
 ## 10-Second Proof & Instant Onboarding (Zero API Keys)
 
-- Live proof + benchmark + rogue-agent defense + 1¢ tamper catch:
+- Live proof + benchmark + rogue-agent defense + balanced GL journal entry + 1¢ tamper catch:
   `npx -y -p @stateset/cli stateset-demo`
+- Reproducible local throughput + crash-recovery benchmark (idempotent replay, atomic rollback, cold-restart recovery):
+  `node examples/benchmarks/laptop-bench.mjs --quick`
+- Public 4-surface behavioral conformance suite (Rust, Node, Governed MCP, Python):
+  `./scripts/ci/run_cross_interface_conformance.sh`
 - Auto-install MCP into Cursor, Claude Desktop, VS Code, Windsurf, Claude Code, Codex (preview-only default; add `--apply` to write):
   `npx -y -p @stateset/cli stateset-install-mcp --all`
 - Boot local Streamable HTTP MCP (2026-07-28) + Studio UI:
@@ -50,6 +54,8 @@
 - [Tool catalog](https://github.com/stateset/stateset-icommerce/blob/master/cli/docs/TOOLS.md): generated list of every MCP tool, stability tier, and schema
 - [Rust API](https://docs.rs/stateset-sdk): crate docs on docs.rs
 - [Money contract](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/advanced/money.md): exact-decimal storage and enforced invariants
+- [Store-file format (v1)](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/advanced/store-file-format.md): single-file SQLite container, additive checksum-verified migrations, and cross-release upgrade guarantees
+- [Production 3PL deployment profile](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/guides/3pl-deployment-profile.md): least-privilege strict Trust Kernel profile for DCL / Capacity split-box fulfillment
 - [Trust foundation](https://github.com/stateset/stateset-icommerce/blob/master/docs/src/trust-foundation.md): verifiability, audit, and explicit security gap inventory
 
 ## Optional

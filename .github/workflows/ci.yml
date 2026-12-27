@@ -656,9 +656,13 @@ jobs:
       - name: Cross-binding parity (Node)
         # Verifies the Node napi binding produces byte-identical canonical-JSON,
         # payload-plain-hash and merkle-root output to Rust ground truth for
-        # every vector in `bindings/test-vectors/v1.json`.
-        working-directory: bindings/node
-        run: node --test test/cross-binding-vectors.js
+        # every vector in `bindings/test-vectors/v1.json`, plus shared
+        # business-outcomes conformance (`business-outcomes-v1.json`), recovery
+        # benchmarks, and the 10-second live demo self-test.
+        run: |
+          node --test bindings/node/test/cross-binding-vectors.js bindings/node/test/business-outcomes-conformance.js
+          node examples/benchmarks/laptop-bench.mjs --quick
+          node cli/bin/stateset-demo.js --self-test
 
       - name: CNSA 2.0 & dual-family PQ hard finality conformance gate
         # Verifies end-to-end strict CNSA 2.0 commerce proofs, signed checkpoints,
@@ -713,10 +717,10 @@ jobs:
       - name: Cross-binding parity (Python)
         # Verifies the PyO3 binding produces byte-identical canonical-JSON,
         # payload-plain-hash and merkle-root output to Rust ground truth for
-        # every vector in `bindings/test-vectors/v1.json`. The wheel is
-        # already installed by the previous step.
+        # every vector in `bindings/test-vectors/v1.json`, plus shared
+        # transactional business-outcomes conformance (`business-outcomes-v1.json`).
         working-directory: bindings/python
-        run: python -m pytest tests/test_cross_binding_vectors.py -v
+        run: python -m pytest tests/test_cross_binding_vectors.py tests/test_business_outcomes_conformance.py -v
 
       - name: Embedded engine examples (Python)
         # `check_engine_examples.mjs` has supported --python-only since it was
@@ -883,6 +887,10 @@ jobs:
       - name: Typecheck (Supported Surface)
         working-directory: cli
         run: npm run typecheck:supported
+
+      - name: Governed MCP conformance & 3PL profile certification
+        working-directory: cli
+        run: node --test test/unit/business-outcomes-mcp-conformance.test.js test/unit/3pl-deployment-profile.test.js
 
       # Runs the suite once, with coverage, and enforces the floor that used to
       # live in coverage.yml's duplicate `cli-coverage` job.

@@ -140,6 +140,7 @@
 - [Logging & Debugging](guides/logging.md)
 - [Testing Strategy](advanced/testing.md)
 - [Database Schema](advanced/database-schema.md)
+- [Store-File Format Specification (v1)](advanced/store-file-format.md)
 - [Money: Storage & Arithmetic](advanced/money.md)
 - [Commerce Invariants](advanced/invariants.md)
 - [Compliance & Audit](advanced/compliance.md)

@@ -54,7 +54,23 @@ npx -y -p @stateset/cli stateset-migrate shopify --from ./shopify-export --db ./
 - **Rust:** `cargo add stateset-sdk --features full` → `let commerce = Commerce::new("store.db")?;`
 - **Agent Frameworks:** `@stateset/embedded/openai`, `@stateset/embedded/vercel-ai`, `@stateset/embedded/langchain`, `@stateset/embedded/generic`, or `pip install "stateset-embedded[agents]"`.
 
-### 6. Verify Exported Receipts Offline in CI or Air-Gapped Environments
+### 6. Deploy Least-Privilege 3PL Fulfillment (DCL / Capacity Profile)
 ```bash
+npx -y -p @stateset/cli stateset-mcp \
+  --db ./warehouse.db \
+  --profile operations \
+  --apply \
+  --kernel-policy ./kernel/examples/3pl-fulfillment-policy.json \
+  --kernel-principal ./kernel/examples/3pl-fulfillment-principal.json \
+  --kernel-store-id store:warehouse-west
+```
+Supports per-line partial fulfillment (`ship_order` with `lines: [{ orderItemId, quantity }]`), single-transaction over-shipment rollback, and kernel-enforced denial of financial mutations (`payments.*`, refunds).
+
+### 7. Verify Exported Receipts Offline & Run 4-Surface Conformance
+```bash
+# Offline audit bundle verification (zero dependencies)
 npx -y -p @stateset/cli stateset-verify --bundle ./audit-bundle.json --pin ./pinned-checkpoint.json
+
+# Cross-interface conformance across Rust, Node, Governed MCP, and Python
+./scripts/ci/run_cross_interface_conformance.sh
 ```
