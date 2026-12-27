@@ -60,6 +60,22 @@ The request contains `tool`, `scope`, `command_id`, `idempotency_key`, `args` an
 
 An external operation registration exposes a single reviewed tool. It receives the validated arguments and dispatch identity and must return `{confirmed:true, reference, result}` only after checking authoritative state. A queued request, missing record or failed call cannot confirm a completed transfer. Unregistered commands, an unavailable receiver, a scope mismatch or an invalid signature cannot produce successful receipts. Unknown outcomes retain their claim across restarts. The native receipt carries a public reference and digests. Keep end-user details out of provider references.
 
+### Recovering a Stripe capture or refund
+
+Use a persistent rail store per account and store. The default in-memory store loses recovery records when the process stops. Keep the underlying commerce database, the rail store and the host dispatch log together across restarts.
+
+The rail supports full captures and partial or full refunds. It rejects a partial capture before dispatch because the native payment record would mark the full authorization as paid. For a remaining-balance refund, omit the amount on every retry. Switching between an explicit amount and an omitted amount changes the request.
+
+| Recorded outcome | Recovery behavior |
+| --- | --- |
+| Completed operation | The original key and request return the stored response, including the original amount. |
+| Provider success recorded, local work interrupted | Repeating the same rail request resumes local payment and journal writes using the original provider IDs. |
+| Provider object pending | The same rail request retrieves the original object and checks its identity, amount and currency. A different key cannot send a competing settlement. |
+| Dispatch uncertain or response inconsistent | Stop and reconcile with the provider. Preserve both claims. Do not send a replacement request or delete the operation record. |
+| Definitive provider refusal | Confirm the refusal, correct the request and use a new key. |
+
+The signed host handler has a separate dispatch claim. Replaying a request directly against the rail does not resolve a host claim. Use `reconcileUncertainProviderDispatch` from `@stateset/cli/kernel-host-provider` with the original scope, tool and key. Its operator-supplied `lookupProviderRecord` must confirm the account, payment intent, provider operation, exact amount and local journal before signing a completion. This helper settles only the host record. A rail dispatch with no saved provider response stays blocked for manual reconciliation. A missing provider response alone cannot establish whether funds moved.
+
 ## Deployment inventory
 
 The 180 governed host commands have three delivery paths. The endpoint supplies adapters for 151. Another 17 use signed provider implementations supplied by the package. These cover six payment operations, three shipping operations, three tax operations and five on-chain escrow operations. The escrow integration uses `agentReceiptHostOperations` with the deployed OrderEscrow address, expected chain ID, accepted token and the applicable buyer, seller or operator signer. Yield distribution additionally requires an allowlist of recipients.

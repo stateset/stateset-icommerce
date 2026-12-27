@@ -123,6 +123,9 @@ function stableHashObject(obj) {
   return sha256Hex(canonical);
 }
 
+// A delayed capture event must preserve any later refund or dispute.
+const settledStatuses = new Set(['completed', 'partially_refunded', 'refunded', 'disputed']);
+
 function isoDateFromUnix(unixSeconds, fallbackDate = null) {
   if (fallbackDate && /^\d{4}-\d{2}-\d{2}$/.test(fallbackDate)) {
     return fallbackDate;
@@ -347,6 +350,9 @@ export class StripeRailStore {
           settlement && existing.status === 'provider_returned'
             ? JSON.parse(existing.response_json)
             : null;
+        if (settlement && existing.status === 'failed') {
+          throw new Error('Previous Stripe operation failed. Use a new idempotency key.');
+        }
         if (settlement && !completed && (!recovery?.provider?.id || !recovery.resolvedAmount)) {
           throw new Error('Stripe operation requires reconciliation before retry');
         }
@@ -398,13 +404,22 @@ export class StripeRailStore {
 
   // Keep the original amount and provider object until all local work has
   // committed. A retry resumes the native write and deterministic GL posting.
-  recordProviderResponse(idempotencyKey, resolvedAmount, provider) {
+  recordProviderResponse(idempotencyKey, resolvedAmount, provider, previous) {
+    // An older GET must never overwrite a newer confirmation or completed result.
+    const failed = ['failed', 'canceled'].includes(provider.status);
     const result = this.db
       .prepare(
-        `UPDATE stripe_operations SET status = 'provider_returned', response_json = ?, updated_at = ?
-       WHERE idempotency_key = ? AND status = 'dispatching'`,
+        `UPDATE stripe_operations SET status = ?, response_json = ?, updated_at = ?
+         WHERE idempotency_key = ? AND status = ? AND response_json = ?`,
       )
-      .run(JSON.stringify({ resolvedAmount, provider }), new Date().toISOString(), idempotencyKey);
+      .run(
+        failed ? 'failed' : 'provider_returned',
+        JSON.stringify({ resolvedAmount, provider }),
+        new Date().toISOString(),
+        idempotencyKey,
+        previous?.status ?? 'dispatching',
+        previous?.response_json ?? JSON.stringify({ resolvedAmount }),
+      );
     if (result.changes !== 1) throw new Error('Stripe settlement claim is no longer active');
   }
 
@@ -917,7 +932,6 @@ export class StripeGlReconciler {
 
     for (const p of payments) {
       if (String(p.currency).toUpperCase() !== code) continue;
-      const settledStatuses = new Set(['completed', 'partially_refunded', 'refunded', 'disputed']);
       if (settledStatuses.has(String(p.status).toLowerCase())) {
         subledgerSettledGross = subledgerSettledGross.plus(decimal(p.amountExact || p.amount));
       }
@@ -1211,13 +1225,19 @@ export class StripeLiveRail {
             if (!refund) original = response.payment?.amountExact ?? response.payment?.amount;
             else if (response.refund?.amountExact)
               original = paymentAmount(response.refund.amountExact, code);
-            else if (response.stripeRefund?.amount != null)
+            else if (
+              response.stripeRefund?.amount !== undefined &&
+              response.stripeRefund.amount !== null
+            )
               original = fromMinorUnits(response.stripeRefund.amount, code);
             else return null;
           }
           return stableHashObject({ paymentIntentId, amount: original, reason });
         },
         resolveAmount: () => {
+          if (!refund && settledStatuses.has(localPayment.status)) {
+            throw new Error('This Stripe payment was already captured');
+          }
           const total = decimal(localPayment.amountExact ?? localPayment.amount);
           const remaining = refund
             ? total.minus(
@@ -1227,6 +1247,11 @@ export class StripeLiveRail {
           const resolved = requested ?? paymentAmount(remaining, code);
           if (decimal(resolved).gt(remaining))
             throw new Error('Stripe amount exceeds remaining balance');
+          // markCompleted records the entire authorization. Do not create a
+          // smaller provider capture that the local ledger cannot represent.
+          if (!refund && !decimal(resolved).eq(total)) {
+            throw new Error('Partial capture is unsupported by this payment mirror');
+          }
           if (normalizedFee !== null && decimal(normalizedFee).gt(resolved)) {
             throw new Error('Stripe fee exceeds settlement amount');
           }
@@ -1253,22 +1278,44 @@ export class StripeLiveRail {
         throw error;
       }
     }
+    const refresh = reservation.provider && reservation.provider.status !== 'succeeded';
+    if (refresh) {
+      const retrieve = refund ? this.adapter.retrieveRefund : this.adapter.retrievePaymentIntent;
+      if (typeof retrieve !== 'function') {
+        throw new Error('Pending Stripe settlement requires reconciliation before retry');
+      }
+      provider = refund
+        ? await this.adapter.retrieveRefund(reservation.provider.id)
+        : await this.adapter.retrievePaymentIntent(paymentIntentId, {
+            expand: ['latest_charge.balance_transaction'],
+          });
+    }
     const reported = refund ? provider?.amount : provider?.amount_received;
+    const expected = toMinorUnits(reservation.resolvedAmount, code);
     if (
       !provider?.id ||
       !provider.status ||
-      (refund
-        ? provider.payment_intent && provider.payment_intent !== paymentIntentId
-        : provider.id !== paymentIntentId) ||
-      (provider.currency && currencyCode(provider.currency) !== code) ||
-      (provider.status === 'succeeded' &&
-        reported != null &&
-        reported !== toMinorUnits(reservation.resolvedAmount, code))
+      (refresh && provider.id !== reservation.provider.id) ||
+      (refund ? provider.payment_intent : provider.id) !== paymentIntentId ||
+      !provider.currency ||
+      currencyCode(provider.currency) !== code ||
+      ((refund || provider.status === 'succeeded') && reported !== expected)
     ) {
       throw new Error('Stripe settlement response does not match the payment');
     }
-    if (!reservation.provider) {
-      this.store.recordProviderResponse(idempotencyKey, reservation.resolvedAmount, provider);
+    if (!reservation.provider || refresh) {
+      this.store.recordProviderResponse(
+        idempotencyKey,
+        reservation.resolvedAmount,
+        provider,
+        reservation.existing,
+      );
+    }
+    if (['failed', 'canceled'].includes(provider.status)) {
+      throw new Error(`Stripe settlement ${provider.status}. Use a new idempotency key.`);
+    }
+    if (provider.status !== 'succeeded') {
+      throw new Error('Pending Stripe settlement requires reconciliation before retry');
     }
     return { ...reservation, provider };
   }
@@ -1313,7 +1360,7 @@ export class StripeLiveRail {
     if (reservation.replay) return { ...reservation.response, replayed: true };
     const { provider: intent, resolvedAmount: captureAmount } = reservation;
     let payment = localPayment;
-    if (intent.status === 'succeeded' && payment.status !== 'completed') {
+    if (!settledStatuses.has(payment.status)) {
       payment = await this.commerce.payments.markCompleted(payment.id);
     }
 
@@ -1591,7 +1638,13 @@ export class StripeLiveRail {
             externalId: obj.id,
           });
         }
-        if (payment.status !== 'completed') {
+        if (
+          currencyCode(payment.currency) !== code ||
+          !decimal(payment.amountExact ?? payment.amount).eq(amount)
+        ) {
+          throw new Error('Stripe capture webhook does not match the payment');
+        }
+        if (!settledStatuses.has(payment.status)) {
           payment = await this.commerce.payments.markCompleted(payment.id);
         }
         let glResult = null;
@@ -1620,6 +1673,9 @@ export class StripeLiveRail {
         if (!payment) {
           return { action: 'ignored_unmatched_payment', externalId: obj.id };
         }
+        if (settledStatuses.has(payment.status)) {
+          return { action: 'ignored_stale_payment_event', externalId: obj.id };
+        }
         const reason = obj.last_payment_error?.message || 'Stripe payment failed';
         const code = obj.last_payment_error?.code || undefined;
         const failed = await this.commerce.payments.markFailed(payment.id, reason, code);
@@ -1630,6 +1686,9 @@ export class StripeLiveRail {
         const payment = await this.commerce.payments.getByExternalId(obj.id);
         if (!payment) {
           return { action: 'ignored_unmatched_payment', externalId: obj.id };
+        }
+        if (settledStatuses.has(payment.status)) {
+          return { action: 'ignored_stale_payment_event', externalId: obj.id };
         }
         const cancelled =
           payment.status === 'cancelled'

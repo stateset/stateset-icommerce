@@ -213,3 +213,111 @@ test('a definitive refusal can be corrected under a new key', async (t) => {
   const response = await open().refundCharge({ ...request, idempotencyKey: 'fresh' });
   assert.equal(response.refund.status, 'completed');
 });
+
+test('a pending refund holds the claim until the original refund is confirmed', async (t) => {
+  const { open, adapter, refunds, calls } = fixture(t);
+  const original = adapter.createRefund;
+  let result;
+  adapter.createRefund = (...args) => {
+    result = original(...args);
+    return { ...result, status: 'pending' };
+  };
+  await assert.rejects(open().refundCharge(request), /reconciliation/);
+  const rail = open();
+  await assert.rejects(
+    rail.refundCharge({ ...request, idempotencyKey: 'other' }),
+    /reconciliation/,
+  );
+  await assert.rejects(rail.refundCharge(request), /reconciliation/);
+  for (const changes of [
+    { id: 're_wrong' },
+    { payment_intent: 'pi_wrong' },
+    { amount: 10 },
+    { currency: 'eur' },
+  ]) {
+    adapter.retrieveRefund = () => ({ ...result, ...changes });
+    await assert.rejects(rail.refundCharge(request), /does not match/);
+  }
+  assert.equal(refunds.size, 0);
+  adapter.retrieveRefund = (id) => {
+    assert.equal(id, result.id);
+    return result;
+  };
+  assert.equal((await rail.refundCharge(request)).refund.status, 'completed');
+  assert.equal((await rail.refundCharge(request)).replayed, true);
+  assert.equal(calls.length, 1);
+  assert.equal(refunds.size, 1);
+});
+
+test('a processing capture recovers by GET while a stale response cannot overwrite success', async (t) => {
+  const { open, payment, adapter, calls } = fixture(t, { status: 'processing' });
+  const original = adapter.capturePaymentIntent;
+  let result;
+  adapter.capturePaymentIntent = (...args) => {
+    result = original(...args);
+    return { ...result, status: 'processing', amount_received: 0 };
+  };
+  await assert.rejects(open().captureCharge(request), /reconciliation/);
+  const rail = open();
+  await assert.rejects(
+    rail.captureCharge({ ...request, idempotencyKey: 'other' }),
+    /reconciliation/,
+  );
+  assert.equal(payment.status, 'processing');
+  let finish;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  let signal;
+  const started = new Promise((resolve) => {
+    signal = resolve;
+  });
+  adapter.retrievePaymentIntent = (id) => {
+    assert.equal(id, request.paymentIntentId);
+    signal();
+    return pending;
+  };
+  const stale = rail.captureCharge(request);
+  await started;
+  adapter.retrievePaymentIntent = () => result;
+  assert.equal((await rail.captureCharge(request)).payment.status, 'completed');
+  finish({ ...result, status: 'processing', amount_received: 0 });
+  await assert.rejects(stale, /no longer active/);
+  assert.equal((await rail.captureCharge(request)).replayed, true);
+  assert.equal(calls.length, 1);
+});
+
+test('a failed refund leaves no local refund and releases only for a new key', async (t) => {
+  const { open, adapter, calls, refunds } = fixture(t);
+  const original = adapter.createRefund;
+  adapter.createRefund = (...args) => ({ ...original(...args), status: 'failed' });
+  await assert.rejects(open().refundCharge(request), /failed/);
+  adapter.createRefund = original;
+  const rail = open();
+  await assert.rejects(rail.refundCharge(request), /new idempotency key/);
+  assert.equal(refunds.size, 0);
+  assert.equal(
+    (await rail.refundCharge({ ...request, idempotencyKey: 'new' })).refund.status,
+    'completed',
+  );
+  assert.equal(calls.length, 2);
+});
+
+test('partial capture cannot mark the entire authorization completed', async (t) => {
+  const { open, payment, calls } = fixture(t, { status: 'processing' });
+  await assert.rejects(open().captureCharge({ ...request, amount: '40' }), /Partial capture/);
+  assert.equal(payment.status, 'processing');
+  assert.equal(calls.length, 0);
+});
+
+test('an incomplete provider success is never posted locally', async (t) => {
+  for (const key of ['currency', 'amount', 'payment_intent']) {
+    const { open, adapter, calls, refunds } = fixture(t);
+    const original = adapter.createRefund;
+    adapter.createRefund = (...args) => ({ ...original(...args), [key]: undefined });
+    await assert.rejects(open().refundCharge(request), /does not match/);
+    await assert.rejects(open().refundCharge(request), /reconciliation/);
+    assert.equal(refunds.size, 0);
+    assert.equal(calls.length, 1);
+  }
+});
