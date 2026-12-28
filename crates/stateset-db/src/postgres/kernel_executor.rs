@@ -4,6 +4,11 @@ mod catalog;
 mod host_effect;
 mod month_close;
 mod repository;
+mod repository_commerce_a2a;
+mod repository_operations;
+mod repository_procurement;
+mod repository_traceability;
+mod repository_wms;
 mod wishlist_conversion;
 
 use super::backorder::PgBackorderRepository;

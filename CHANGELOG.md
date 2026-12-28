@@ -6,6 +6,54 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Atomic Order Shipping, MCP Partial Fulfillment & Refund Recovery**
+  (`crates/stateset-db/src/{sqlite,postgres}/{orders,kernel_executor}.rs`,
+  `crates/stateset-embedded/src/orders.rs`,
+  `cli/src/tools/orders.js`, `cli/src/tools/providers/payments.js`):
+  - Made `orders.ship()` / `orders.ship_reserved()` deduct physical inventory and post COGS atomically inside a single transaction with full rollback on rejection (zero preliminary status/version/outbox mutations on failed shipments), including partial shipments and `POST /orders/:id/ship`.
+  - Fixed MCP `ship_order` schema to forward `items` / `orderItems` line selections and `expectedVersion` optimistic locks instead of discarding partial selections.
+  - Fixed Stripe/Square refund recovery when retrying an idempotent refund without an explicit `amount` after prior completion (replays the original receipt cleanly instead of falsely conflicting against remaining balance).
+- **GL Auto-Posting, Subledger Integrity, Transactional Close & Settlement Tails**
+  (`crates/stateset-db/src/{sqlite,postgres}/{general_ledger,accounts_payable,accounts_receivable,invoices,fixed_assets,revenue_recognition,purchase_orders,fulfillment,inventory,subscriptions,returns}.rs`):
+  - Auto-posted balanced GL journal entries inside AP/AR/invoice/payment/credit/prepayment/disposal transactions, guarded direct void/reverse of source-linked entries, seeded complete default COA + auto-post accounts, and removed silent FX fallback to bad-debt accounts.
+  - Unified month-end close onto the single transactional kernel path (eliminating the 500-item truncation cap, allowing zero-activity period close, matching dry-run totals to wet totals, and adding subledger tie-out checks).
+  - Made AP/AR aging currency-grouped and draft-excluding, enforced input validation/FKs/duplicate-bill detection/idempotency keys on money writes, added FEFO allocation with safety-stock protection and partial 3-way match tolerances, and wired subscription renewal/dunning and return provider settlement workers.
+- **Launch Preflight, Starters & Agent Examples**
+  (`cli/deploy/personal-agents/sandbox-gateway.mjs`, `examples/{basic_usage.rs,node/,python/,agents/x402-local-intent-flow.mjs}`,
+  `server.json`, `glama.json`, `cli/smithery.yaml`, `cli/mcp-config.json`):
+  - Eliminated the `sandbox-gateway` ephemeral port collision and keep-alive shutdown hang (`16/16` Launch Readiness Preflight passing).
+  - Aligned Rust, Node.js, and Python quickstart examples with atomic stock deduction on ship and updated `examples/agents/x402-local-intent-flow.mjs` to real order-amount parity, hybrid post-quantum `Ed25519 + ML-DSA-65` signing, and `created -> signed -> sequenced -> settled` transitions.
+  - Synced MCP Registry manifests (`server.json`, `glama.json`, `cli/smithery.yaml`) to the frozen `1,227`-tool (`225` core) catalog and fixed `cli/mcp-config.json`.
+
+### Added
+
+- **4-Surface Business-Outcome Conformance Suite & Certified 3PL Profile**
+  (`bindings/test-vectors/business-outcomes-v1.json`,
+  `scripts/ci/run_cross_interface_conformance.sh`,
+  `kernel/examples/3pl-fulfillment-{policy,principal}.json`,
+  `docs/src/guides/3pl-deployment-profile.md`,
+  `examples/benchmarks/laptop-bench.mjs`):
+  - Added a shared conformance corpus executed across Rust, Node.js, Governed MCP, and Python asserting identical business outcomes (partial fulfillment, atomic rejection rollback, idempotent refund replay, and over-refund denial), plus crash-recovery benchmarks and a certified production 3PL fulfillment deployment profile.
+  - Exposed optional `amount` on Node/Python `create_refund` / `create_refund_exact` and `OrderItem.shipped_quantity` on Python for full cross-binding parity.
+- **Store-File Format Specification & Cross-Release Compatibility Gate**
+  (`docs/src/advanced/store-file-format.md`,
+  `crates/stateset-db/tests/{sqlite_store_format_compat,postgres_schema_parity_gate}.rs`,
+  `examples/python/guardrails_quickstart.py`):
+  - Documented the SQLite store-file format stability promise, added a legacy-store upgrade compatibility test (`001..026` through current migrations), added a bidirectional SQLite/PostgreSQL schema parity gate, and added a Python Trust Kernel guardrails + balanced GL quickstart.
+- **Downloadable SHA-256-Verified SQLite `store.db` Snapshots & Keep-File Demo**
+  (`cli/src/studio/server.js`, `examples/single-file-store/server.mjs`,
+  `playground/{serve.mjs,index.html,app.js}`, `cli/bin/stateset-demo.js`):
+  - Added `GET /api/export/store.db` (Studio & Single-File Store), `GET /api/demo-store.db` + static-Pages-safe `#downloadStoreBtn` + `--write-demo-store` (Interactive Playground), and `--db <path>` keep-file mode + balanced double-entry GL proof in `stateset-demo`, gated in CI (`check_engine_examples.mjs` & `preflight-launch.mjs`).
+
+### Changed
+
+- **Modular Kernel Repository Executors**
+  (`crates/stateset-db/src/{sqlite,postgres}/kernel_executor/repository*.rs`,
+  `scripts/ci/check_kernel_coverage.mjs`):
+  - Decomposed the ~8k-line `sqlite` and `postgres` `kernel_executor/repository.rs` files into 6 mirrored domain modules (`repository.rs`, `repository_wms.rs`, `repository_traceability.rs`, `repository_procurement.rs`, `repository_operations.rs`, `repository_commerce_a2a.rs`) with zero API or behavior changes and auto-discovered kernel executor module coverage checks.
+
 ## [2.9.0] - 2026-12-25
 
 [Release notes](docs/releases/2.9.0.md)

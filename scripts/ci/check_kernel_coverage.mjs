@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -83,6 +83,14 @@ function fail(errors) {
   process.exitCode = 1;
 }
 
+async function readKernelExecutorSources(primaryPath) {
+  const dir = path.join(path.dirname(primaryPath), 'kernel_executor');
+  const entries = (await readdir(dir)).filter((name) => name.endsWith('.rs')).sort();
+  const files = [primaryPath, ...entries.map((name) => path.join(dir, name))];
+  const parts = await Promise.all(files.map((file) => readFile(file, 'utf8')));
+  return parts.join('\n');
+}
+
 const [
   manifestText,
   boundaryText,
@@ -112,22 +120,8 @@ const [
 ] = await Promise.all([
   readFile(manifestPath, 'utf8'),
   readFile(boundaryPath, 'utf8'),
-  Promise.all(
-    [
-      sqlitePath,
-      ...['repository', 'catalog'].map((name) =>
-        path.join(path.dirname(sqlitePath), 'kernel_executor', name + '.rs'),
-      ),
-    ].map((file) => readFile(file, 'utf8')),
-  ).then((parts) => parts.join('\n')),
-  Promise.all(
-    [
-      postgresPath,
-      ...['repository', 'catalog'].map((name) =>
-        path.join(path.dirname(postgresPath), 'kernel_executor', name + '.rs'),
-      ),
-    ].map((file) => readFile(file, 'utf8')),
-  ).then((parts) => parts.join('\n')),
+  readKernelExecutorSources(sqlitePath),
+  readKernelExecutorSources(postgresPath),
   readFile(coreKernelPath, 'utf8'),
   readFile(sharedKernelOutboxPath, 'utf8'),
   readFile(sqliteOutboxPath, 'utf8'),
