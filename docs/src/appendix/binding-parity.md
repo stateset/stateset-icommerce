@@ -15,7 +15,7 @@ inventory this builds on is [Binding API Inventory](binding-api-inventory.md).
 - **Domains** are the `Commerce` accessors that return a handle (`commerce.orders()`,
   `commerce.promotions()`, ...) plus the root `commerce` methods. Each domain's engine methods are
   the `pub fn` methods with a `self` receiver on the returned type. The engine exposes
-  72 domains and 1295 methods.
+  72 domains and 1313 methods.
 - **Traced bindings** (Node, Python, Go): an engine method is *exposed* only when an exported
   binding method (or a helper it calls) actually calls it — `commerce.promotions().get_by_code(`.
   Names do not matter, so renames (`GetLevel` → `get_stock`) are credited correctly. A class
@@ -41,16 +41,16 @@ described as supported for production. A binding moves up a tier by being added 
 
 | Binding | Tier | Evidence | Gated | Exposed | Coverage | Parity vs Node |
 | --- | --- | --- | --- | --- | --- | --- |
-| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1273/1273 | 100% | reference |
-| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1273/1273 | 100% | 100% |
-| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1273/1273 | 100% | 100% |
-| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1273 | 4.6% | 4.6% |
-| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1273 | 6.9% | 6.9% |
-| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1273 | 5.7% | 5.7% |
-| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1273 | 14.7% | 14.7% |
-| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1273 | 0% | 0% |
-| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1273 | 4.9% | 4.9% |
-| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1273 | 0% | 0% |
+| Node.js | reference | traced: #[napi] methods -> engine calls | yes | 1273/1291 | 98.6% | reference |
+| Python | gated | traced: #[pymethods] methods -> engine calls | yes | 1273/1291 | 98.6% | 100% |
+| Go | gated | traced: Go methods -> C.stateset_* -> Rust FFI -> engine calls | yes | 1273/1291 | 98.6% | 100% |
+| .NET | preview | native reach: engine calls anywhere in the Rust layer | no | 59/1291 | 4.6% | 4.6% |
+| Java | preview | native reach: engine calls anywhere in the Rust layer | no | 88/1291 | 6.8% | 6.9% |
+| Kotlin | preview | native reach: engine calls anywhere in the Rust layer | no | 72/1291 | 5.6% | 5.7% |
+| PHP | preview | native reach: engine calls anywhere in the Rust layer | no | 187/1291 | 14.5% | 14.7% |
+| Ruby | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1291 | 0% | 0% |
+| Swift | preview | native reach: engine calls anywhere in the Rust layer | no | 62/1291 | 4.8% | 4.9% |
+| WASM | preview | native reach: engine calls anywhere in the Rust layer | no | 0/1291 | 0% | 0% |
 
 Coverage is exposed / (engine methods − exempt). Parity vs Node is the share of Node-exposed engine
 methods the binding also exposes.
@@ -59,9 +59,9 @@ methods the binding also exposes.
 
 | Binding | Host methods | Name-matched | Coverage | Unmatched host methods |
 | --- | --- | --- | --- | --- |
-| .NET | 245 | 220/1273 | 17.3% | 7 |
-| Swift | 71 | 71/1273 | 5.6% | 0 |
-| WASM | 148 | 134/1273 | 10.5% | 14 |
+| .NET | 245 | 220/1291 | 17% | 7 |
+| Swift | 71 | 71/1291 | 5.5% | 0 |
+| WASM | 148 | 134/1291 | 10.4% | 14 |
 
 ## Per-domain matrix
 
@@ -70,8 +70,8 @@ Cells are exposed / applicable engine methods.
 | Domain | Engine methods | Exempt | Node.js | Python | Go | .NET | Java | Kotlin | PHP | Ruby | Swift | WASM |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `commerce` | 32 | 6 | 26/26 | 26/26 | 26/26 | 9/26 | 9/26 | 9/26 | 9/26 | 0/26 | 9/26 | 0/26 |
-| `accounts_payable` | 41 | 0 | 41/41 | 41/41 | 41/41 | 2/41 | 3/41 | 3/41 | 4/41 | 0/41 | 3/41 | 0/41 |
-| `accounts_receivable` | 28 | 0 | 28/28 | 28/28 | 28/28 | 2/28 | 3/28 | 2/28 | 3/28 | 0/28 | 2/28 | 0/28 |
+| `accounts_payable` | 45 | 0 | 41/45 | 41/45 | 41/45 | 2/45 | 3/45 | 3/45 | 4/45 | 0/45 | 3/45 | 0/45 |
+| `accounts_receivable` | 30 | 0 | 28/30 | 28/30 | 28/30 | 2/30 | 3/30 | 2/30 | 3/30 | 0/30 | 2/30 | 0/30 |
 | `activity_logs` | 5 | 0 | 5/5 | 5/5 | 5/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
 | `agent` | 6 | 4 | 2/2 | 2/2 | 2/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 |
 | `analytics` | 14 | 0 | 14/14 | 14/14 | 14/14 | 3/14 | 1/14 | 3/14 | 1/14 | 0/14 | 3/14 | 0/14 |
@@ -83,12 +83,12 @@ Cells are exposed / applicable engine methods.
 | `companies` | 11 | 0 | 11/11 | 11/11 | 11/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 |
 | `cost_accounting` | 29 | 0 | 29/29 | 29/29 | 29/29 | 2/29 | 3/29 | 2/29 | 3/29 | 0/29 | 2/29 | 0/29 |
 | `credit` | 29 | 0 | 29/29 | 29/29 | 29/29 | 1/29 | 3/29 | 2/29 | 3/29 | 0/29 | 2/29 | 0/29 |
-| `currency` | 16 | 0 | 16/16 | 16/16 | 16/16 | 0/16 | 0/16 | 0/16 | 7/16 | 0/16 | 0/16 | 0/16 |
+| `currency` | 18 | 0 | 16/18 | 16/18 | 16/18 | 0/18 | 0/18 | 0/18 | 7/18 | 0/18 | 0/18 | 0/18 |
 | `custom_objects` | 12 | 0 | 12/12 | 12/12 | 12/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 |
 | `customers` | 14 | 0 | 14/14 | 14/14 | 14/14 | 4/14 | 5/14 | 4/14 | 5/14 | 0/14 | 4/14 | 0/14 |
 | `edi_documents` | 6 | 0 | 6/6 | 6/6 | 6/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
 | `erc8004` | 26 | 0 | 26/26 | 26/26 | 26/26 | 0/26 | 0/26 | 0/26 | 0/26 | 0/26 | 0/26 | 0/26 |
-| `fixed_assets` | 11 | 0 | 11/11 | 11/11 | 11/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 |
+| `fixed_assets` | 12 | 0 | 11/12 | 11/12 | 11/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 |
 | `fraud` | 11 | 0 | 11/11 | 11/11 | 11/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 |
 | `fulfillment` | 46 | 0 | 46/46 | 46/46 | 46/46 | 0/46 | 3/46 | 0/46 | 4/46 | 0/46 | 0/46 | 0/46 |
 | `general_ledger` | 46 | 0 | 46/46 | 46/46 | 46/46 | 2/46 | 3/46 | 2/46 | 5/46 | 0/46 | 2/46 | 0/46 |
@@ -105,7 +105,7 @@ Cells are exposed / applicable engine methods.
 | `orders` | 19 | 0 | 19/19 | 19/19 | 19/19 | 4/19 | 8/19 | 6/19 | 8/19 | 0/19 | 4/19 | 0/19 |
 | `outbox` | 10 | 1 | 9/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 |
 | `payment_obligations` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
-| `payments` | 33 | 4 | 29/29 | 29/29 | 29/29 | 1/29 | 1/29 | 3/29 | 1/29 | 0/29 | 1/29 | 0/29 |
+| `payments` | 36 | 4 | 29/32 | 29/32 | 29/32 | 1/32 | 1/32 | 3/32 | 1/32 | 0/32 | 1/32 | 0/32 |
 | `prepayments` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `price_levels` | 9 | 0 | 9/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 |
 | `price_schedules` | 10 | 0 | 10/10 | 10/10 | 10/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 | 0/10 |
@@ -117,8 +117,8 @@ Cells are exposed / applicable engine methods.
 | `purgatory` | 7 | 0 | 7/7 | 7/7 | 7/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 |
 | `quality` | 33 | 0 | 33/33 | 33/33 | 33/33 | 1/33 | 4/33 | 2/33 | 4/33 | 0/33 | 2/33 | 0/33 |
 | `receiving` | 24 | 0 | 24/24 | 24/24 | 24/24 | 0/24 | 4/24 | 0/24 | 4/24 | 0/24 | 0/24 | 0/24 |
-| `returns` | 15 | 0 | 15/15 | 15/15 | 15/15 | 2/15 | 6/15 | 6/15 | 5/15 | 0/15 | 2/15 | 0/15 |
-| `revenue_recognition` | 9 | 0 | 9/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 |
+| `returns` | 16 | 0 | 15/16 | 15/16 | 15/16 | 2/16 | 6/16 | 6/16 | 5/16 | 0/16 | 2/16 | 0/16 |
+| `revenue_recognition` | 11 | 0 | 9/11 | 9/11 | 9/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 |
 | `reviews` | 9 | 0 | 9/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 | 0/9 |
 | `search_config` | 8 | 0 | 8/8 | 8/8 | 8/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 |
 | `segments` | 11 | 0 | 11/11 | 11/11 | 11/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 |
@@ -127,7 +127,7 @@ Cells are exposed / applicable engine methods.
 | `shipping_zones` | 12 | 0 | 12/12 | 12/12 | 12/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 | 0/12 |
 | `stock_snapshots` | 7 | 0 | 7/7 | 7/7 | 7/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 |
 | `store_credits` | 7 | 0 | 7/7 | 7/7 | 7/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 |
-| `subscriptions` | 35 | 0 | 35/35 | 35/35 | 35/35 | 0/35 | 0/35 | 0/35 | 11/35 | 0/35 | 0/35 | 0/35 |
+| `subscriptions` | 38 | 0 | 35/38 | 35/38 | 35/38 | 0/38 | 0/38 | 0/38 | 11/38 | 0/38 | 0/38 | 0/38 |
 | `supplier_skus` | 7 | 0 | 7/7 | 7/7 | 7/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 | 0/7 |
 | `tax` | 23 | 2 | 21/21 | 21/21 | 21/21 | 0/21 | 0/21 | 0/21 | 8/21 | 0/21 | 0/21 | 0/21 |
 | `topology_snapshots` | 6 | 0 | 6/6 | 6/6 | 6/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
@@ -444,7 +444,10 @@ None found.
 | `create_payment_run` | yes | yes | yes |
 | `delete_bill` | yes | yes | yes |
 | `dispute_bill` | yes | yes | yes |
+| `fail_payment` | — | — | — |
 | `get_aging_summary` | yes | yes | yes |
+| `get_aging_summary_by_currency` | — | — | — |
+| `get_aging_summary_for_currency` | — | — | — |
 | `get_bill` | yes | yes | yes |
 | `get_bill_by_number` | yes | yes | yes |
 | `get_bill_items` | yes | yes | yes |
@@ -463,6 +466,7 @@ None found.
 | `list_payment_runs` | yes | yes | yes |
 | `list_payments` | yes | yes | yes |
 | `pay_bill` | yes | yes | yes |
+| `process_payment` | — | — | — |
 | `process_payment_run` | yes | yes | yes |
 | `remove_bill_item` | yes | yes | yes |
 | `resolve_bill_dispute` | yes | yes | yes |
@@ -481,6 +485,8 @@ None found.
 | `generate_statement` | yes | yes | yes |
 | `get_aging_report` | yes | yes | yes |
 | `get_aging_summary` | yes | yes | yes |
+| `get_aging_summary_by_currency` | — | — | — |
+| `get_aging_summary_for_currency` | — | — | — |
 | `get_average_days_to_pay` | yes | yes | yes |
 | `get_credit_memo` | yes | yes | yes |
 | `get_credit_memo_by_number` | yes | yes | yes |
@@ -748,12 +754,14 @@ None found.
 | `enabled_currencies` | yes | yes | yes |
 | `format` | yes | yes | yes |
 | `get_rate` | yes | yes | yes |
+| `get_rate_as_of` | — | — | — |
 | `get_rates_for` | yes | yes | yes |
 | `get_settings` | yes | yes | yes |
 | `is_enabled` | yes | yes | yes |
 | `list_rates` | yes | yes | yes |
 | `set_base_currency` | yes | yes | yes |
 | `set_rate` | yes | yes | yes |
+| `set_rate_at` | — | — | — |
 | `set_rates` | yes | yes | yes |
 | `update_settings` | yes | yes | yes |
 
@@ -848,6 +856,7 @@ None found.
 | `list` | yes | yes | yes |
 | `place_in_service` | yes | yes | yes |
 | `post_depreciation` | yes | yes | yes |
+| `post_usage_depreciation` | — | — | — |
 | `update` | yes | yes | yes |
 | `write_off` | yes | yes | yes |
 
@@ -1225,6 +1234,7 @@ None found.
 | `authorize_routed` | exempt | exempt | exempt |
 | `authorize_with_provider` | exempt | exempt | exempt |
 | `cancel` | yes | yes | yes |
+| `capture` | — | — | — |
 | `capture_routed` | yes | yes | yes |
 | `capture_with_provider` | exempt | exempt | exempt |
 | `complete_refund` | yes | yes | yes |
@@ -1251,9 +1261,11 @@ None found.
 | `reconcile_routed_authorization` | yes | yes | yes |
 | `refund_routed` | yes | yes | yes |
 | `refund_with_provider` | exempt | exempt | exempt |
+| `refund_with_provider_idempotent` | — | — | — |
 | `selected_processor` | yes | yes | yes |
 | `set_default_payment_method` | yes | yes | yes |
 | `update` | yes | yes | yes |
+| `void_with_provider` | — | — | — |
 
 ### `commerce.prepayments()`
 
@@ -1488,6 +1500,7 @@ None found.
 | `approve` | yes | yes | yes |
 | `cancel` | yes | yes | yes |
 | `complete` | yes | yes | yes |
+| `complete_with_provider` | — | — | — |
 | `count` | yes | yes | yes |
 | `create` | yes | yes | yes |
 | `get` | yes | yes | yes |
@@ -1504,6 +1517,7 @@ None found.
 
 | Engine method | Node.js | Python | Go |
 | --- | --- | --- | --- |
+| `cancel_contract` | — | — | — |
 | `create_contract` | yes | yes | yes |
 | `generate_schedule` | yes | yes | yes |
 | `get_contract` | yes | yes | yes |
@@ -1511,6 +1525,7 @@ None found.
 | `is_supported` | yes | yes | yes |
 | `list_contracts` | yes | yes | yes |
 | `list_obligations` | yes | yes | yes |
+| `recognize_milestone` | — | — | — |
 | `recognize_period` | yes | yes | yes |
 | `update_contract` | yes | yes | yes |
 
@@ -1676,6 +1691,7 @@ None found.
 | `activate_plan` | yes | yes | yes |
 | `archive_plan` | yes | yes | yes |
 | `cancel` | yes | yes | yes |
+| `change_plan` | — | — | — |
 | `claim_due_for_billing` | yes | yes | yes |
 | `create_billing_cycle` | yes | yes | yes |
 | `create_claimed_billing_cycle` | yes | yes | yes |
@@ -1703,6 +1719,8 @@ None found.
 | `record_paid_renewal` | yes | yes | yes |
 | `release_billing_claim` | yes | yes | yes |
 | `resume` | yes | yes | yes |
+| `run_billing_tick` | — | — | — |
+| `run_billing_tick_at` | — | — | — |
 | `skip_next_cycle` | yes | yes | yes |
 | `subscribe` | yes | yes | yes |
 | `update` | yes | yes | yes |

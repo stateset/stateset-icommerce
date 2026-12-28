@@ -8,7 +8,7 @@
   },
   "engine": {
     "domainCount": 72,
-    "methodCount": 1295,
+    "methodCount": 1313,
     "accessorAliases": [
       {
         "accessor": "custom_states",
@@ -121,7 +121,10 @@
           "create_payment_run",
           "delete_bill",
           "dispute_bill",
+          "fail_payment",
           "get_aging_summary",
+          "get_aging_summary_by_currency",
+          "get_aging_summary_for_currency",
           "get_bill",
           "get_bill_by_number",
           "get_bill_items",
@@ -140,6 +143,7 @@
           "list_payment_runs",
           "list_payments",
           "pay_bill",
+          "process_payment",
           "process_payment_run",
           "remove_bill_item",
           "resolve_bill_dispute",
@@ -160,6 +164,8 @@
           "generate_statement",
           "get_aging_report",
           "get_aging_summary",
+          "get_aging_summary_by_currency",
+          "get_aging_summary_for_currency",
           "get_average_days_to_pay",
           "get_credit_memo",
           "get_credit_memo_by_number",
@@ -451,12 +457,14 @@
           "enabled_currencies",
           "format",
           "get_rate",
+          "get_rate_as_of",
           "get_rates_for",
           "get_settings",
           "is_enabled",
           "list_rates",
           "set_base_currency",
           "set_rate",
+          "set_rate_at",
           "set_rates",
           "update_settings"
         ]
@@ -561,6 +569,7 @@
           "list",
           "place_in_service",
           "post_depreciation",
+          "post_usage_depreciation",
           "update",
           "write_off"
         ]
@@ -987,6 +996,7 @@
             ]
           },
           "cancel",
+          "capture",
           "capture_routed",
           {
             "name": "capture_with_provider",
@@ -1023,9 +1033,21 @@
               "events"
             ]
           },
+          {
+            "name": "refund_with_provider_idempotent",
+            "features": [
+              "events"
+            ]
+          },
           "selected_processor",
           "set_default_payment_method",
-          "update"
+          "update",
+          {
+            "name": "void_with_provider",
+            "features": [
+              "events"
+            ]
+          }
         ]
       },
       {
@@ -1284,6 +1306,12 @@
           "approve",
           "cancel",
           "complete",
+          {
+            "name": "complete_with_provider",
+            "features": [
+              "events"
+            ]
+          },
           "count",
           "create",
           "get",
@@ -1302,6 +1330,7 @@
         "type": "RevenueRecognition",
         "features": [],
         "methods": [
+          "cancel_contract",
           "create_contract",
           "generate_schedule",
           "get_contract",
@@ -1309,6 +1338,7 @@
           "is_supported",
           "list_contracts",
           "list_obligations",
+          "recognize_milestone",
           "recognize_period",
           "update_contract"
         ]
@@ -1497,6 +1527,7 @@
           "activate_plan",
           "archive_plan",
           "cancel",
+          "change_plan",
           "claim_due_for_billing",
           "create_billing_cycle",
           "create_claimed_billing_cycle",
@@ -1524,6 +1555,8 @@
           "record_paid_renewal",
           "release_billing_claim",
           "resume",
+          "run_billing_tick",
+          "run_billing_tick_at",
           "skip_next_cycle",
           "subscribe",
           "update",
@@ -1903,8 +1936,8 @@
       "engineBacked": true,
       "gated": true,
       "exposedCount": 1273,
-      "applicableCount": 1273,
-      "coverage": 100,
+      "applicableCount": 1291,
+      "coverage": 98.6,
       "notes": null,
       "domains": {
         "commerce": {
@@ -1940,7 +1973,7 @@
           "missing": []
         },
         "accounts_payable": {
-          "coverage": 100,
+          "coverage": 91.1,
           "exposed": [
             "add_bill_item",
             "approve_bill",
@@ -1984,10 +2017,15 @@
             "update_bill",
             "void_payment"
           ],
-          "missing": []
+          "missing": [
+            "fail_payment",
+            "get_aging_summary_by_currency",
+            "get_aging_summary_for_currency",
+            "process_payment"
+          ]
         },
         "accounts_receivable": {
-          "coverage": 100,
+          "coverage": 93.3,
           "exposed": [
             "apply_credit_memo",
             "apply_payment_to_invoices",
@@ -2018,7 +2056,10 @@
             "update_collection_status",
             "void_credit_memo"
           ],
-          "missing": []
+          "missing": [
+            "get_aging_summary_by_currency",
+            "get_aging_summary_for_currency"
+          ]
         },
         "activity_logs": {
           "coverage": 100,
@@ -2261,7 +2302,7 @@
           "missing": []
         },
         "currency": {
-          "coverage": 100,
+          "coverage": 88.9,
           "exposed": [
             "base_currency",
             "convert",
@@ -2280,7 +2321,10 @@
             "set_rates",
             "update_settings"
           ],
-          "missing": []
+          "missing": [
+            "get_rate_as_of",
+            "set_rate_at"
+          ]
         },
         "custom_objects": {
           "coverage": 100,
@@ -2365,7 +2409,7 @@
           "missing": []
         },
         "fixed_assets": {
-          "coverage": 100,
+          "coverage": 91.7,
           "exposed": [
             "create",
             "dispose",
@@ -2379,7 +2423,9 @@
             "update",
             "write_off"
           ],
-          "missing": []
+          "missing": [
+            "post_usage_depreciation"
+          ]
         },
         "fraud": {
           "coverage": 100,
@@ -2759,7 +2805,7 @@
           "missing": []
         },
         "payments": {
-          "coverage": 100,
+          "coverage": 90.6,
           "exposed": [
             "authorize_interactive",
             "cancel",
@@ -2791,7 +2837,11 @@
             "set_default_payment_method",
             "update"
           ],
-          "missing": []
+          "missing": [
+            "capture",
+            "refund_with_provider_idempotent",
+            "void_with_provider"
+          ]
         },
         "prepayments": {
           "coverage": 100,
@@ -3030,7 +3080,7 @@
           "missing": []
         },
         "returns": {
-          "coverage": 100,
+          "coverage": 93.8,
           "exposed": [
             "add_tracking",
             "approve",
@@ -3048,10 +3098,12 @@
             "set_item_disposition",
             "update"
           ],
-          "missing": []
+          "missing": [
+            "complete_with_provider"
+          ]
         },
         "revenue_recognition": {
-          "coverage": 100,
+          "coverage": 81.8,
           "exposed": [
             "create_contract",
             "generate_schedule",
@@ -3063,7 +3115,10 @@
             "recognize_period",
             "update_contract"
           ],
-          "missing": []
+          "missing": [
+            "cancel_contract",
+            "recognize_milestone"
+          ]
         },
         "reviews": {
           "coverage": 100,
@@ -3228,7 +3283,7 @@
           "missing": []
         },
         "subscriptions": {
-          "coverage": 100,
+          "coverage": 92.1,
           "exposed": [
             "activate_plan",
             "archive_plan",
@@ -3266,7 +3321,11 @@
             "update_billing_cycle_status",
             "update_plan"
           ],
-          "missing": []
+          "missing": [
+            "change_plan",
+            "run_billing_tick",
+            "run_billing_tick_at"
+          ]
         },
         "supplier_skus": {
           "coverage": 100,
@@ -3621,8 +3680,8 @@
       "engineBacked": true,
       "gated": true,
       "exposedCount": 1273,
-      "applicableCount": 1273,
-      "coverage": 100,
+      "applicableCount": 1291,
+      "coverage": 98.6,
       "notes": null,
       "domains": {
         "commerce": {
@@ -3658,7 +3717,7 @@
           "missing": []
         },
         "accounts_payable": {
-          "coverage": 100,
+          "coverage": 91.1,
           "exposed": [
             "add_bill_item",
             "approve_bill",
@@ -3702,10 +3761,15 @@
             "update_bill",
             "void_payment"
           ],
-          "missing": []
+          "missing": [
+            "fail_payment",
+            "get_aging_summary_by_currency",
+            "get_aging_summary_for_currency",
+            "process_payment"
+          ]
         },
         "accounts_receivable": {
-          "coverage": 100,
+          "coverage": 93.3,
           "exposed": [
             "apply_credit_memo",
             "apply_payment_to_invoices",
@@ -3736,7 +3800,10 @@
             "update_collection_status",
             "void_credit_memo"
           ],
-          "missing": []
+          "missing": [
+            "get_aging_summary_by_currency",
+            "get_aging_summary_for_currency"
+          ]
         },
         "activity_logs": {
           "coverage": 100,
@@ -3979,7 +4046,7 @@
           "missing": []
         },
         "currency": {
-          "coverage": 100,
+          "coverage": 88.9,
           "exposed": [
             "base_currency",
             "convert",
@@ -3998,7 +4065,10 @@
             "set_rates",
             "update_settings"
           ],
-          "missing": []
+          "missing": [
+            "get_rate_as_of",
+            "set_rate_at"
+          ]
         },
         "custom_objects": {
           "coverage": 100,
@@ -4083,7 +4153,7 @@
           "missing": []
         },
         "fixed_assets": {
-          "coverage": 100,
+          "coverage": 91.7,
           "exposed": [
             "create",
             "dispose",
@@ -4097,7 +4167,9 @@
             "update",
             "write_off"
           ],
-          "missing": []
+          "missing": [
+            "post_usage_depreciation"
+          ]
         },
         "fraud": {
           "coverage": 100,
@@ -4477,7 +4549,7 @@
           "missing": []
         },
         "payments": {
-          "coverage": 100,
+          "coverage": 90.6,
           "exposed": [
             "authorize_interactive",
             "cancel",
@@ -4509,7 +4581,11 @@
             "set_default_payment_method",
             "update"
           ],
-          "missing": []
+          "missing": [
+            "capture",
+            "refund_with_provider_idempotent",
+            "void_with_provider"
+          ]
         },
         "prepayments": {
           "coverage": 100,
@@ -4748,7 +4824,7 @@
           "missing": []
         },
         "returns": {
-          "coverage": 100,
+          "coverage": 93.8,
           "exposed": [
             "add_tracking",
             "approve",
@@ -4766,10 +4842,12 @@
             "set_item_disposition",
             "update"
           ],
-          "missing": []
+          "missing": [
+            "complete_with_provider"
+          ]
         },
         "revenue_recognition": {
-          "coverage": 100,
+          "coverage": 81.8,
           "exposed": [
             "create_contract",
             "generate_schedule",
@@ -4781,7 +4859,10 @@
             "recognize_period",
             "update_contract"
           ],
-          "missing": []
+          "missing": [
+            "cancel_contract",
+            "recognize_milestone"
+          ]
         },
         "reviews": {
           "coverage": 100,
@@ -4946,7 +5027,7 @@
           "missing": []
         },
         "subscriptions": {
-          "coverage": 100,
+          "coverage": 92.1,
           "exposed": [
             "activate_plan",
             "archive_plan",
@@ -4984,7 +5065,11 @@
             "update_billing_cycle_status",
             "update_plan"
           ],
-          "missing": []
+          "missing": [
+            "change_plan",
+            "run_billing_tick",
+            "run_billing_tick_at"
+          ]
         },
         "supplier_skus": {
           "coverage": 100,
@@ -5339,8 +5424,8 @@
       "engineBacked": true,
       "gated": true,
       "exposedCount": 1273,
-      "applicableCount": 1273,
-      "coverage": 100,
+      "applicableCount": 1291,
+      "coverage": 98.6,
       "notes": null,
       "domains": {
         "commerce": {
@@ -5376,7 +5461,7 @@
           "missing": []
         },
         "accounts_payable": {
-          "coverage": 100,
+          "coverage": 91.1,
           "exposed": [
             "add_bill_item",
             "approve_bill",
@@ -5420,10 +5505,15 @@
             "update_bill",
             "void_payment"
           ],
-          "missing": []
+          "missing": [
+            "fail_payment",
+            "get_aging_summary_by_currency",
+            "get_aging_summary_for_currency",
+            "process_payment"
+          ]
         },
         "accounts_receivable": {
-          "coverage": 100,
+          "coverage": 93.3,
           "exposed": [
             "apply_credit_memo",
             "apply_payment_to_invoices",
@@ -5454,7 +5544,10 @@
             "update_collection_status",
             "void_credit_memo"
           ],
-          "missing": []
+          "missing": [
+            "get_aging_summary_by_currency",
+            "get_aging_summary_for_currency"
+          ]
         },
         "activity_logs": {
           "coverage": 100,
@@ -5697,7 +5790,7 @@
           "missing": []
         },
         "currency": {
-          "coverage": 100,
+          "coverage": 88.9,
           "exposed": [
             "base_currency",
             "convert",
@@ -5716,7 +5809,10 @@
             "set_rates",
             "update_settings"
           ],
-          "missing": []
+          "missing": [
+            "get_rate_as_of",
+            "set_rate_at"
+          ]
         },
         "custom_objects": {
           "coverage": 100,
@@ -5801,7 +5897,7 @@
           "missing": []
         },
         "fixed_assets": {
-          "coverage": 100,
+          "coverage": 91.7,
           "exposed": [
             "create",
             "dispose",
@@ -5815,7 +5911,9 @@
             "update",
             "write_off"
           ],
-          "missing": []
+          "missing": [
+            "post_usage_depreciation"
+          ]
         },
         "fraud": {
           "coverage": 100,
@@ -6195,7 +6293,7 @@
           "missing": []
         },
         "payments": {
-          "coverage": 100,
+          "coverage": 90.6,
           "exposed": [
             "authorize_interactive",
             "cancel",
@@ -6227,7 +6325,11 @@
             "set_default_payment_method",
             "update"
           ],
-          "missing": []
+          "missing": [
+            "capture",
+            "refund_with_provider_idempotent",
+            "void_with_provider"
+          ]
         },
         "prepayments": {
           "coverage": 100,
@@ -6466,7 +6568,7 @@
           "missing": []
         },
         "returns": {
-          "coverage": 100,
+          "coverage": 93.8,
           "exposed": [
             "add_tracking",
             "approve",
@@ -6484,10 +6586,12 @@
             "set_item_disposition",
             "update"
           ],
-          "missing": []
+          "missing": [
+            "complete_with_provider"
+          ]
         },
         "revenue_recognition": {
-          "coverage": 100,
+          "coverage": 81.8,
           "exposed": [
             "create_contract",
             "generate_schedule",
@@ -6499,7 +6603,10 @@
             "recognize_period",
             "update_contract"
           ],
-          "missing": []
+          "missing": [
+            "cancel_contract",
+            "recognize_milestone"
+          ]
         },
         "reviews": {
           "coverage": 100,
@@ -6664,7 +6771,7 @@
           "missing": []
         },
         "subscriptions": {
-          "coverage": 100,
+          "coverage": 92.1,
           "exposed": [
             "activate_plan",
             "archive_plan",
@@ -6702,7 +6809,11 @@
             "update_billing_cycle_status",
             "update_plan"
           ],
-          "missing": []
+          "missing": [
+            "change_plan",
+            "run_billing_tick",
+            "run_billing_tick_at"
+          ]
         },
         "supplier_skus": {
           "coverage": 100,
@@ -7057,7 +7168,7 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 59,
-      "applicableCount": 1273,
+      "applicableCount": 1291,
       "coverage": 4.6,
       "notes": "host (C#) layer is not traced; known in-memory fake at the host level",
       "domains": {
@@ -7076,14 +7187,14 @@
           ]
         },
         "accounts_payable": {
-          "coverage": 4.9,
+          "coverage": 4.4,
           "exposed": [
             "create_bill",
             "list_bills"
           ]
         },
         "accounts_receivable": {
-          "coverage": 7.1,
+          "coverage": 6.7,
           "exposed": [
             "get_aging_summary",
             "get_customer_aging"
@@ -7173,7 +7284,7 @@
           ]
         },
         "payments": {
-          "coverage": 3.4,
+          "coverage": 3.1,
           "exposed": [
             "create"
           ]
@@ -7193,7 +7304,7 @@
           ]
         },
         "returns": {
-          "coverage": 13.3,
+          "coverage": 12.5,
           "exposed": [
             "create",
             "list"
@@ -7234,8 +7345,8 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 88,
-      "applicableCount": 1273,
-      "coverage": 6.9,
+      "applicableCount": 1291,
+      "coverage": 6.8,
       "notes": "host (Java/JNI) layer is not traced",
       "domains": {
         "commerce": {
@@ -7253,7 +7364,7 @@
           ]
         },
         "accounts_payable": {
-          "coverage": 7.3,
+          "coverage": 6.7,
           "exposed": [
             "create_bill",
             "get_aging_summary",
@@ -7261,7 +7372,7 @@
           ]
         },
         "accounts_receivable": {
-          "coverage": 10.7,
+          "coverage": 10,
           "exposed": [
             "create_credit_memo",
             "get_aging_summary",
@@ -7377,7 +7488,7 @@
           ]
         },
         "payments": {
-          "coverage": 3.4,
+          "coverage": 3.1,
           "exposed": [
             "create"
           ]
@@ -7410,7 +7521,7 @@
           ]
         },
         "returns": {
-          "coverage": 40,
+          "coverage": 37.5,
           "exposed": [
             "approve",
             "complete",
@@ -7445,8 +7556,8 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 72,
-      "applicableCount": 1273,
-      "coverage": 5.7,
+      "applicableCount": 1291,
+      "coverage": 5.6,
       "notes": "host (Kotlin/JNI) layer is not traced",
       "domains": {
         "commerce": {
@@ -7464,7 +7575,7 @@
           ]
         },
         "accounts_payable": {
-          "coverage": 7.3,
+          "coverage": 6.7,
           "exposed": [
             "create_bill",
             "get_aging_summary",
@@ -7472,7 +7583,7 @@
           ]
         },
         "accounts_receivable": {
-          "coverage": 7.1,
+          "coverage": 6.7,
           "exposed": [
             "get_aging_summary",
             "get_dso"
@@ -7565,7 +7676,7 @@
           ]
         },
         "payments": {
-          "coverage": 10.3,
+          "coverage": 9.4,
           "exposed": [
             "create",
             "get",
@@ -7588,7 +7699,7 @@
           ]
         },
         "returns": {
-          "coverage": 40,
+          "coverage": 37.5,
           "exposed": [
             "approve",
             "complete",
@@ -7635,8 +7746,8 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 187,
-      "applicableCount": 1273,
-      "coverage": 14.7,
+      "applicableCount": 1291,
+      "coverage": 14.5,
       "notes": "engine linkage is behind an optional cargo feature",
       "domains": {
         "commerce": {
@@ -7654,7 +7765,7 @@
           ]
         },
         "accounts_payable": {
-          "coverage": 9.8,
+          "coverage": 8.9,
           "exposed": [
             "create_bill",
             "get_bill",
@@ -7663,7 +7774,7 @@
           ]
         },
         "accounts_receivable": {
-          "coverage": 10.7,
+          "coverage": 10,
           "exposed": [
             "create_credit_memo",
             "get_dso",
@@ -7727,7 +7838,7 @@
           ]
         },
         "currency": {
-          "coverage": 43.8,
+          "coverage": 38.9,
           "exposed": [
             "base_currency",
             "convert",
@@ -7819,7 +7930,7 @@
           ]
         },
         "payments": {
-          "coverage": 3.4,
+          "coverage": 3.1,
           "exposed": [
             "create"
           ]
@@ -7883,7 +7994,7 @@
           ]
         },
         "returns": {
-          "coverage": 33.3,
+          "coverage": 31.3,
           "exposed": [
             "approve",
             "create",
@@ -7916,7 +8027,7 @@
           ]
         },
         "subscriptions": {
-          "coverage": 31.4,
+          "coverage": 28.9,
           "exposed": [
             "cancel",
             "create_plan",
@@ -7990,7 +8101,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1273,
+      "applicableCount": 1291,
       "coverage": 0,
       "notes": "does not depend on stateset-embedded",
       "domains": {}
@@ -8002,8 +8113,8 @@
       "engineBacked": true,
       "gated": false,
       "exposedCount": 62,
-      "applicableCount": 1273,
-      "coverage": 4.9,
+      "applicableCount": 1291,
+      "coverage": 4.8,
       "notes": "host (Swift) layer is not traced; known in-memory fake at the host level",
       "domains": {
         "commerce": {
@@ -8021,7 +8132,7 @@
           ]
         },
         "accounts_payable": {
-          "coverage": 7.3,
+          "coverage": 6.7,
           "exposed": [
             "create_bill",
             "get_aging_summary",
@@ -8029,7 +8140,7 @@
           ]
         },
         "accounts_receivable": {
-          "coverage": 7.1,
+          "coverage": 6.7,
           "exposed": [
             "get_aging_summary",
             "get_dso"
@@ -8120,7 +8231,7 @@
           ]
         },
         "payments": {
-          "coverage": 3.4,
+          "coverage": 3.1,
           "exposed": [
             "create"
           ]
@@ -8141,7 +8252,7 @@
           ]
         },
         "returns": {
-          "coverage": 13.3,
+          "coverage": 12.5,
           "exposed": [
             "create",
             "list"
@@ -8182,7 +8293,7 @@
       "engineBacked": false,
       "gated": false,
       "exposedCount": 0,
-      "applicableCount": 1273,
+      "applicableCount": 1291,
       "coverage": 0,
       "notes": "in-memory reimplementation; does not link stateset-embedded",
       "domains": {}
@@ -8252,8 +8363,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 220,
-      "applicableCount": 1273,
-      "coverage": 17.3,
+      "applicableCount": 1291,
+      "coverage": 17,
       "notes": null,
       "hostMethodCount": 245,
       "mappedTypes": {
@@ -8298,7 +8409,7 @@
       ],
       "domains": {
         "accounts_payable": {
-          "coverage": 24.4,
+          "coverage": 22.2,
           "exposed": [
             "approve_bill",
             "cancel_bill",
@@ -8313,7 +8424,7 @@
           ]
         },
         "accounts_receivable": {
-          "coverage": 28.6,
+          "coverage": 26.7,
           "exposed": [
             "create_credit_memo",
             "get_aging_summary",
@@ -8377,7 +8488,7 @@
           ]
         },
         "currency": {
-          "coverage": 25,
+          "coverage": 22.2,
           "exposed": [
             "convert",
             "get_rate",
@@ -8478,7 +8589,7 @@
           ]
         },
         "payments": {
-          "coverage": 20.7,
+          "coverage": 18.8,
           "exposed": [
             "create",
             "create_refund",
@@ -8557,7 +8668,7 @@
           ]
         },
         "returns": {
-          "coverage": 40,
+          "coverage": 37.5,
           "exposed": [
             "approve",
             "complete",
@@ -8592,7 +8703,7 @@
           ]
         },
         "subscriptions": {
-          "coverage": 31.4,
+          "coverage": 28.9,
           "exposed": [
             "activate_plan",
             "archive_plan",
@@ -8671,8 +8782,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 71,
-      "applicableCount": 1273,
-      "coverage": 5.6,
+      "applicableCount": 1291,
+      "coverage": 5.5,
       "notes": null,
       "hostMethodCount": 71,
       "mappedTypes": {
@@ -8723,7 +8834,7 @@
           ]
         },
         "currency": {
-          "coverage": 25,
+          "coverage": 22.2,
           "exposed": [
             "convert",
             "get_rate",
@@ -8767,7 +8878,7 @@
           ]
         },
         "payments": {
-          "coverage": 10.3,
+          "coverage": 9.4,
           "exposed": [
             "create",
             "get",
@@ -8799,7 +8910,7 @@
           ]
         },
         "returns": {
-          "coverage": 40,
+          "coverage": 37.5,
           "exposed": [
             "approve",
             "complete",
@@ -8821,7 +8932,7 @@
           ]
         },
         "subscriptions": {
-          "coverage": 31.4,
+          "coverage": 28.9,
           "exposed": [
             "activate_plan",
             "archive_plan",
@@ -8863,8 +8974,8 @@
       "engineBacked": null,
       "gated": false,
       "exposedCount": 134,
-      "applicableCount": 1273,
-      "coverage": 10.5,
+      "applicableCount": 1291,
+      "coverage": 10.4,
       "notes": null,
       "hostMethodCount": 148,
       "mappedTypes": {
@@ -8975,7 +9086,7 @@
           ]
         },
         "payments": {
-          "coverage": 20.7,
+          "coverage": 18.8,
           "exposed": [
             "count",
             "create",
@@ -9030,7 +9141,7 @@
           ]
         },
         "returns": {
-          "coverage": 40,
+          "coverage": 37.5,
           "exposed": [
             "approve",
             "count",
@@ -9052,7 +9163,7 @@
           ]
         },
         "subscriptions": {
-          "coverage": 45.7,
+          "coverage": 42.1,
           "exposed": [
             "activate_plan",
             "archive_plan",

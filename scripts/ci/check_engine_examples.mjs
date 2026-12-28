@@ -243,6 +243,16 @@ if (!pythonOnly) {
   runScriptOk(process.execPath, 'examples/node/01_getting_started.js', '73 available');
   runScriptOk(
     process.execPath,
+    'examples/agents/x402-demo-flows.mjs',
+    'Closing balance        0.150000 USDC',
+  );
+  runScriptOk(
+    process.execPath,
+    'examples/governed-journeys/demo.mjs',
+    'GOVERNED COMMERCE JOURNEYS: PASS',
+  );
+  runScriptOk(
+    process.execPath,
     'examples/single-file-store/server.mjs',
     'SINGLE-FILE STORE SELF-TEST: PASS',
     ['--self-test'],

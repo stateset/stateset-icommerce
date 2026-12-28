@@ -3770,7 +3770,7 @@
     },
     {
       "name": "confirm_reservation",
-      "description": "Confirm an inventory reservation, deducting the reserved quantity from stock.",
+      "description": "Confirm an inventory reservation (fully or partially via quantity), deducting the confirmed quantity from stock.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__confirm_reservation",
@@ -9971,7 +9971,7 @@
     },
     {
       "name": "ship_order",
-      "description": "Mark an order as shipped with optional tracking number.",
+      "description": "Mark an order as shipped (fully or partially by specifying per-line quantities) with an optional tracking number.",
       "serverName": "stateset-commerce",
       "source": "cli/src/mcp-server.js",
       "qualifiedName": "mcp__stateset-commerce__ship_order",

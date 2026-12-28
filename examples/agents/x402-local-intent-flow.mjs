@@ -12,8 +12,12 @@ import {
   walletAddressFromPublicKey,
 } from './x402-demo-helpers.mjs';
 
-const { Commerce, ed25519Sign, vesHybridGenerateSigningKeypair, vesX402ComputeSigningHash } =
-  embedded;
+const {
+  Commerce,
+  vesHybridGenerateSigningKeypair,
+  vesHybridSignEventHash,
+  vesX402ComputeSigningHash,
+} = embedded;
 
 function signingHashInputFromIntent(intent) {
   return {
@@ -39,7 +43,37 @@ export async function runLocalIntentFlowDemo() {
   const sellerKeys = vesHybridGenerateSigningKeypair();
   const buyerAddress = walletAddressFromPublicKey(buyerKeys.ed25519PublicKey);
   const sellerAddress = walletAddressFromPublicKey(sellerKeys.ed25519PublicKey);
-  const orderId = crypto.randomUUID();
+
+  const buyerCustomer = await commerce.customers.create({
+    email: 'procurement-agent@stateset.local',
+    firstName: 'Procurement',
+    lastName: 'Agent',
+  });
+  const sensorProduct = await commerce.products.create({
+    name: 'Industrial Safety Sensor',
+    description: 'Restock sensor unit for autonomous purchase orders',
+    variants: [{ sku: 'SENSOR-SAFE-01', name: 'Standard', price: 0.1 }],
+  });
+  await commerce.products.activate(sensorProduct.id);
+  await commerce.inventory.createItem({
+    sku: 'SENSOR-SAFE-01',
+    name: 'Industrial Safety Sensor',
+    initialQuantity: 50,
+  });
+  const purchaseOrder = await commerce.orders.create({
+    customerId: buyerCustomer.id,
+    currency: 'USD',
+    items: [
+      {
+        productId: sensorProduct.id,
+        sku: 'SENSOR-SAFE-01',
+        name: 'Industrial Safety Sensor',
+        quantity: 25,
+        unitPriceExact: '0.10',
+      },
+    ],
+  });
+  const orderId = purchaseOrder.id;
 
   const buyerCard = await commerce.x402.registerAgent({
     name: 'procurement-agent',
@@ -76,12 +110,28 @@ export async function runLocalIntentFlowDemo() {
   });
   const storedIntent = await commerce.x402.getIntent(createdIntent.id);
   const signingHash = vesX402ComputeSigningHash(signingHashInputFromIntent(storedIntent));
-  const signature = ed25519Sign(signingHash, buyerKeys.ed25519PrivateKey);
+  const hybridSig = vesHybridSignEventHash(
+    signingHash,
+    buyerKeys.ed25519PrivateKey,
+    buyerKeys.mlDsa65Seed,
+  );
 
   const signedIntent = await commerce.x402.signIntent(createdIntent.id, {
-    signature: toHex(signature),
+    signatureScheme: 'ed25519_ml_dsa65',
+    signature: toHex(hybridSig.ed25519Signature),
     publicKey: toHex(buyerKeys.ed25519PublicKey),
+    signatureBundle: {
+      mlDsa65Signature: hybridSig.mlDsa65Signature,
+    },
+    publicKeyBundle: {
+      mlDsa65PublicKey: buyerKeys.mlDsa65PublicKey,
+    },
   });
+  const sequencedIntent = await commerce.x402.markSequenced(
+    createdIntent.id,
+    1,
+    crypto.randomUUID(),
+  );
   const settledIntent = await commerce.x402.markSettled(
     createdIntent.id,
     createDemoTxHash(),
@@ -104,6 +154,7 @@ export async function runLocalIntentFlowDemo() {
     persistedSigningHash === toHex(signingHash) ? 'yes' : 'no',
   );
   printKeyValue('Signed status', signedIntent.status);
+  printKeyValue('Sequenced status', sequencedIntent.status);
   printKeyValue('Settled status', settledIntent.status);
   printKeyValue('Intent count', listedIntents.length);
   console.log('Latest intent            ' + JSON.stringify(listedIntents[0], null, 2));
