@@ -349,14 +349,14 @@ const SAFE_EXCEPTIONS: &[(&str, &str, &str)] = &[
          governed outbox event and seal the receipt chain in the same transaction",
     ),
     (
-        "kernel_executor.rs",
+        "kernel_executor/fulfillment_inventory.rs",
         "execute_reserve_inventory",
         "delegates reservation creation to `SqliteInventoryRepository::reserve_in_tx` (which \
          appends `inventory.reserved.v1` inside the same transaction), then enriches that \
          outbox row with `command_id` and seals the governed receipt",
     ),
     (
-        "kernel_executor.rs",
+        "kernel_executor/fulfillment_inventory.rs",
         "execute_inventory_lifecycle",
         "delegates lifecycle mutation to `SqliteInventoryRepository::{confirm_reservation_*, \
          release_reservation_in_tx}` (which appends the inventory lifecycle outbox event inside \
@@ -606,19 +606,31 @@ fn test_only_file_attribute_does_not_hide_production_code() {
     assert_eq!(strip_test_module(literal), literal);
 }
 
-fn sqlite_sources() -> Vec<(String, String)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sqlite");
-    let mut out = Vec::new();
-    for entry in fs::read_dir(&dir).expect("read src/sqlite") {
+fn collect_rs_sources(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+    for entry in fs::read_dir(dir).expect("read src/sqlite") {
         let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_rs_sources(root, &path, out);
+            continue;
+        }
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }
-        let name = path.file_name().and_then(|n| n.to_str()).expect("file name").to_string();
+        let rel = path
+            .strip_prefix(root)
+            .expect("relative path under src/sqlite")
+            .to_string_lossy()
+            .replace('\\', "/");
         let full = fs::read_to_string(&path).expect("read source");
         let production = strip_test_module(&full).to_string();
-        out.push((name, production));
+        out.push((rel, production));
     }
+}
+
+fn sqlite_sources() -> Vec<(String, String)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sqlite");
+    let mut out = Vec::new();
+    collect_rs_sources(&dir, &dir, &mut out);
     out.sort();
     out
 }

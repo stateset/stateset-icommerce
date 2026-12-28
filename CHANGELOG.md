@@ -49,10 +49,11 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Changed
 
-- **Modular Kernel Repository Executors**
-  (`crates/stateset-db/src/{sqlite,postgres}/kernel_executor/repository*.rs`,
+- **Modular Kernel Executors & Repository Submodules**
+  (`crates/stateset-db/src/{sqlite,postgres}/kernel_executor{.rs,/*.rs}`,
+  `crates/stateset-db/tests/capability_parity_gate.rs`,
   `scripts/ci/check_kernel_coverage.mjs`):
-  - Decomposed the ~8k-line `sqlite` and `postgres` `kernel_executor/repository.rs` files into 6 mirrored domain modules (`repository.rs`, `repository_wms.rs`, `repository_traceability.rs`, `repository_procurement.rs`, `repository_operations.rs`, `repository_commerce_a2a.rs`) with zero API or behavior changes and auto-discovered kernel executor module coverage checks.
+  - Decomposed both the ~5.5k-line `kernel_executor.rs` files (`kernel_executor.rs`, `fulfillment_inventory.rs`, `a2a_escrow.rs`, `storefront_checkout.rs`) and the ~8k-line `kernel_executor/repository.rs` files (`repository.rs`, `repository_wms.rs`, `repository_traceability.rs`, `repository_procurement.rs`, `repository_operations.rs`, `repository_commerce_a2a.rs`) into mirrored domain modules across SQLite and PostgreSQL with zero API or behavior changes, extended `capability_parity_gate` to enforce envelope guards on direct-tx submodules, and auto-discovered all `kernel_executor/*.rs` modules in `check_kernel_coverage.mjs`.
 
 ## [2.9.0] - 2026-12-25
 

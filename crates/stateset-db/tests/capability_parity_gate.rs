@@ -327,6 +327,13 @@ fn kernel_executors_expose_the_same_op_semantics_on_both_backends() {
     }
 }
 
+/// Submodules extracted directly from `kernel_executor.rs` that manage their
+/// own receipt transactions (and are therefore verified by
+/// `every_kernel_op_runs_the_shared_envelope_guard_chain` rather than
+/// `repository_step`).
+const DIRECT_TX_EXECUTOR_MODULES: [&str; 3] =
+    ["a2a_escrow.rs", "fulfillment_inventory.rs", "storefront_checkout.rs"];
+
 /// Every governed op must run the shared envelope guard chain
 /// (`CommandRun::prepare` + `EnvelopeGuard`), which is what enforces actor
 /// coherence — a principal may not approve its own command, and an agent may
@@ -335,7 +342,7 @@ fn kernel_executors_expose_the_same_op_semantics_on_both_backends() {
 #[test]
 fn every_kernel_op_runs_the_shared_envelope_guard_chain() {
     for (backend, source) in [("sqlite", SQLITE_EXECUTOR), ("postgres", POSTGRES_EXECUTOR)] {
-        for (name, body) in executor_ops(source) {
+        for (name, body) in all_executor_ops(backend, source) {
             // Dispatch-only wrappers delegate to a shared implementation.
             if !body.contains("replay_or_conflict(") {
                 continue;
@@ -412,7 +419,16 @@ fn every_repository_command_uses_the_transactional_envelope_guard() {
                 );
             }
         }
+        for required_direct in DIRECT_TX_EXECUTOR_MODULES {
+            assert!(
+                modules.iter().any(|(name, _)| name == required_direct),
+                "{backend}: missing expected direct-tx executor module `{required_direct}`"
+            );
+        }
         for (file, source) in modules {
+            if DIRECT_TX_EXECUTOR_MODULES.contains(&file.as_str()) {
+                continue;
+            }
             for (op, body) in executor_ops(&source) {
                 if op == "execute_pair_print_station" {
                     assert!(
