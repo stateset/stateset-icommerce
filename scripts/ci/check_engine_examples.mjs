@@ -57,9 +57,9 @@ function validateDocumentedRepoPaths() {
   );
 }
 
-function runScriptOk(bin, relativeExamplePath, expectedSubstring) {
+function runScriptOk(bin, relativeExamplePath, expectedSubstring, extraArgs = []) {
   const examplePath = path.join(rootDir, relativeExamplePath);
-  const run = spawnSync(bin, [examplePath], {
+  const run = spawnSync(bin, [examplePath, ...extraArgs], {
     cwd: rootDir,
     encoding: 'utf8',
     env: process.env,
@@ -241,6 +241,15 @@ if (!pythonOnly) {
 
   runScriptOk(process.execPath, 'examples/node/basic_usage.js', '98 available');
   runScriptOk(process.execPath, 'examples/node/01_getting_started.js', '73 available');
+  runScriptOk(
+    process.execPath,
+    'examples/single-file-store/server.mjs',
+    'SINGLE-FILE STORE SELF-TEST: PASS',
+    ['--self-test'],
+  );
+  runScriptOk(process.execPath, 'playground/serve.mjs', 'PLAYGROUND SELF-TEST: PASS', [
+    '--self-test',
+  ]);
 }
 
 if (!jsOnly) {

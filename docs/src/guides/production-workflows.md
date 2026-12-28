@@ -33,7 +33,7 @@ stateset studio --db ./store.db --a2a-db ./a2a.db --approvals-dir ./.stateset/ap
 ## 2. Compact 9-Tool MCP Server (`stateset mcp-canonical`)
 
 For context-constrained AI agents that perform better with a small, high-level
-tool surface instead of 210–1,009 granular CRUD tools:
+tool surface instead of 225–1,227 granular CRUD tools:
 
 ```bash
 # Stdio (Claude Desktop, Cursor, Windsurf)
@@ -53,8 +53,8 @@ Exposes exactly 9 tools over MCP stdio (protocol `2026-07-28` + legacy 2025):
 - `commerce_quote`, `commerce_buy`, `commerce_sell`, `commerce_pay`,
   `commerce_fulfill`, `commerce_return_order`, `commerce_refund`,
   `commerce_subscribe`
-- `commerce_discover_tools` — progressive keyword search over the full 990+
-  domain catalog when specialized ERP/finance tools are needed.
+- `commerce_discover_tools` — progressive keyword search over the full 1,227-tool
+  catalog when specialized ERP/finance tools are needed.
 
 Without `--apply`, all mutating verbs run in preview mode and write nothing.
 

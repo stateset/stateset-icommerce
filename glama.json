@@ -3,7 +3,7 @@
   "maintainers": ["stateset", "domsteil"],
   "name": "stateset-icommerce",
   "version": "2.9.0",
-  "description": "The SQLite of Commerce — embedded commerce engine exposing 1,009 MCP tools across 89 domains (orders, inventory, checkout, payments, finance GL, WMS, 12-region global compliance & local QR rails) against a local SQLite database with exact decimal math and governed write policies.",
+  "description": "The SQLite of Commerce — embedded commerce engine exposing 1,227 MCP tools across 89 domains (orders, inventory, checkout, payments, finance GL, WMS, 12-region global compliance & local QR rails) against a local SQLite database with exact decimal math and governed write policies.",
   "repository": "https://github.com/stateset/stateset-icommerce",
   "homepage": "https://stateset.com",
   "license": "MIT OR Apache-2.0",

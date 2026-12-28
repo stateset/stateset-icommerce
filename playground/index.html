@@ -67,14 +67,14 @@
           <div class="hero-cmd">
             <code>npx -y -p @stateset/cli stateset-demo</code>
             <button class="btn btn-ghost btn-xs" id="copyHeroCmd" type="button">Copy</button>
-            <a
+            <button
               class="btn btn-primary btn-xs"
-              href="./api/demo-store.db"
-              download="stateset-demo-store.db"
-              title="Download a real seeded SQLite 3 store.db (catalog, order, governed receipt, balanced GL) when running locally via npm run playground"
+              id="downloadStoreBtn"
+              type="button"
+              title="Download a real seeded SQLite 3 store.db (catalog, order, governed receipt, balanced GL)"
             >
               ⬇ Download Real store.db
-            </a>
+            </button>
           </div>
         </div>
 

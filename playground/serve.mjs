@@ -264,7 +264,16 @@ const isMain =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isMain) {
-  if (process.argv.includes('--self-test')) {
+  const writeIdx = process.argv.indexOf('--write-demo-store');
+  if (writeIdx !== -1) {
+    const outPath = path.resolve(process.argv[writeIdx + 1] || 'stateset-demo-store.db');
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    const { bytes, manifest } = await buildDownloadableDemoStore();
+    fs.writeFileSync(outPath, bytes);
+    console.log(
+      `Wrote ${outPath} (${Math.round(bytes.length / 1024)}KB, sha256=${manifest.checksum})`,
+    );
+  } else if (process.argv.includes('--self-test')) {
     const server = createPlaygroundServer();
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
@@ -273,7 +282,9 @@ if (isMain) {
     try {
       const html = await fetch(`${base}/`).then((r) => r.text());
       assert.match(html, /StateSet iCommerce/);
-      assert.match(html, /\/api\/demo-store\.db/);
+      assert.match(html, /id="downloadStoreBtn"/);
+      const appJs = await fetch(`${base}/app.js`).then((r) => r.text());
+      assert.match(appJs, /\.\/api\/demo-store\.db/);
 
       const dbRes = await fetch(`${base}/api/demo-store.db`);
       assert.equal(dbRes.status, 200);

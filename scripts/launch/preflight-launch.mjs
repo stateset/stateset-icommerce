@@ -57,16 +57,39 @@ function runPython(args) {
 
 console.log('\nStateSet iCommerce — Launch Readiness Preflight\n');
 
-step('10-second viral demo (stateset-demo --self-test)', () => {
+step('10-second viral demo (stateset-demo --self-test & --db keep-file)', () => {
   const out = JSON.parse(runNode(['cli/bin/stateset-demo.js', '--self-test', '--json']));
   if (
     !out.ok ||
     out.kernel.attacksBlocked !== 3 ||
-    out.audit.tamperReason !== 'hash_chain_mismatch'
+    out.audit.tamperReason !== 'hash_chain_mismatch' ||
+    !out.accounting?.balanced
   ) {
     throw new Error('Unexpected stateset-demo output');
   }
-  return `${out.audit.entriesVerified} receipts verified, 3/3 attacks blocked`;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stateset-demo-keep-'));
+  try {
+    const keptPath = path.join(tmpDir, 'kept-store.db');
+    const kept = JSON.parse(
+      runNode(['cli/bin/stateset-demo.js', '--fast', '--json', '--db', keptPath]),
+    );
+    if (!kept.ok || !kept.kept || !fs.existsSync(keptPath)) {
+      throw new Error('stateset-demo --db did not persist store file');
+    }
+    const header = Buffer.alloc(16);
+    const fd = fs.openSync(keptPath, 'r');
+    try {
+      fs.readSync(fd, header, 0, 16, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (header.toString('utf8') !== 'SQLite format 3\0') {
+      throw new Error('Persisted stateset-demo --db file is not valid SQLite 3');
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  return `${out.audit.entriesVerified} receipts verified, 3/3 attacks blocked, balanced GL + --db keep-file verified`;
 });
 
 step('Universal MCP auto-installer tests (stateset-install-mcp)', () => {
@@ -154,14 +177,18 @@ step('Python stdlib offline SHA-256 JCS verifier & ASGI/WSGI Poppy middleware', 
   return 'sha256-jcs-v1 Python parity + FastAPI ASGI & Flask WSGI Poppy verified';
 });
 
-step('Browser Web Crypto audit verifier parity & 6-tab Playground syntax', () => {
+step('Browser Web Crypto audit verifier parity, 6-tab Playground & live store.db', () => {
   runNode(['--test', 'playground/verifier.test.mjs']);
   runNode(['--check', 'playground/app.js']);
   const html = fs.readFileSync(path.join(repoRoot, 'playground/index.html'), 'utf8');
   for (const tab of ['redteam', 'verifier', 'shopify', 'config', 'auction', 'poppy']) {
     if (!html.includes(`data-tab="${tab}"`)) throw new Error(`Missing playground tab: ${tab}`);
   }
-  return '6 interactive tabs (incl. Poppy Grader + OAuth/DPoP) + sha256-jcs-v1 parity verified';
+  const pgOut = runNode(['playground/serve.mjs', '--self-test']).trim();
+  if (!pgOut.includes('PLAYGROUND SELF-TEST: PASS')) {
+    throw new Error(`Unexpected playground serve output: ${pgOut}`);
+  }
+  return '6 interactive tabs + sha256-jcs-v1 parity + downloadable SQLite store.db verified';
 });
 
 step('GitHub Pages static bundle assembly & link integrity (.github/workflows/pages.yml)', () => {

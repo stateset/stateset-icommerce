@@ -3,7 +3,7 @@
 
 name: stateset-commerce
 description: >
-  The SQLite of Commerce — an embedded commerce engine serving 1,009 MCP
+  The SQLite of Commerce — an embedded commerce engine serving 1,227 MCP
   tools across 89 domains: orders, inventory, customers, products, carts
   and checkout, payments and refunds, returns/RMA, subscriptions,
   promotions, analytics and forecasting, a full finance suite (GL,
@@ -82,7 +82,7 @@ tools:
   - discover_agents
   - a2a_pay
   - a2a_request_quote
-  # ... representative sample — 900+ tools total; the generated catalog
+  # ... representative sample — 1,227 tools total; the generated catalog
   # lives at https://github.com/stateset/stateset-icommerce/blob/master/cli/docs/TOOLS.md
 
 keywords:

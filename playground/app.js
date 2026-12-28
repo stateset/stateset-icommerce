@@ -94,6 +94,45 @@ document.getElementById('copyHeroCmd').addEventListener('click', () => {
   copyText('npx -y -p @stateset/cli stateset-demo', 'Copied 10-second demo command');
 });
 
+const downloadStoreBtn = document.getElementById('downloadStoreBtn');
+if (downloadStoreBtn) {
+  downloadStoreBtn.addEventListener('click', async () => {
+    const fallbackCmd = 'npx -y -p @stateset/cli stateset-demo --db ./stateset-demo-store.db';
+    try {
+      const res = await fetch('./api/demo-store.db', { cache: 'no-store' });
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        const header = new TextDecoder().decode(new Uint8Array(buf.slice(0, 16)));
+        if (header === 'SQLite format 3\u0000') {
+          const sha = res.headers.get('x-stateset-backup-sha256') || '';
+          const blob = new Blob([buf], { type: 'application/x-sqlite3' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'stateset-demo-store.db';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          const kb = Math.max(1, Math.round(buf.byteLength / 1024));
+          showToast(
+            sha
+              ? `Downloaded stateset-demo-store.db (${kb} KB · sha256 ${sha.slice(0, 12)}…)`
+              : `Downloaded stateset-demo-store.db (${kb} KB)`,
+          );
+          return;
+        }
+      }
+    } catch {
+      // Static preview without live Node server; fall back to local 1-liner.
+    }
+    await copyText(
+      fallbackCmd,
+      'Static preview — copied CLI command to mint & keep stateset-demo-store.db locally',
+    );
+  });
+}
+
 // ── Lab 1: Red-Team the Trust Kernel ─────────────────────────────────────────
 
 const ALLOWED_TENANT = 'tenant:demo';

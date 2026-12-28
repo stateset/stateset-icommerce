@@ -41,14 +41,21 @@ const LOCAL_MUSE_BIN = path.resolve(__dirname, '../../bin/stateset-muse.js');
 const LOCAL_MCP_BIN = path.resolve(__dirname, '../../bin/stateset-mcp-http.js');
 const LOCAL_POPPY_CHECK = path.resolve(__dirname, '../../bin/stateset-poppy-check.js');
 
-function getFreePort() {
+function reserveFreePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.once('error', reject);
     srv.listen(0, '127.0.0.1', () => {
       const addr = srv.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
+      let released = false;
+      const release = () =>
+        new Promise((res, rej) => {
+          if (released) return res();
+          released = true;
+          srv.close((err) => (err ? rej(err) : res()));
+        });
+      resolve({ port, release });
     });
   });
 }
@@ -219,9 +226,7 @@ export async function startSandboxGateway({
 } = {}) {
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
 
-  const [musePort, mcpPort] = await Promise.all([getFreePort(), getFreePort()]);
-
-  // Bind public gateway first if port === 0 so we know the real publicUrl
+  // Bind public gateway first so its port is held before reserving child ports.
   let resolvedPublicUrl = publicUrl;
   const server = http.createServer();
   await new Promise((resolve, reject) => {
@@ -236,6 +241,22 @@ export async function startSandboxGateway({
   }
   const normalizedPublicUrl = resolvedPublicUrl.replace(/\/+$/, '');
   const parsedPublic = new URL(normalizedPublicUrl);
+
+  // Hold both internal port leases simultaneously so neither child can collide
+  // with the public gateway or with each other while the first child boots.
+  let mcpLease = null;
+  let museLease = null;
+  try {
+    mcpLease = await reserveFreePort();
+    museLease = await reserveFreePort();
+  } catch (err) {
+    if (mcpLease) await mcpLease.release().catch(() => {});
+    if (museLease) await museLease.release().catch(() => {});
+    await new Promise((resolve) => server.close(resolve));
+    throw err;
+  }
+  const mcpPort = mcpLease.port;
+  const musePort = museLease.port;
 
   const museBin = resolveBinCommand(LOCAL_MUSE_BIN, 'stateset-muse');
   const mcpBin = resolveBinCommand(LOCAL_MCP_BIN, 'stateset-mcp-http');
@@ -292,35 +313,51 @@ export async function startSandboxGateway({
     '--quiet-audit',
   ];
 
-  // Boot MCP first so it seeds the shared SQLite file before Muse opens it
-  const mcpChild = spawn(mcpBin.cmd, mcpArgs, {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env },
-  });
+  let mcpChild = null;
   let mcpStderr = '';
-  mcpChild.stderr.on('data', (c) => {
-    mcpStderr += c.toString();
-  });
+  let museChild = null;
+  let museStderr = '';
 
   const stopChildren = async () => {
     for (const child of [museChild, mcpChild]) {
       if (child && !child.killed && child.exitCode === null) {
         child.kill('SIGTERM');
         await new Promise((resolve) => {
-          child.once('exit', resolve);
-          setTimeout(resolve, 2500);
+          const timer = setTimeout(() => {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // already exited
+            }
+            resolve();
+          }, 2500);
+          timer.unref?.();
+          child.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
         });
       }
     }
   };
 
-  let museChild = null;
-  let museStderr = '';
   try {
+    // Release MCP port lease right before spawning MCP so no other process steals it.
+    await mcpLease.release();
+    mcpChild = spawn(mcpBin.cmd, mcpArgs, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env },
+    });
+    mcpChild.stderr.on('data', (c) => {
+      mcpStderr += c.toString();
+    });
+
     await waitForHealth(`http://127.0.0.1:${mcpPort}/health`, mcpChild, () => mcpStderr);
 
+    // Release Muse port lease right before spawning Muse.
+    await museLease.release();
     museChild = spawn(museBin.cmd, museArgs, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'ignore', 'pipe'],
       env: { ...process.env, STATESET_MUSE_API_KEYS: apiKey },
     });
     museChild.stderr.on('data', (c) => {
@@ -329,6 +366,8 @@ export async function startSandboxGateway({
 
     await waitForHealth(`http://127.0.0.1:${musePort}/health`, museChild, () => museStderr);
   } catch (err) {
+    await mcpLease.release().catch(() => {});
+    await museLease.release().catch(() => {});
     await stopChildren();
     await new Promise((resolve) => server.close(resolve));
     throw err;
@@ -360,7 +399,11 @@ export async function startSandboxGateway({
 
   const stop = async () => {
     await stopChildren();
-    await new Promise((resolve) => server.close(resolve));
+    server.closeIdleConnections?.();
+    await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections?.();
+    });
   };
 
   return {

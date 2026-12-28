@@ -23,7 +23,7 @@
 
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -42,6 +42,7 @@ Usage:
   stateset demo [options]
 
 Options:
+  --db <path>   Persist the generated SQLite store to <path> instead of a temp file
   --fast        Run a shorter micro-benchmark (50 ops instead of 200)
   --json        Emit structured JSON summary (machine-readable)
   --self-test   Assert every invariant and exit non-zero on failure
@@ -149,7 +150,12 @@ function kernelEnvelope(
   };
 }
 
-export async function runViralDemo({ fast = false, silent = false, useColor = true } = {}) {
+export async function runViralDemo({
+  fast = false,
+  silent = false,
+  useColor = true,
+  dbPath: customDbPath = null,
+} = {}) {
   const s = makeStyle(useColor);
   const log = (...args) => {
     if (!silent) console.log(...args);
@@ -160,8 +166,12 @@ export async function runViralDemo({ fast = false, silent = false, useColor = tr
   const { Commerce, KernelAudit } = await import('@stateset/embedded');
   const engineLoadMs = performance.now() - loadStart;
 
-  const workDir = mkdtempSync(path.join(os.tmpdir(), 'stateset-viral-demo-'));
-  const dbPath = path.join(workDir, 'store.db');
+  const keepDb = Boolean(customDbPath);
+  const workDir = keepDb ? null : mkdtempSync(path.join(os.tmpdir(), 'stateset-viral-demo-'));
+  const dbPath = keepDb ? path.resolve(customDbPath) : path.join(workDir, 'store.db');
+  if (keepDb) {
+    mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
   const stockIters = fast ? 100 : 400;
   const orderIters = fast ? 30 : 120;
 
@@ -555,6 +565,7 @@ export async function runViralDemo({ fast = false, silent = false, useColor = tr
       bootMs: Number(bootMs.toFixed(1)),
       totalMs: Number(totalMs.toFixed(1)),
       dbSizeKb: dbKb,
+      ...(keepDb ? { dbPath, kept: true } : { kept: false }),
       benchmarks: {
         stockLookup: {
           iterations: stockIters,
@@ -593,6 +604,9 @@ export async function runViralDemo({ fast = false, silent = false, useColor = tr
       s.brightGreen(s.bold('ALL PROOFS PASSED')) +
         s.dim(` in ${(totalMs / 1000).toFixed(2)}s — zero network calls, zero API keys.`),
     );
+    if (keepDb) {
+      log(`  ${s.brightGreen('💾')} Store kept on disk: ${s.bold(dbPath)} (${dbSizeLabel})`);
+    }
     log('');
     log(s.bold('Next 1-command moves:'));
     log(
@@ -621,7 +635,9 @@ export async function runViralDemo({ fast = false, silent = false, useColor = tr
         // best-effort cleanup
       }
     }
-    rmSync(workDir, { recursive: true, force: true });
+    if (workDir) {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -647,6 +663,7 @@ const isMain =
 if (isMain) {
   const { values } = parseArgs({
     options: {
+      db: { type: 'string' },
       fast: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       'self-test': { type: 'boolean', default: false },
@@ -673,6 +690,7 @@ if (isMain) {
     fast: values.fast || values['self-test'],
     silent,
     useColor,
+    dbPath: values.db || null,
   });
 
   if (values.json) {
