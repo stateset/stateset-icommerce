@@ -16,8 +16,10 @@ prompt, not by the framework.
 | `vercel-ai-guardrails.mjs` | Vercel AI SDK (`createVercelAITools`) |
 | `langchain-guardrails.mjs` | LangChain structured tools (`createLangChainTools`) |
 | `openai-guardrails.mjs` | OpenAI Responses/Agents tool calls (`executeOpenAIToolCall`) |
+| `mastra-guardrails.mjs` | Mastra (`createTool({ id, description, inputSchema, execute })`) |
 | `custom-runtime-guardrails.mjs` | Generic descriptors for any agent loop, incl. Claude Agent SDK (`createToolDescriptors`) |
 | `../python/guardrails_quickstart.py` | Python Trust Kernel guardrails + balanced double-entry GL + offline `KernelAudit` tamper check |
+| `../python/crewai_autogen_guardrails.py` | Python CrewAI & AutoGen governed `EmbeddedAgentToolkit` guardrails |
 
 ```bash
 node examples/agents/vercel-ai-guardrails.mjs

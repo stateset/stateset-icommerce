@@ -39,7 +39,10 @@ sealed kernel receipt with the stable code `commerce.refund.exceeds_captured`.
 node examples/agents/vercel-ai-guardrails.mjs      # Vercel AI SDK
 node examples/agents/langchain-guardrails.mjs      # LangChain structured tools
 node examples/agents/openai-guardrails.mjs         # OpenAI tool calls
+node examples/agents/mastra-guardrails.mjs         # Mastra createTool()
 node examples/agents/custom-runtime-guardrails.mjs # any agent loop / Claude Agent SDK
+python examples/python/guardrails_quickstart.py    # Python Trust Kernel + GL + offline audit
+python examples/python/crewai_autogen_guardrails.py # Python CrewAI & AutoGen governed toolkit
 ```
 
 Each runs in CI. See `examples/agents/README.md` for the pattern and the

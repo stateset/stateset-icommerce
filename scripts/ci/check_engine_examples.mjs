@@ -219,6 +219,7 @@ if (!pythonOnly) {
     'examples/agents/vercel-ai-guardrails.mjs',
     'examples/agents/langchain-guardrails.mjs',
     'examples/agents/openai-guardrails.mjs',
+    'examples/agents/mastra-guardrails.mjs',
     'examples/agents/custom-runtime-guardrails.mjs',
   ]) {
     const summary = runNodeExample(guardrails);
@@ -269,6 +270,25 @@ if (!jsOnly) {
     pythonBin,
     'examples/python/guardrails_quickstart.py',
     'commerce.refund.exceeds_captured',
+  );
+  const pythonFrameworkGuardrails = runPythonExample(
+    pythonBin,
+    'examples/python/crewai_autogen_guardrails.py',
+  );
+  assert.equal(
+    pythonFrameworkGuardrails.overRefundBlocked,
+    true,
+    'Python CrewAI/AutoGen guardrails example should block over-refund.',
+  );
+  assert.equal(
+    pythonFrameworkGuardrails.invariantCode,
+    'commerce.refund.exceeds_captured',
+    'Python CrewAI/AutoGen guardrails example should surface commerce.refund.exceeds_captured.',
+  );
+  assert.equal(
+    pythonFrameworkGuardrails.legitRefundExecuted,
+    true,
+    'Python CrewAI/AutoGen guardrails example should execute legitimate refund.',
   );
   const pythonAgentToolkit = runPythonExample(pythonBin, 'examples/python/agent_toolkit.py');
   assert.ok(

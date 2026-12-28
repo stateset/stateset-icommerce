@@ -16,10 +16,25 @@ use std::collections::{BTreeMap, BTreeSet};
 const SQLITE_ONLY_TABLES: &[(&str, &str)] = &[
     ("audit_log", "Opt-in SQLite audit helper table (see crates/stateset-db/src/audit.rs)"),
     ("product_currency_prices", "Legacy SQLite multi-currency product price table"),
+    #[cfg(feature = "vector")]
+    ("customer_embeddings", "SQLite-only `vector` feature embedding index"),
+    #[cfg(feature = "vector")]
+    ("embedding_metadata", "SQLite-only `vector` feature metadata table"),
+    #[cfg(feature = "vector")]
+    ("inventory_embeddings", "SQLite-only `vector` feature embedding index"),
+    #[cfg(feature = "vector")]
+    ("order_embeddings", "SQLite-only `vector` feature embedding index"),
+    #[cfg(feature = "vector")]
+    ("product_embeddings", "SQLite-only `vector` feature embedding index"),
 ];
 
 /// Tables that intentionally exist only on PostgreSQL.
-const POSTGRES_ONLY_TABLES: &[(&str, &str)] = &[];
+const POSTGRES_ONLY_TABLES: &[(&str, &str)] = &[
+    #[cfg(feature = "saga")]
+    ("sagas", "PostgreSQL-only `saga` feature coordinator table"),
+    #[cfg(feature = "saga")]
+    ("saga_steps", "PostgreSQL-only `saga` feature step table"),
+];
 
 /// Shared migration bookkeeping tables whose presence differs by backend.
 const MIGRATION_TABLES: &[&str] = &["_migrations", "_stateset_migrations", "schema_migrations"];
