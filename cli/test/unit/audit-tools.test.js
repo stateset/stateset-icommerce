@@ -33,9 +33,9 @@ describe('auditTools — store scoping', () => {
 // ---------------------------------------------------------------------------
 
 describe('auditTools — module exports', () => {
-  it('exports an array of 9 tools', () => {
+  it('exports an array of 16 tools', () => {
     assert.ok(Array.isArray(auditTools));
-    assert.equal(auditTools.length, 9);
+    assert.equal(auditTools.length, 16);
   });
 
   it('exports expected tool names', () => {
@@ -50,6 +50,13 @@ describe('auditTools — module exports', () => {
       'audit_verify_pq_finality',
       'audit_list_pq_finality_checkpoints',
       'audit_anchor_pq_finality',
+      'kernel_list_approvals',
+      'kernel_get_approval',
+      'kernel_create_approval',
+      'kernel_decide_approval',
+      'outbox_delivery_health',
+      'outbox_list_dead_letters',
+      'outbox_redrive_dead_letter',
     ]);
   });
 
@@ -83,6 +90,15 @@ describe('auditTools — module exports', () => {
     assert.equal(byName['audit_verify_state_proof'].permission, 'read');
     assert.equal(byName['audit_verify_pq_finality'].permission, 'read');
     assert.equal(byName['audit_list_pq_finality_checkpoints'].permission, 'read');
+    assert.equal(byName['kernel_list_approvals'].permission, 'read');
+    assert.equal(byName['kernel_get_approval'].permission, 'read');
+    assert.equal(byName['outbox_delivery_health'].permission, 'read');
+    assert.equal(byName['outbox_list_dead_letters'].permission, 'read');
+  });
+
+  it('write tools have write permission', () => {
+    const byName = Object.fromEntries(auditTools.map((t) => [t.name, t]));
+    assert.equal(byName['kernel_create_approval'].permission, 'write');
   });
 
   it('admin tools have admin permission', () => {
@@ -90,6 +106,8 @@ describe('auditTools — module exports', () => {
     assert.equal(byName['audit_export'].permission, 'admin');
     assert.equal(byName['audit_retention'].permission, 'admin');
     assert.equal(byName['audit_anchor_pq_finality'].permission, 'admin');
+    assert.equal(byName['kernel_decide_approval'].permission, 'admin');
+    assert.equal(byName['outbox_redrive_dead_letter'].permission, 'admin');
   });
 });
 

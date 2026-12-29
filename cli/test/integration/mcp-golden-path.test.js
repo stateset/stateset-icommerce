@@ -26,7 +26,9 @@ import { createStatesetMcpServer } from '../../src/mcp-server.js';
 import { getCommerce } from '../../src/database.js';
 import { KERNEL_CAPABILITY_BY_TOOL } from '../../src/kernel-tool-execution.js';
 
-const capabilities = [...new Set(Object.values(KERNEL_CAPABILITY_BY_TOOL))];
+const capabilities = [
+  ...new Set([...Object.values(KERNEL_CAPABILITY_BY_TOOL), 'host.set_return_item_disposition']),
+];
 const commandPolicy = (capability) => ({
   required_capabilities: [capability],
   requires_approval: false,
@@ -104,6 +106,7 @@ function journeyFor(strict) {
       kernel: {
         strict,
         storeId: 'store:golden',
+        hostEffects: {},
         principal: {
           id: 'agent:golden',
           kind: 'agent',
@@ -200,6 +203,13 @@ function journeyFor(strict) {
     await call('approve_return', { returnId: journey.returnId });
     await call('add_return_tracking', { returnId: journey.returnId, trackingNumber: 'RET-1Z' });
     await call('mark_return_received', { returnId: journey.returnId });
+    const retDetail = (await call('get_return', { returnId: journey.returnId })).return;
+    await call('set_return_item_disposition', {
+      returnId: journey.returnId,
+      itemId: retDetail.items[0].id,
+      disposition: 'scrap',
+      dispositionBy: 'agent:golden',
+    });
     await call('complete_return', { returnId: journey.returnId });
     journey.refund = await call('create_refund', {
       paymentId: journey.paymentId,
@@ -280,6 +290,7 @@ for (const strict of [false, true]) {
         'approve_return',
         'add_return_tracking',
         'mark_return_received',
+        'set_return_item_disposition',
         'complete_return',
         'create_refund',
       ];

@@ -1260,6 +1260,7 @@ test('strict invoice lifecycle, line item edits, write-off, and AR collections &
 
   const { invoice: updated } = await call(checker, 'update_invoice', {
     invoiceId: invoice.id,
+    dueDate: '2025-01-01T00:00:00Z',
     paymentTerms: 'NET30',
     poNumber: 'PO-9001',
     billingName: 'Northstar Labs',

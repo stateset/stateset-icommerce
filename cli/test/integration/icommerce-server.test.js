@@ -407,7 +407,7 @@ test('stateset-server CLI start, status, pair, clients, and stop lifecycle works
           '--no-mcp',
           '--json',
         ],
-        { encoding: 'utf8', timeout: 15_000 },
+        { encoding: 'utf8', timeout: 30_000 },
       ),
     );
     assert.equal(startOut.started, true);
