@@ -159,13 +159,7 @@ impl WebhookEmailBackend {
             .timeout(std::time::Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|_| {
-                reqwest::blocking::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(std::time::Duration::from_secs(30))
-                    .build()
-                    .unwrap_or_else(|_| reqwest::blocking::Client::new())
-            });
+            .unwrap_or_else(|_| reqwest::blocking::Client::new());
 
         Self {
             url: url.into(),
