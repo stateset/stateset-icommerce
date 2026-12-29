@@ -269,13 +269,13 @@ Details: [`examples/offline-agent/`](examples/offline-agent/README.md) ·
 | Channel               | Command                                  |
 | --------------------- | ---------------------------------------- |
 | **crates.io**         | `cargo add stateset-sdk --features full` |
-| **npm**               | `npm install @stateset/embedded@2.9.0`   |
-| **PyPI**              | `pip install stateset-embedded==2.9.0`   |
-| **CLI + MCP servers** | `npm install -g @stateset/cli@2.9.0`     |
+| **npm**               | `npm install @stateset/embedded@2.9.1`   |
+| **PyPI**              | `pip install stateset-embedded==2.9.1`   |
+| **CLI + MCP servers** | `npm install -g @stateset/cli@2.9.1`     |
 
 The Ruby and WASM bindings have published packages that are not kept current:
 RubyGems `stateset_embedded` is at 0.1.9 and npm `@stateset/embedded-wasm` at
-0.7.22, both far behind 2.9.0. PHP, Java, Kotlin, Swift, .NET, and Go have no
+0.7.22, both far behind 2.9.1. PHP, Java, Kotlin, Swift, .NET, and Go have no
 published package at all — build those from source, and see
 [`docs/src/api/`](docs/src/api/) for each binding's API and install snippet.
 
@@ -357,7 +357,7 @@ failure, and prove what happened?"
 
 ### Kernel-executed commerce
 
-**In 2.9.0, the Trust Kernel covers 100% of audited SDK & MCP surfaces:
+**In 2.9.1, the Trust Kernel covers 100% of audited SDK & MCP surfaces:
 661/661 MCP tools that can change state** (`485` native Rust command types with
 transactional SQLite + PostgreSQL parity, `180` host commands, `2` governed
 composite tools, `0` blocked), **809/809 audited SDK methods across all 32/32
@@ -368,32 +368,33 @@ Approval Queue** (Node, Python, Go, HTTP, MCP, and Admin `/governance`), and
 **live Shippo, Avalara AvaTax, and TaxJar host-effect adapters**.
 [Mutation catalog](kernel/mutation-boundary.json) ·
 [MCP API coverage](docs/src/appendix/mcp-api-coverage.md) ·
-[2.9.0 release notes](docs/releases/2.9.0.md)
+[2.9.1 release notes](docs/releases/2.9.1.md)
 
-What's new in **2.9.0**:
+What's new in **2.9.1**:
 
-- **100% Governed MCP & SDK Coverage (`809/809` methods, `32/32` classes):**
-  completed Waves 1A–1F across AP/AR/Invoices, Cost Accounting & Credit,
-  Manufacturing BOMs/Work Orders & Quality, Procurement & Warranties,
-  Lots & Warehouse, Serials & Fulfillment, and X402/A2A Credit Terms, Agent
-  Cards & Purchase Delivery — bringing the native Rust Trust Kernel to **485**
-  typed commands (`661/661` governed mutations, `0` blocked, `29/29` strict ERP
-  E2E suites) with operator-owned `tenant_id` binding and strict cross-tenant
-  read isolation.
-- **Live PostgreSQL 17 Kernel Parity:** added `postgres_kernel_wave1_parity.rs`
-  proving 49 governed Wave 1E–1F wire commands end-to-end against live
-  PostgreSQL transactions (preview non-mutation, idempotency replay, tenant
-  isolation, WMS staging-stock conservation, and verified SHA-256 audit chains).
-- **Superlogical Rex Blocks Integration & 100 Commerce Playbooks:** live
-  non-terminal data views, pane-selection context injection, `/api/rex` server
-  sync endpoints, a dedicated Rex Blocks agent skill, and **100 executable
-  commerce playbooks** (`stateset-rex`).
-- **Full-Stack Approvals/Outbox Control Plane, 100% Binding Parity & Zero JS Advisories:**
-  exposed `Approvals` (`8/8`) and `Outbox` (`9/9`) plus
-  `kernel_audit.signed_checkpoint_ed25519_hex` across Node.js, Python, and Go
-  (**100% portable parity, `1,273/1,273`** across 72 domains), advanced
-  `chrono` → `jiff` Phase 2 (`bindings/wasm` migrated), and cleared all JS
-  security advisories (`npm audit --audit-level=low` = `0`).
+- **Atomic Order Shipping, MCP Partial Fulfillment & Refund Recovery:**
+  `orders.ship()` / `orders.ship_reserved()` and `POST /orders/:id/ship` now
+  deduct physical stock and post COGS inside one atomic transaction with full
+  rollback on rejection; MCP `ship_order` preserves partial `items`/`orderItems`
+  selections and `expectedVersion` locks; Stripe/Square idempotent refund
+  retries without an explicit `amount` replay the original receipt cleanly.
+- **Subledger-to-GL Auto-Posting, Single Transactional Close & Settlement Tails:**
+  automatic balanced GL posting inside AP/AR/invoice/payment/credit/disposal
+  transactions, guarded void/reverse of source-linked entries, unified
+  transactional month-end close (no 500-item cap, zero-activity close, matching
+  dry-run/wet totals, subledger tie-outs), currency-grouped AP/AR aging, FEFO
+  allocation with safety-stock protection, partial 3-way match tolerances, and
+  subscription renewal/dunning + return provider settlement workers.
+- **4-Surface Business-Outcome Conformance, Certified 3PL Profile & Store-File Spec:**
+  shared conformance corpus verified across Rust, Node.js, Governed MCP, and
+  Python (`16/16`), certified 3PL fulfillment policy/profile, published SQLite
+  store-file format specification with legacy upgrade + bidirectional
+  SQLite/PostgreSQL schema parity gates (`651/651` live PostgreSQL 17 tests),
+  and mirrored modular kernel executors across both backends.
+- **10-Second Onboarding, Downloadable `store.db` & Agent Framework Starters:**
+  SHA-256-verified SQLite `store.db` snapshot downloads in Studio, Single-File
+  Store, Playground, and `stateset-demo --db`, plus Mastra, CrewAI, AutoGen, and
+  Python Trust Kernel guardrails starters gated in CI (`16/16` Launch Preflight).
 
 On a local `stateset-mcp` endpoint or StateSet Server’s `/mcp`, the profile selects
 which tools the agent can see. Strict mode checks each write against the
@@ -445,7 +446,7 @@ JSON-schema tools rather than stdio MCP, use the embedded toolkit:
 | `stateset_embedded.openai` / `.langchain` / `.crewai` / `.autogen` | Python equivalents                                                       |
 
 Install the Python framework extras in one step with
-`pip install "stateset-embedded[agents]==2.9.0"`.
+`pip install "stateset-embedded[agents]==2.9.1"`.
 
 The toolkit also exposes payment-aware helpers (`getPayableToolCatalog()`,
 `executePaidTool()`, `discoverRemotePaymentService()`) and contract/replay

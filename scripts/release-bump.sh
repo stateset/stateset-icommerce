@@ -73,6 +73,7 @@ TO_LINE="${TO%.*}"
 echo "==> Bumping tracked surfaces ${FROM} -> ${TO}"
 mapfile -t files < <(git grep -l "${FROM_RE}" -- . \
   ':(exclude)CHANGELOG.md' \
+  ':(exclude)docs/releases/*' \
   ':(exclude)Cargo.lock' \
   ':(exclude)*package-lock.json' \
   ':(exclude)artifacts/*' \

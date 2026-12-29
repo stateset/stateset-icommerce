@@ -1,6 +1,6 @@
 {
   "name": "@stateset/embedded-linux-x64-gnu",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "os": [
     "linux"
   ],

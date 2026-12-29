@@ -317,6 +317,6 @@ end
 
 RSpec.describe StateSet do
   it 'has a version number' do
-    expect(StateSet::VERSION).to eq('2.9.0')
+    expect(StateSet::VERSION).to eq('2.9.1')
   end
 end

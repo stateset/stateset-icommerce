@@ -6,6 +6,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.9.1] - 2026-12-28
+
+[Release notes](docs/releases/2.9.1.md)
+
 ### Fixed
 
 - **Atomic Order Shipping, MCP Partial Fulfillment & Refund Recovery**
@@ -20,11 +24,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   - Auto-posted balanced GL journal entries inside AP/AR/invoice/payment/credit/prepayment/disposal transactions, guarded direct void/reverse of source-linked entries, seeded complete default COA + auto-post accounts, and removed silent FX fallback to bad-debt accounts.
   - Unified month-end close onto the single transactional kernel path (eliminating the 500-item truncation cap, allowing zero-activity period close, matching dry-run totals to wet totals, and adding subledger tie-out checks).
   - Made AP/AR aging currency-grouped and draft-excluding, enforced input validation/FKs/duplicate-bill detection/idempotency keys on money writes, added FEFO allocation with safety-stock protection and partial 3-way match tolerances, and wired subscription renewal/dunning and return provider settlement workers.
-- **Launch Preflight, Starters & Agent Examples**
+  - Routed `WebhookEmailBackend` exclusively through `crate::outbound_tls::blocking_client_builder()` (`crates/stateset-embedded/src/notifications.rs`) so process-wide TLS crypto provider initialization is always enforced.
+- **Launch Preflight, Starters, Agent Examples & Binding/CLI Test Alignment**
   (`cli/deploy/personal-agents/sandbox-gateway.mjs`, `examples/{basic_usage.rs,node/,python/,agents/x402-local-intent-flow.mjs}`,
-  `server.json`, `glama.json`, `cli/smithery.yaml`, `cli/mcp-config.json`):
+  `server.json`, `glama.json`, `cli/smithery.yaml`, `cli/mcp-config.json`,
+  `bindings/{node,python}/test*`, `cli/test/{unit/audit-tools,integration/mcp-golden-path,integration/mcp-erp-workflows,integration/icommerce-server}.test.js`):
   - Eliminated the `sandbox-gateway` ephemeral port collision and keep-alive shutdown hang (`16/16` Launch Readiness Preflight passing).
-  - Aligned Rust, Node.js, and Python quickstart examples with atomic stock deduction on ship and updated `examples/agents/x402-local-intent-flow.mjs` to real order-amount parity, hybrid post-quantum `Ed25519 + ML-DSA-65` signing, and `created -> signed -> sequenced -> settled` transitions.
+  - Aligned Rust, Node.js, and Python quickstart examples and binding/CLI integration tests with atomic stock deduction on ship, return item disposition before completion, overdue invoice dunning, and `v2.9.0` approval/outbox audit tools.
+  - Updated `examples/agents/x402-local-intent-flow.mjs` to real order-amount parity, hybrid post-quantum `Ed25519 + ML-DSA-65` signing, and `created -> signed -> sequenced -> settled` transitions.
   - Synced MCP Registry manifests (`server.json`, `glama.json`, `cli/smithery.yaml`) to the frozen `1,227`-tool (`225` core) catalog and fixed `cli/mcp-config.json`.
 
 ### Added
@@ -37,11 +44,12 @@ This project follows Keep a Changelog and Semantic Versioning.
   `examples/benchmarks/laptop-bench.mjs`):
   - Added a shared conformance corpus executed across Rust, Node.js, Governed MCP, and Python asserting identical business outcomes (partial fulfillment, atomic rejection rollback, idempotent refund replay, and over-refund denial), plus crash-recovery benchmarks and a certified production 3PL fulfillment deployment profile.
   - Exposed optional `amount` on Node/Python `create_refund` / `create_refund_exact` and `OrderItem.shipped_quantity` on Python for full cross-binding parity.
-- **Store-File Format Specification & Cross-Release Compatibility Gate**
+- **Store-File Format Specification, Cross-Release Compatibility & Agent Framework Starters**
   (`docs/src/advanced/store-file-format.md`,
   `crates/stateset-db/tests/{sqlite_store_format_compat,postgres_schema_parity_gate}.rs`,
-  `examples/python/guardrails_quickstart.py`):
-  - Documented the SQLite store-file format stability promise, added a legacy-store upgrade compatibility test (`001..026` through current migrations), added a bidirectional SQLite/PostgreSQL schema parity gate, and added a Python Trust Kernel guardrails + balanced GL quickstart.
+  `examples/agents/mastra-guardrails.mjs`,
+  `examples/python/{guardrails_quickstart,crewai_autogen_guardrails}.py`):
+  - Documented the SQLite store-file format stability promise, added a legacy-store upgrade compatibility test (`001..026` through current migrations), added a bidirectional SQLite/PostgreSQL schema parity gate (covering `--all-features`), and added Mastra, CrewAI, AutoGen, and Python Trust Kernel guardrails starters gated in CI.
 - **Downloadable SHA-256-Verified SQLite `store.db` Snapshots & Keep-File Demo**
   (`cli/src/studio/server.js`, `examples/single-file-store/server.mjs`,
   `playground/{serve.mjs,index.html,app.js}`, `cli/bin/stateset-demo.js`):

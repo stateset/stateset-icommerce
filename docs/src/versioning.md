@@ -12,7 +12,7 @@ iCommerce follows [Semantic Versioning](https://semver.org/):
 
 ## Current Line
 
-The current workspace release is `v2.9.0`. Within the `v2.x` line, new
+The current workspace release is `v2.9.1`. Within the `v2.x` line, new
 capabilities ship in minor releases. Breaking changes to documented stable
 surfaces require a new major release.
 
@@ -36,12 +36,13 @@ The `v1.0.0` contract is active for the published `v1.x` line:
 
 ## Current Release
 
-**v2.9.0** completes 100% governed MCP and SDK coverage across all 32 audited
-classes (`809/809` audited SDK methods, `661/661` governed mutations), adds live
-PostgreSQL 17 kernel parity proofs, and ships Superlogical Rex Blocks
-integration. See
-the [changelog](https://github.com/stateset/stateset-icommerce/blob/master/CHANGELOG.md)
-for the release notes.
+**v2.9.1** hardens atomic order shipping, MCP partial fulfillment, idempotent
+refund recovery, transactional GL auto-posting, single-path month-end close, and
+4-surface cross-interface conformance across Rust, Node.js, Governed MCP, and
+Python on the frozen `1,227`-tool (`809/809` audited SDK methods, `661/661`
+governed mutations) `v2.9.x` surface. See the
+[2.9.1 release notes](https://github.com/stateset/stateset-icommerce/blob/master/docs/releases/2.9.1.md)
+and [changelog](https://github.com/stateset/stateset-icommerce/blob/master/CHANGELOG.md).
 
 ## Compatibility Guarantees
 
