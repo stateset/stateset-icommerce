@@ -1,6 +1,7 @@
 """Parity Tranche 4 tests: warehouse (+33), fulfillment (+31), quality (+16), work_orders (+15), warranties (+16)."""
 
 import json
+import pytest
 import stateset_embedded as ss
 
 
@@ -123,7 +124,7 @@ def test_tranche_4_fulfillment():
 
     item1 = ss.CreateOrderItemInput(sku="FUL-PY-1", name="Widget PY4", quantity=2, unit_price=25.0, product_id=product.id)
     order1 = commerce.orders.create(customer.id, [item1], currency="USD")
-    item2 = ss.CreateOrderItemInput(sku="FUL-PY-1", name="Widget PY4", quantity=1, unit_price=25.0, product_id=product.id)
+    item2 = ss.CreateOrderItemInput(sku="FUL-PY-1", name="Widget PY4", quantity=2, unit_price=25.0, product_id=product.id)
     order2 = commerce.orders.create(customer.id, [item2], currency="USD")
 
     # Waves
@@ -141,9 +142,21 @@ def test_tranche_4_fulfillment():
     assert len(order_picks) >= 1
     assert len(commerce.fulfillment.get_picks_for_order(order1.id)) >= 1
 
+    # Over-picking an already fully-picked order line is rejected.
+    with pytest.raises(RuntimeError, match="exceeds remaining unpicked"):
+        commerce.fulfillment.create_pick(
+            order1.id,
+            order1.items[0].id,
+            wh_id,
+            "FUL-PY-1",
+            pick_loc_id,
+            "2",
+            wave_id=wave1.id,
+        )
+
     manual_pick = commerce.fulfillment.create_pick(
-        order1.id,
-        order1.items[0].id,
+        order2.id,
+        order2.items[0].id,
         wh_id,
         "FUL-PY-1",
         pick_loc_id,

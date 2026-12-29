@@ -245,7 +245,7 @@ test('tranche 4: fulfillment (+32 methods -> 46/46)', async () => {
         productId: product.id,
         sku: 'FUL-SKU-1',
         name: 'Widget T4',
-        quantity: 1,
+        quantity: 2,
         unitPrice: 25.0,
       },
     ],
@@ -273,10 +273,24 @@ test('tranche 4: fulfillment (+32 methods -> 46/46)', async () => {
   assert.ok(orderPicks.length >= 1);
   assert.ok((await commerce.fulfillment.getPicksForOrder(order1.id)).length >= 1);
 
+  // Over-picking an already fully-picked order line is rejected.
+  await assert.rejects(
+    commerce.fulfillment.createPick({
+      waveId: wave1.id,
+      orderId: order1.id,
+      orderItemId: order1.items[0].id,
+      warehouseId: wh.id,
+      sku: 'FUL-SKU-1',
+      sourceLocationId: locPick.id,
+      quantityRequested: '2',
+    }),
+    /exceeds remaining unpicked/,
+  );
+
   const manualPick = await commerce.fulfillment.createPick({
     waveId: wave1.id,
-    orderId: order1.id,
-    orderItemId: order1.items[0].id,
+    orderId: order2.id,
+    orderItemId: order2.items[0].id,
     warehouseId: wh.id,
     sku: 'FUL-SKU-1',
     sourceLocationId: locPick.id,

@@ -54,10 +54,14 @@ test('the catalog covers agent APIs and excludes operator audit methods', async 
   const getters = commerceGetters()
   assert.ok(getters.length > 50, `expected many getters, found ${getters.length}`)
 
+  const OPERATOR_ONLY_GETTERS = new Set(['kernelAudit', 'approvals', 'outbox'])
   const modules = new Set(tools.map((tool) => tool.module))
   for (const getter of getters) {
-    if (getter === 'kernelAudit') {
-      assert.ok(!modules.has(getter), 'full-store audit data must require explicit operator access')
+    if (OPERATOR_ONLY_GETTERS.has(getter)) {
+      assert.ok(
+        !modules.has(getter),
+        `operator module commerce.${getter} must require explicit operator access`,
+      )
     } else {
       assert.ok(modules.has(getter), `no tools generated for commerce.${getter}`)
     }

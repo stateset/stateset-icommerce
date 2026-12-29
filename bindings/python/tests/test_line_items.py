@@ -73,13 +73,11 @@ def test_invoice_line_item_optional_fields_are_carried(commerce):
             )
         ],
     )
-    # The engine sums each line's `line_total`, which already includes that
-    # line's tax, so 10.00 + 0.83 reaches both subtotal and total. The
-    # invoice-level tax_amount is a header field taken from the engine's own
-    # input rather than a sum of the lines, so it stays zero.
+    # Line tax is rolled into `tax_amount` and excluded from `subtotal` so tax
+    # is never double-counted when computing `total = subtotal + tax_amount`.
     assert Decimal(invoice.total_exact) == Decimal("10.83")
-    assert Decimal(invoice.subtotal_exact) == Decimal("10.83")
-    assert Decimal(invoice.tax_amount_exact) == Decimal("0")
+    assert Decimal(invoice.subtotal_exact) == Decimal("10.00")
+    assert Decimal(invoice.tax_amount_exact) == Decimal("0.83")
 
 
 def test_creating_an_invoice_without_items_still_works(commerce):

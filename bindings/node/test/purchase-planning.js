@@ -118,7 +118,10 @@ test('physical shipment stock posts atomically and is safe to replay', async () 
     });
     await assert.rejects(commerce.inventory.fulfillOrderStock(order.id));
     await commerce.orders.ship(order.id);
-    assert.equal((await commerce.inventory.getStock('SHIP')).totalAllocated, '2');
+    const shippedStock = await commerce.inventory.getStock('SHIP');
+    assert.equal(shippedStock.totalOnHand, '3');
+    assert.equal(shippedStock.totalAvailable, '3');
+    assert.equal(shippedStock.totalAllocated, '0');
     await commerce.inventory.fulfillOrderStock(order.id);
     await commerce.inventory.fulfillOrderStock(order.id);
     const stock = await commerce.inventory.getStock('SHIP');

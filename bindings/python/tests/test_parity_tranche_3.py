@@ -111,6 +111,7 @@ def test_tranche_3_accounts_payable_and_receivable() -> None:
         customer_id=customer.id,
         items=[CreateInvoiceItemInput(description="Platform License", quantity=1.0, unit_price=500.0)],
     )
+    commerce.invoices.update(inv.id, due_date="2025-01-01T00:00:00Z")
     commerce.invoices.send(inv.id)
 
     aging = commerce.accounts_receivable.get_customer_aging(customer.id)
